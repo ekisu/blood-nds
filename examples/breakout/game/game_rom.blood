@@ -1,0 +1,22 @@
+/// Tests on the real console: `blood-nds test --rom` runs each function on an emulated DS.
+namespace breakout
+
+pub fn the_paddle_on_the_screen_follows_the_keys() needs { nds.Game, nds.Emulator } {
+    let g = Game.new()
+    let best = 0u32
+    frame(mut g, mut best)
+    // The paddle starts at x 112 and y 176.
+    let paddle = nds.Emulator.pixel(.Bottom, 128u32, 180u32)
+    let empty = nds.Emulator.pixel(.Bottom, 10u32, 180u32)
+    assert paddle != empty
+    nds.Emulator.hold(nds.Input { held: nds.Key.Left.bit() })
+    for _ in 0..120 { frame(mut g, mut best) }
+    assert g.paddle == 0i32
+    assert nds.Emulator.pixel(.Bottom, 10u32, 180u32) == paddle
+    assert nds.Emulator.pixel(.Bottom, 128u32, 180u32) == empty
+}
+
+pub fn the_best_score_survives_on_the_card() needs { nds.Game } {
+    assert nds.Save.write(b"1234")
+    assert nds.Save.read() == b"1234".to_vec()
+}

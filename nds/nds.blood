@@ -423,11 +423,23 @@ pub service Net {
     fn accept() -> Option<u32>;
 }
 
-/// Notes for whoever is developing: they show in melonDS's terminal and in `blood-nds lab run`.
+/// The player's hands and eyes, for the functions in `*_rom.blood` that `blood-nds test --rom` runs
+/// on an emulated DS. A game itself cannot use it.
+pub service Emulator {
+    /// Keep these keys and the stylus down from the next frame on, until the next `hold`.
+    /// `pressed` is ignored: the console works it out.
+    fn hold(input: Input);
+    /// Show what was drawn and read one point of the screen.
+    fn pixel(screen: Screen, x: u32, y: u32) -> Color;
+    /// Which test this run is for. `blood-nds` uses it.
+    fn chosen() -> u32;
+}
+
+/// Notes for whoever is developing: they show in `blood-nds emu run`, `blood-nds lab run` and melonDS's terminal.
 pub service Log {
     /// Write `text` as one line of up to 119 bytes.
     fn line(text: str);
-    /// Under `blood-nds lab run`, keep a picture of the bottom screen.
+    /// Keep a picture: of the bottom screen under `blood-nds lab run`, of both under `blood-nds emu run`.
     fn shot();
 }
 

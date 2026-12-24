@@ -55,7 +55,7 @@ llvm-dis "$tmp/arm.bc" -o "$tmp/final.ll"
     for my $ir (@irs) {
       open my $h, "<", $ir or die; my $fn;
       while (<$h>) {
-        if (/^define .*\@"?blood\$(.+?)\$[0-9a-f]{32}"?\(/) { $fn = $1; $fn =~ s/^(.+?)_(?=\1\.)//; $fn =~ s/[^\w.<>, ]/ /g }
+        if (/^define .*\@"?blood\$(.+?)\$[0-9a-f]{32}"?\(/) { $fn = $1; $fn =~ s/^(.+?)_(?=\1\.)//; $fn =~ s/_[0-9a-f]{32,}$//; $fn =~ s/[^\w.<>, ]/ /g }
         elsif (/^\}/) { undef $fn }
         elsif (defined $fn && /\@__blood_trap_\w+_id\(i32 (\d+),/) { $name{$1} //= substr $fn, 0, 60 }
       }

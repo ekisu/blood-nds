@@ -1,0 +1,154 @@
+#!/usr/bin/env perl
+# A game's tests inside a ROM, for `blood-nds test --rom`.
+#   romtests make ENTRY OUT        copy the game in this folder to OUT with a main that runs one test
+#   romtests run EMU ROM OUT [TEXT] run each test listed by `make`, or those with TEXT in the name
+#
+# Two kinds become ROM tests:
+#   test ".."       the blocks that also run on this computer, on the fake console
+#   *_rom.blood     every `pub fn name() needs { .. }`, on the real console
+use strict;
+use warnings;
+use File::Copy 'copy';
+use File::Find 'find';
+use File::Path qw(make_path remove_tree);
+use File::Temp 'tempdir';
+use POSIX ();
+
+my $SECONDS = 60; # on the DS, for each test
+sub fail { print STDERR "blood-nds: @_\n"; exit 1 }
+sub slurp { my ($p) = @_; open my $f, '<', $p or fail("cannot read $p"); local $/; <$f> // '' }
+sub spill { my ($p, $t) = @_; open my $f, '>', $p or fail("cannot write $p"); print $f $t; close $f }
+
+sub make {
+    my ($entry, $out) = @_;
+    my ($space, $main) = $entry =~ /^(.+)\.(\w+)$/ or fail("nds.toml: entry is NAMESPACE.FUNCTION");
+    my ($list) = slurp('workspace.blood') =~ /members:\s*\[(.*?)\]/s or fail('workspace.blood has no members');
+    my @members = grep { !/^\.nds\// } $list =~ /"([^"]+)"/g;
+    my ($home) = grep { -f "$_/package.blood" && slurp("$_/package.blood") =~ /entry:\s*"\Q$entry\E"/ } @members;
+    fail("no package here has the entry $entry") unless defined $home;
+
+    make_path($out);
+    for my $f (qw(workspace.blood package.lock nds.toml icon.bmp)) { unlink "$out/$f"; copy($f, "$out/$f") if -f $f }
+    for my $d (qw(assets c)) { unlink "$out/$d"; symlink "../../$d", "$out/$d" if -d $d }
+
+    my (@tests, @extern, @skipped, $found);
+    for my $member (@members) {
+        remove_tree("$out/$member");
+        find({ no_chdir => 1, wanted => sub {
+            my $path = $_;
+            return make_path("$out/$path") if -d $path;
+            return copy($path, "$out/$path") unless $path =~ /\.blood$/;
+            my $text = slurp($path);
+            my $ours = $member eq $home;
+            push @extern, $1 while $ours && $text =~ /^pub extern service (\w+)/mg;
+            my ($ns) = $text =~ /^namespace\s+([\w.]+)/m;
+            my $call = sub { my ($fn) = @_; ($ns // $space) eq $space ? $fn : "$ns.$fn" };
+            my $line = sub { my ($at) = @_; 1 + (substr($text, 0, $at) =~ tr/\n//) };
+            return if !$ours && $path =~ /_tests\.blood$/; # another package's tests need another program
+            if ($ours) {
+                my $made = '';
+                my $at = 0;
+                while ($text =~ /^test\s+"((?:[^"\\]|\\.)*)"\s*(\(([^)]*)\))?\s*\{/mg) {
+                    my ($from, $open, $name, $takes) = ($-[0], $+[0], $1, $3 // '');
+                    # A top-level block ends at the first } in the first column, or on its own line.
+                    my $rest = substr $text, $open;
+                    my $line_end = index $rest, "\n";
+                    my $one = $line_end < 0 ? $rest : substr $rest, 0, $line_end;
+                    my $end = $one =~ /\}\s*$/ ? $open + length($one) : $rest =~ /^\}/m ? $open + $+[0] : length $text;
+                    my $body = substr $text, $open, $end - $open;
+                    my $where = "$path:" . $line->($from);
+                    $made .= substr $text, $at, $from - $at;
+                    $at = $end;
+                    pos($text) = $end;
+                    my $seeded = $takes =~ /^\s*seed:\s*u64\s*$/;
+                    my $why = $takes =~ /\S/ && !$seeded ? 'it takes a tape'
+                        : $body =~ /[\w)\]]\?(?![?\w])/ ? 'it uses ?'
+                        : $body =~ /provide\s*\{[^}]*\bnds\.Console\b/ ? 'nds.Console belongs in a *_rom.blood file' : undef;
+                    if ($why) { push @skipped, "$name ($where): $why"; $made .= "\n" x ($body =~ tr/\n//); next }
+                    my $fn = 'nds_rom_test_' . @tests;
+                    $made .= "pub fn $fn(" . ($seeded ? 'seed: u64' : '') . ") {$body";
+                    my $go = $call->($fn);
+                    push @tests, [$name, $where, $seeded ? "for seed in 0u64..8u64 { $go(seed) }" : "$go()"];
+                }
+                $text = $made . substr $text, $at;
+            }
+            if ($ours && $path =~ /_rom\.blood$/) {
+                while ($text =~ /^pub fn (\w+)\(\)\s*(?:needs\s*\{[^}]*\}\s*)?\{/mg) {
+                    my ($fn, $from) = ($1, $-[0]);
+                    push @tests, [$fn =~ tr/_/ /r, "$path:" . $line->($from), $call->($fn) . '()'];
+                }
+            }
+            # The tests have a main of their own.
+            $found = 1 if $ours && ($ns // '') eq $space && $text =~ s/^(?:pub )?fn \Q$main\E\((?:[^\n]*\}[ \t]*$|.*?^\})//ms;
+            spill("$out/" . ($path =~ s/_tests\.blood$/_tests_nds.blood/r), $text); # builds leave *_tests.blood out
+        } }, $member);
+    }
+    fail("cannot find fn $main in $home") unless $found;
+    fail('no tests: add *_tests.blood or *_rom.blood files next to the game') unless @tests;
+    my $picks = join '', map { "        if pick == ${_}u32 { $tests[$_][2] }\n" } 0 .. $#tests;
+    spill("$out/$home/nds_rom_main.blood", <<"END");
+/// Generated by blood-nds. Runs the test the emulator asks for.
+namespace $space
+
+pub fn $main() -> u8 {
+    provide { @{[join ', ', 'nds.Console', 'nds.HardwareEmulator', @extern]} } {
+        let pick = nds.Emulator.chosen()
+$picks    }
+    0u8
+}
+END
+    spill("$out/tests.tsv", join '', map { "$_->[0]\t$_->[1]\n" } @tests);
+    print "skip   $_\n" for @skipped;
+}
+
+sub run {
+    my ($emu, $rom, $out, $only) = @_;
+    my @tests = map { chomp; [split /\t/] } split /^/, slurp("$out/tests.tsv");
+    my @todo = grep { !defined $only || index($tests[$_][0], $only) >= 0 } 0 .. $#tests;
+    fail("no test has \"$only\" in its name") unless @todo;
+    my $total = @todo;
+    chomp(my $cores = `nproc 2>/dev/null` || 4);
+    my $shots = "$out/shots";
+    remove_tree($shots);
+    make_path($shots);
+    my $tmp = tempdir(CLEANUP => 1);
+    my $owner = $$;
+    my (%busy, $failed);
+    while (@todo || %busy) {
+        while (@todo && keys %busy < $cores) {
+            my $n = shift @todo;
+            make_path("$tmp/$n");
+            my $pid = fork // fail('cannot start a process');
+            if (!$pid) {
+                open STDOUT, '>', "$tmp/$n/said" or POSIX::_exit(2);
+                open STDERR, '>', "$tmp/$n/how" or POSIX::_exit(2);
+                exec $emu, $rom, "$tmp/$n", $SECONDS, $n or POSIX::_exit(2);
+            }
+            $busy{$pid} = $n;
+        }
+        my $pid = waitpid -1, 0;
+        my $status = $?;
+        my $n = delete $busy{$pid} // next;
+        my ($name, $where) = @{ $tests[$n] };
+        my @how = split /\n/, slurp("$tmp/$n/how");
+        my ($time) = map { /^([\d.]+ s) on/ ? $1 : () } @how;
+        if ($status == 0) { printf "ok     %s (%s)\n", $name, $time }
+        else {
+            $failed++;
+            print "FAIL   $name\n       $where\n";
+            print "       $_\n" for grep { length && !/^end: 0$/ } split(/\n/, slurp("$tmp/$n/said")), $status & 127 ? 'the emulator died' : grep { !/ on the DS,/ } @how;
+            if (-f "$tmp/$n/end.ppm" && system('magick', "$tmp/$n/end.ppm", "$shots/test-$n.png") == 0) { print "       $shots/test-$n.png\n" }
+        }
+        # Pictures a test asked for.
+        for my $p (glob "$tmp/$n/shot-*.ppm") { my ($k) = $p =~ /(\d+)\.ppm$/; system 'magick', $p, "$shots/test-$n-shot-$k.png" }
+        remove_tree("$tmp/$n");
+    }
+    $failed ||= 0;
+    printf "%d passed, %d failed, in a ROM\n", $total - $failed, $failed;
+    exit($failed ? 1 : 0);
+}
+
+my $what = shift // '';
+if ($what eq 'make' && @ARGV == 2) { make(@ARGV) }
+elsif ($what eq 'run' && @ARGV >= 3) { run(@ARGV) }
+else { fail('usage: romtests make ENTRY OUT | run EMU ROM OUT [TEXT]') }

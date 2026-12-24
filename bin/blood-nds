@@ -15,7 +15,11 @@ usage: blood-nds COMMAND
   sync                    refresh .nds/ (the nds and assets packages) for the editor
   check                   type-check the game
   test [ARGS]             run the game's tests on this computer
+  test --rom [-k TEXT]    run them on an emulated DS, with those in *_rom.blood on the real console
   build                   make build/NAME.nds
+  emu run [SECONDS] [SCRIPT]
+                          run the game on an emulated DS as fast as this computer can, without a
+                          window; SCRIPT plays keys and stylus
   run                     build and open it in melonDS or DeSmuME
   send HOST:PORT [DIR]    build and copy it to a DS running an FTP server
   lab install HOST:PORT   put the lab app on a DSi running an FTP server
@@ -102,11 +106,21 @@ build() {
   echo "blood  $entry"
   BLOOD_CPU=-mno-simd128 blood build "$entry" --target wasm32-unknown-unknown --emit ir -o build/ir > build/blood.log 2>&1 ||
     { cat build/blood.log >&2; exit 1; }
-  echo "llvm   armv5te"
-  "$home/libexec/lower" build/ir build/blood.o build/gen/functions.h
+  # The slowest step. The same program gives the same object, so a build for the emulator or the lab reuses it.
+  local sum
+  sum=$({ cat build/ir/*.ll "$home/libexec/lower"; readlink -f "$(command -v llc)"; } | sha256sum)
+  if [ -f build/blood.o ] && [ -f build/gen/functions.h ] && [ "$(cat build/blood.sum 2>/dev/null)" = "$sum" ]; then
+    echo "llvm   unchanged"
+  else
+    echo "llvm   armv5te"
+    rm -f build/blood.sum
+    "$home/libexec/lower" build/ir build/blood.o build/gen/functions.h
+    echo "$sum" > build/blood.sum
+  fi
   printf '#define NDS_HEAP_KB %s\n#define NDS_SAVE_NAME "%s"\n#define NDS_DSI %s\n' "$heap" "$name" "${dsi:-false}" > build/gen/config.h
   [ -z "$ui" ] || echo '#define NDS_STACK_KB 64' >> build/gen/config.h
   [ -z "${lab_seconds:-}" ] || printf '#define NDS_LAB\n#define NDS_LAB_SECONDS %s\n' "$lab_seconds" >> build/gen/config.h
+  [ -z "${emulated:-}" ] || echo '#define NDS_EMU' >> build/gen/config.h
   printf '%s' "$title${author:+;$author}" > build/gen/banner.txt
   rm -f build/gen/icon.bmp
   [ ! -f icon.bmp ] || cp icon.bmp build/gen/icon.bmp
@@ -149,6 +163,42 @@ build_lab() {
   (cd "$tmp" && BLOOD_NDS_RUNTIME=$home/runtime sh "$home/libexec/link.sh" lab)
 }
 
+need_emu() {
+  [ -x "${BLOOD_NDS_EMU:-}/bin/nds-emu" ] || die "BLOOD_NDS_EMU must point to this flake's emulator package (nix develop does)"
+  [ -z "$dsi" ] || die "the emulator is a DS, and this game has dsi = true: use blood-nds lab run"
+}
+
+emu() {
+  local verb=${1:-} seconds=60 script=- out=build/emu status=0 p
+  shift || true
+  [ "$verb" = run ] || die "usage: blood-nds emu run [SECONDS] [SCRIPT]"
+  if [ $# -gt 0 ] && [[ $1 =~ ^[0-9]{1,5}$ ]]; then seconds=$1; shift; fi
+  if [ $# -gt 0 ]; then [ -f "$1" ] || die "no script at $1"; script=$(realpath "$1"); shift; fi
+  [ $# -eq 0 ] || die "usage: blood-nds emu run [SECONDS] [SCRIPT]"
+  enter_game
+  need_emu
+  emulated=1 name=$name-emu build
+  tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+  rm -rf "$out"; mkdir -p "$out"
+  if [ "$script" = - ]; then set --; else set -- "$script"; fi
+  "$BLOOD_NDS_EMU/bin/nds-emu" "build/$name-emu.nds" "$tmp" "$seconds" - "$@" || status=$?
+  [ ! -f "$tmp/out.log" ] || cp "$tmp/out.log" "$out/"
+  for p in "$tmp"/*.ppm; do [ ! -f "$p" ] || magick "$p" "$out/$(basename "$p" .ppm).png"; done
+  [ "$status" -gt 1 ] || echo "saved  $out"
+  return "$status"
+}
+
+# The game's tests as a ROM, one emulator for each.
+test_rom() {
+  local only=() out=build/rom
+  if [ "${1:-}" = -k ] && [ $# -eq 2 ]; then only=("$2"); shift 2; fi
+  [ $# -eq 0 ] || die "usage: blood-nds test --rom [-k TEXT]"
+  need_emu
+  "$home/libexec/romtests" make "$entry" "$out"
+  (cd "$out" && emulated=1 name=tests build)
+  "$home/libexec/romtests" run "$BLOOD_NDS_EMU/bin/nds-emu" "$out/build/tests.nds" "$out" "${only[@]}"
+}
+
 new() {
   local dir="" url=${BLOOD_NDS_URL:-github:ekisu/blood-nds}
   while [ $# -gt 0 ]; do
@@ -178,7 +228,10 @@ case ${1:-help} in
   new) shift; new "$@" ;;
   sync) enter_game; sync_packages ;;
   check) enter_game; need_blood; sync_packages; blood check ;;
-  test) shift; enter_game; need_blood; sync_packages; blood test "$@" ;;
+  test)
+    shift; enter_game
+    if [ "${1:-}" = --rom ]; then shift; test_rom "$@"; exit; fi
+    need_blood; sync_packages; blood test "$@" ;;
   build) enter_game; build ;;
   run)
     enter_game; build
@@ -194,6 +247,7 @@ case ${1:-help} in
     curl -fsS --connect-timeout 10 -T "build/$name.nds" "ftp://$host/${remote:+$remote/}"
     echo "sent   $name.nds" ;;
   lab) shift; lab "$@" ;;
+  emu) shift; emu "$@" ;;
   clean) enter_game; rm -rf build .nds ;;
   help|-h|--help) usage ;;
   *) usage >&2; exit 2 ;;

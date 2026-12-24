@@ -52,6 +52,13 @@
         blocksds = pkgs.callPackage ./nix/blocksds.nix { };
         mbedtls = pkgs.callPackage ./nix/mbedtls.nix { inherit blocksds; };
 
+        # The console for `emu run` and `test --rom`: melonDS DS as a library, and what drives it.
+        emulator = pkgs.runCommandCC "blood-nds-emulator" { } ''
+          mkdir -p $out/bin $out/lib
+          cp ${pkgs.libretro.melondsds}/lib/retroarch/cores/melondsds_libretro.so $out/lib/
+          $CC -O2 -Wall -Wextra -Werror -I${./runtime} -DNDS_EMU_CORE="\"$out/lib/melondsds_libretro.so\"" ${./libexec/emu.c} -o $out/bin/nds-emu -ldl
+        '';
+
         blood-nds = pkgs.stdenvNoCC.mkDerivation {
           name = "blood-nds";
           src = self;
@@ -65,6 +72,7 @@
               --set-default BLOCKSDS ${blocksds.variables.BLOCKSDS} \
               --set-default WONDERFUL_TOOLCHAIN ${blocksds.variables.WONDERFUL_TOOLCHAIN} \
               --set-default BLOOD_NDS_TLS ${mbedtls} \
+              --set-default BLOOD_NDS_EMU ${emulator} \
               --prefix PATH : ${pkgs.lib.makeBinPath [ blood pkgs.llvmPackages_21.llvm pkgs.imagemagick pkgs.perl pkgs.curl pkgs.git ]}
           '';
         };
@@ -79,13 +87,14 @@
           BLOOD_CC = "${self.packages.${system}.clang}/bin/clang"; # links the tests that run on this computer
           shellHook = "unset NIX_CFLAGS_COMPILE NIX_LDFLAGS"; # headers of other packages in the shell stop the build of `ui`
         };
-        # For tests/run in this repository: the tool from the checkout, and a screen for the emulator.
+        # For tests/run in this repository: the tool from the checkout.
         dev = pkgs.mkShellNoCC {
           inputsFrom = [ self.devShells.${system}.default ];
-          packages = [ pkgs.llvmPackages_21.llvm pkgs.imagemagick pkgs.perl pkgs.xvfb ];
+          packages = [ pkgs.llvmPackages_21.llvm pkgs.imagemagick pkgs.perl ];
           BLOOD_CC = "${self.packages.${system}.clang}/bin/clang";
           inherit (self.packages.${system}.blocksds.variables) BLOCKSDS WONDERFUL_TOOLCHAIN;
           BLOOD_NDS_TLS = self.packages.${system}.mbedtls;
+          BLOOD_NDS_EMU = self.packages.${system}.emulator;
         };
       });
     };

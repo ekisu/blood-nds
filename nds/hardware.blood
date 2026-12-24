@@ -89,6 +89,9 @@ pub extern service Shim {
     fn http_body(mut out: [u8]) -> u32 = "nds_http_body";
     fn log(text: [u8]) = "nds_log";
     fn shot() = "nds_shot";
+    fn emu_test() -> u32 = "nds_emu_test";
+    fn emu_hold(keys: u32, touch: u32) = "nds_emu_hold";
+    fn emu_pixel(screen: u32, x: u32, y: u32) -> u32 = "nds_emu_pixel";
 }
 
 /// Set in `touch` when the stylus is down; x and y take the low two bytes.
@@ -312,6 +315,22 @@ pub layer HardwareNet: Net needs { Shim } {
     fn close(connection: u32) { Shim.net_close(connection) }
     fn listen(port: u32) -> bool { Shim.net_listen(port) != 0u32 }
     fn accept() -> Option<u32> { some_connection(Shim.net_accept()) }
+}
+
+/// Provided by `blood-nds test --rom` next to [[nds.Console]].
+pub layer HardwareEmulator: Emulator needs { Shim } {
+    fn chosen() -> u32 { Shim.emu_test() }
+    fn hold(input: Input) {
+        let touch = match input.touch {
+            .Some(p) => TOUCHING | (p.x.to_u32() & 255u32) | (p.y.to_u32() & 255u32) << 8u32,
+            .None => 0u32,
+        }
+        Shim.emu_hold(input.held, touch)
+    }
+    fn pixel(screen: Screen, x: u32, y: u32) -> Color {
+        let c = Shim.emu_pixel(screen.id(), x, y)
+        Color { r: c & 31u32, g: (c >> 5u32) & 31u32, b: (c >> 10u32) & 31u32 }
+    }
 }
 
 /// The console itself: `provide { nds.Console } { .. }` in `main`.

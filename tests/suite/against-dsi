@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# against-dsi OUTDIR : compare what `emu run` left in OUTDIR with the same program on a real DSi.
+# Pictures must match. Times only warn: an emulator does not have a DSi's caches and bus.
+# To renew dsi/, run `blood-nds lab run` in tests/suite and copy build/lab here.
+set -euo pipefail
+out=$1 real=$(cd "$(dirname "$0")" && pwd)/dsi
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+bad=0
+for want in "$real"/shot-*.png; do
+  name=$(basename "$want")
+  [ -f "$out/$name" ] || { echo "FAIL   $name is missing"; bad=1; continue; }
+  magick "$out/$name" -crop 256x192+0+192 +repage "$tmp/got.png" # a DSi keeps only the bottom screen
+  far=$(magick compare -metric AE -fuzz 5% "$tmp/got.png" "$want" null: 2>&1 || true)
+  far=${far%% *}
+  # A few pixels at the edges of 3D shapes may differ.
+  if awk "BEGIN { exit !($far <= 25) }"; then echo "ok     $name is the DSi's"; else echo "FAIL   $name: $far pixels are not the DSi's"; bad=1; fi
+done
+perl -e '
+  my ($got, $want) = map { my %t; open my $f, "<", $_ or die; while (<$f>) { $t{$1} = $2 if /^us (.+) (\d+)$/ } \%t } @ARGV;
+  for (sort keys %$want) {
+    my $g = $got->{$_} or next;
+    my $times = $g / $want->{$_};
+    printf "%s us %s: %d, %d on the DSi (%.2f)\n", $times > 2 || $times < 0.5 ? "WARN  " : "ok    ", $_, $g, $want->{$_}, $times;
+  }' "$out/out.log" "$real/out.log"
+exit $bad

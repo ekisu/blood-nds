@@ -1,0 +1,31 @@
+/// The emulator's side of `nds.Emulator`: colors, keys and stylus arrive as they were asked.
+namespace suite
+
+pub fn a_pixel_has_the_color_that_was_drawn() needs { nds.Game, nds.Emulator } {
+    nds.Video.backdrop(rgb(31u32, 7u32, 0u32))
+    nds.Video.backdrop_on(.Top, rgb(1u32, 16u32, 30u32))
+    assert nds.Emulator.pixel(.Bottom, 5u32, 5u32) == rgb(31u32, 7u32, 0u32)
+    assert nds.Emulator.pixel(.Top, 255u32, 191u32) == rgb(1u32, 16u32, 30u32)
+}
+
+pub fn every_key_arrives_alone() needs { nds.Game, nds.Emulator } {
+    for k in [nds.Key.A, nds.Key.B, nds.Key.Select, nds.Key.Start, nds.Key.Right, nds.Key.Left, nds.Key.Up, nds.Key.Down, nds.Key.R, nds.Key.L, nds.Key.X, nds.Key.Y] {
+        nds.Emulator.hold(nds.Input { held: k.bit() })
+        let first = nds.Frame.next()
+        assert first.held == k.bit() && first.pressed == k.bit()
+        assert nds.Frame.next().pressed == 0u32
+    }
+}
+
+pub fn the_stylus_lands_where_it_was_put() needs { nds.Game, nds.Emulator } {
+    for x in [3i32, 128i32, 250i32] {
+        for y in [3i32, 100i32, 188i32] {
+            nds.Emulator.hold(nds.Input { touch: .Some(nds.Point { x, y }) })
+            let p = nds.Frame.next().touch ?? nds.Point { x: -9i32, y: -9i32 }
+            assert p.x - x <= 1i32 && x - p.x <= 1i32
+            assert p.y - y <= 1i32 && y - p.y <= 1i32
+        }
+    }
+    nds.Emulator.hold(nds.Input {})
+    assert nds.Frame.next().touch is .None
+}
