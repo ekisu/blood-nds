@@ -1,0 +1,96 @@
+// nds.Console.Emulated: the console for tests on this computer. Each nds_* call of the test goes to an
+// emulated DS that runs runtime/console.c, which does it with the runtime games have.
+// `blood-nds test` builds that ROM and says where things are in the environment.
+#if __has_include("calls.inc") // not in nds/ itself: a game's .nds/nds has what blood-nds generates
+#define _GNU_SOURCE
+#include "emulator.h"
+
+#include <unistd.h>
+
+static uint32_t queue[CALL_WORDS], words; // calls that wait until one has an answer
+static CallBox *calls;
+
+static _Noreturn void give_up(const char *why) {
+    fprintf(stderr, "nds.Console.Emulated: %s\n", why);
+    if (box) { console_off(); remove_folder(folder); }
+    abort();
+}
+static void game_said(const char *line) { fprintf(stderr, "%s\n", line); }
+static void keep_shot(int number) {
+    const char *shots_folder = getenv("BLOOD_NDS_SHOTS");
+    char path[1024];
+    snprintf(path, sizeof path, "%s/%d-%d.png", shots_folder ? shots_folder : ".", (int)getpid(), number);
+    if (save_screen(path)) fprintf(stderr, "saved %s\n", path);
+}
+
+static void send_calls(void) {
+    if (!calls) give_up("the console is off");
+    if (!words) return;
+    memcpy(calls->queue, queue, words * sizeof *queue);
+    calls->words = words;
+    words = 0;
+    calls->go = 1;
+    for (int waited = 0; calls->go; waited++) {
+        run_frame();
+        frame++;
+        answer();
+        if (box->state == EMU_CRASHED) give_up("the console crashed, as the line above says");
+        if (waited > 3600) give_up("the console has been busy with one call for a minute");
+    }
+}
+static void begin(uint32_t call) {
+    if (words > CALL_WORDS / 2) send_calls();
+    queue[words++] = call;
+}
+static void put(uint32_t word) {
+    if (words >= CALL_WORDS) give_up("a call takes more than 256 KB");
+    queue[words++] = word;
+}
+static void put_float(float value) { uint32_t w; memcpy(&w, &value, sizeof w); put(w); }
+static void put_list(const void *list, size_t count, size_t each) {
+    size_t bytes = count * each, room = (size_t)(CALL_WORDS - words) * 4;
+    if (bytes + 8 > room) give_up("a call takes more than 256 KB");
+    put(count);
+    if (bytes) memcpy(queue + words, list, bytes);
+    words += (bytes + 3) / 4;
+}
+static uint64_t finish(void *list, size_t bytes) {
+    send_calls();
+    if (bytes) memcpy(list, calls->out, bytes);
+    return calls->answer;
+}
+// What a list may hold: the DS has room for this much, and says how much it filled.
+static uint32_t room_for(size_t count, size_t each) { return count * each > sizeof calls->out ? sizeof calls->out / each : count; }
+
+#include "calls.inc" // generated from nds.Shim by libexec/calls
+
+// They came back with the last frame.
+uint32_t nds_pressed(void) { return calls ? calls->pressed : 0; }
+uint32_t nds_touch(void) { return calls ? calls->touch : 0; }
+
+uint32_t nds_emu_on(void) {
+    static char path[1024], temporary[1024];
+    const char *emulator = getenv("BLOOD_NDS_EMU"), *rom_path = getenv("BLOOD_NDS_CONSOLE"), *cards = getenv("BLOOD_NDS_CARDS");
+    if (!emulator || !rom_path || !cards) give_up("run this test with `blood-nds test`, which builds the ROM it needs");
+    if (box) give_up("one test cannot have two at a time");
+    verbose = getenv("NDS_EMU_VERBOSE") != NULL;
+    // The core prints to standard output, where nobody wants it.
+    if (!verbose && !freopen("/dev/null", "w", stdout)) give_up("no /dev/null");
+    snprintf(path, sizeof path, "%s/lib/melondsds_libretro.so", emulator);
+    snprintf(temporary, sizeof temporary, "%s/XXXXXX", cards); // blood-nds removes what a failed test leaves
+    if (!(folder = mkdtemp(temporary))) give_up("no temporary folder");
+    const char *problem = console_on(path, rom_path);
+    if (problem) { box = NULL; remove_folder(folder); give_up(problem); }
+    words = 0;
+    for (int i = 0; i < 600 && !box->calls; i++) run_frame();
+    if (!box->calls) give_up("the console ROM did not start");
+    calls = (CallBox *)(memory + (box->calls & 0x3FFFFF));
+    return 1;
+}
+void nds_emu_off(void) {
+    send_calls();
+    console_off();
+    remove_folder(folder);
+    calls = NULL;
+}
+#endif

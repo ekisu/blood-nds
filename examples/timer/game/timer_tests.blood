@@ -55,3 +55,18 @@ test "it asks for a picture once a second and stops at zero" {
 test "time is written with two digits" {
     assert clock(State { left: 65 * SECOND }) == "01:05" && clock(State {}) == "00:00"
 }
+
+test "touching +1m and Start turns the screen of a DS green" {
+    provide { nds.Console.Emulated } {
+        let s = State {}
+        let screen = nds_ui.open<Msg>(nds_ui.Look { area: LOOK })
+        for input in [nds.Input {}, at(120i32, 40i32), nds.Input {}, at(60i32, 140i32), nds.Input {}, nds.Input {}] {
+            nds.Console.EmulatedControl.hold(input)
+            screen.frame(mut s, nds.Frame.next(), draw, on)
+            let _ = nds.Surface.show()
+        }
+        assert s.running && s.seconds() == 60
+        let c = nds.Console.EmulatedControl.pixel(.Top, 10u32, 10u32)
+        assert c.g > c.r && c.g > c.b
+    }
+}

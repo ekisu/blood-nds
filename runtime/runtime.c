@@ -9,6 +9,9 @@
 #ifdef NDS_LAB
 #include "unlaunch.h"
 #endif
+#ifdef NDS_EMU
+#include "emu.h"
+#endif
 
 #define TOUCHING 0x10000
 
@@ -21,6 +24,7 @@ u32 nds_mem_pages(void) { return ((u32)__heap_base + sizeof(__heap_base)) >> 16;
 static u32 pressed, touch_word;
 static vu32 quiet; // frames since the program last showed a sign of life
 void (*space_frame)(void), (*tone_frame)(void), (*ui_frame)(void), (*net_frame)(void);
+static void show_frame(void);
 
 void alive(void) { quiet = 0; }
 
@@ -29,6 +33,28 @@ bool card_ready(void) {
     if (!state) state = fatInitDefault() ? 1 : 2;
     return state == 1;
 }
+
+// ---- emulator ----
+
+// In a build for the emulator, the program and nds/emulator.h talk through this box. It is read and
+// written past the cache, because the emulator writes to memory directly.
+#ifdef NDS_EMU
+static EmuBox emu_box __attribute__((aligned(32), used)) = {.magic = EMU_MAGIC};
+#define box ((volatile EmuBox *)memUncached(&emu_box))
+static u32 emu_ask(u32 what, u32 a, u32 b, u32 c) {
+    box->a = a; box->b = b; box->c = c;
+    box->ask = what;
+    while (box->ask) cothread_yield_irq(IRQ_VBLANK);
+    return box->answer;
+}
+u32 nds_emu_test(void) { return box->test; }
+void nds_emu_hold(u32 keys, u32 touch) { emu_ask(EMU_HOLD, keys, touch, 0); }
+u32 nds_emu_pixel(u32 screen, u32 x, u32 y) {
+    show_frame();
+    return emu_ask(EMU_PIXEL, screen, x, y);
+}
+void emu_calls_at(void *where) { box->calls = (u32)where; }
+#endif
 
 // ---- log and lab ----
 
@@ -40,7 +66,13 @@ void nds_log(const u8 *text, u32 len) {
     memcpy(line, text, len);
     line[len] = '\n';
     line[len + 1] = 0;
+#ifdef NDS_EMU
+    static char marked[128]; // emulator.h tells the game's lines from the emulator's by the mark
+    snprintf(marked, sizeof(marked), "nds> %s", line);
+    nocashMessage(marked);
+#else
     nocashWrite(line, len + 1);
+#endif
 #ifdef NDS_LAB
     if (!card_ready()) return;
     // Closed after every line, so a hang loses nothing.
@@ -63,6 +95,12 @@ static void lab_vblank(void) {
 // Keep a picture of the bottom screen, which only the main engine can capture, for the computer.
 // Its bank is lent by the top screen's sprites for a frame.
 void nds_shot(void) {
+#ifdef NDS_EMU
+    char said[24];
+    canvas_frame();
+    snprintf(said, sizeof(said), "shot %lu", emu_ask(EMU_SHOT, 0, 0, 0));
+    nds_log((const u8 *)said, strlen(said));
+#endif
 #ifdef NDS_LAB
     static u32 shots;
     char name[40];
@@ -89,8 +127,12 @@ void nds_shot(void) {
 #endif
 }
 
-static void finish(const char *how) {
+static void finish(const char *how, bool crashed, int code) {
     nds_log((const u8 *)how, strlen(how));
+#ifdef NDS_EMU
+    box->code = code;
+    box->state = crashed ? EMU_CRASHED : EMU_ENDED;
+#endif
 #ifdef NDS_LAB
     lab_leave();
 #endif
@@ -123,7 +165,7 @@ _Noreturn void stop(const char *why, const char *where) {
     char line[120];
     snprintf(line, sizeof(line), "crash: %s %s", why, where);
     for (char *c = line; *c; c++) if (*c == '\n') *c = ' ';
-    finish(line);
+    finish(line, true, 1);
     while (1) swiWaitForVBlank();
 }
 
@@ -138,12 +180,19 @@ _Noreturn void nds_trap(const Trap *t) {
 
 // ---- frame and controls ----
 
-u32 nds_frame(void) {
+// Put what the game drew on the screens.
+static void show_frame(void) {
     alive();
     if (space_frame) space_frame();
     cothread_yield_irq(IRQ_VBLANK); // other threads, such as the network's, run meanwhile
     if (ui_frame) ui_frame();
     video_frame();
+}
+u32 nds_frame(void) {
+    show_frame();
+#ifdef NDS_EMU
+    box->frames++;
+#endif
     if (tone_frame) tone_frame();
     if (net_frame) net_frame();
     scanKeys();
@@ -220,7 +269,7 @@ int main(int argc, char **argv) {
     int code = run_program(argc, argv);
     char how[32];
     snprintf(how, sizeof(how), "end: %d", code);
-    finish(how);
+    finish(how, false, code);
     snprintf(how, sizeof(how), "program ended (%d)", code);
     text_put(TOP, 22, 1, how, strlen(how));
     while (1) nds_frame();

@@ -423,11 +423,11 @@ pub service Net {
     fn accept() -> Option<u32>;
 }
 
-/// Notes for whoever is developing: they show in melonDS's terminal and in `blood-nds lab run`.
+/// Notes for whoever is developing: they show in `blood-nds emu run`, `blood-nds lab run` and melonDS's terminal.
 pub service Log {
     /// Write `text` as one line of up to 119 bytes.
     fn line(text: str);
-    /// Under `blood-nds lab run`, keep a picture of the bottom screen.
+    /// Keep a picture: of the bottom screen under `blood-nds lab run`, of both under `blood-nds emu run`.
     fn shot();
 }
 

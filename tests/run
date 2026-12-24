@@ -1,28 +1,33 @@
 #!/usr/bin/env bash
-# Every check: packages and games on this computer, then the self-test ROM in an emulator.
+# Every check: packages and games on this computer, then their tests and the suite on an emulated DS.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 tool=$root/bin/blood-nds
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 
 echo "== nds package"; (cd "$root/nds" && blood test)
-echo "== breakout"; (cd "$root/examples/breakout" && "$tool" test && "$tool" build)
-echo "== timer, with ui"; (cd "$root/examples/timer" && "$tool" test && "$tool" build)
-"$root/tests/shot" "$root/examples/timer/build/timer.nds" 8 "$tmp/timer.png"
+echo "== breakout"; (cd "$root/examples/breakout" && "$tool" test && "$tool" test --rom && "$tool" build)
+echo "== timer, with ui"; cd "$root/examples/timer"; "$tool" test; "$tool" test --rom; "$tool" build; "$tool" emu run 8
 # Its Start button is green.
-color=$(magick "$tmp/timer.png" -crop 1x1+30+330 +repage -format '%[fx:r<0.3&&g>0.5&&b<0.5]' info:)
-[ "$color" = 1 ] || { cp "$tmp/timer.png" "$root/examples/timer/build/failed.png"; echo "timer failed: see examples/timer/build/failed.png" >&2; exit 1; }
-echo "== new game"; "$tool" new "$tmp/fresh" --from "path:$root" && (cd "$tmp/fresh" && "$tool" test && "$tool" build)
-echo "== self-test on the DS"
-cd "$root/tests/selftest"; "$tool" test; "$tool" build
-"$root/tests/shot" build/selftest.nds 15 "$tmp/shot.png"
-# The bottom screen turns green only when all three results match.
-color=$(magick "$tmp/shot.png" -crop 1x1+128+300 +repage -format '%[fx:r<0.1&&g>0.5&&b<0.1]' info:)
-[ "$color" = 1 ] || { cp "$tmp/shot.png" build/failed.png; echo "self-test failed: see tests/selftest/build/failed.png" >&2; exit 1; }
-echo "== every feature on the DS"
-cd "$root/tests/suite"; "$tool" build
-"$root/tests/shot" build/suite.nds 40 "$tmp/shot.png"
-# Green on the top screen: it reached the end and nothing failed.
-color=$(magick "$tmp/shot.png" -crop 1x1+128+100 +repage -format '%[fx:r<0.1&&g>0.5&&b<0.1]' info:)
-[ "$color" = 1 ] || { cp "$tmp/shot.png" build/failed.png; echo "suite failed: see tests/suite/build/failed.png" >&2; exit 1; }
+color=$(magick build/emu/end.png -crop 1x1+30+330 +repage -format '%[fx:r<0.3&&g>0.5&&b<0.5]' info:)
+[ "$color" = 1 ] || { echo "timer failed: see examples/timer/build/emu/end.png" >&2; exit 1; }
+echo "== new game"; "$tool" new "$tmp/fresh" --from "path:$root"; cd "$tmp/fresh"; "$tool" test; "$tool" test --rom; "$tool" build
+echo "== tests that must fail"
+cat > game/wrong_tests.blood <<'END'
+namespace game
+
+test "wrong color" { provide { nds.Console.Emulated } { assert nds.Console.EmulatedControl.pixel(.Top, 0u32, 0u32) == nds.Color { r: 1u32, g: 2u32, b: 3u32 } } }
+test "wrong sum" { let s = State.new(); assert s.x == 1i32 }
+END
+must_fail() { # WHAT IT SAYS, THEN THE COMMAND
+  local says=$1; shift
+  if "$@" > "$tmp/said" 2>&1; then echo "it passed: $*" >&2; exit 1; fi
+  grep -q "$says" "$tmp/said" || { cat "$tmp/said" >&2; exit 1; }
+}
+must_fail "wrong_tests.blood:3" "$tool" test -k "wrong color"
+must_fail "assertion failed in game" "$tool" test --rom -k "wrong sum"
+must_fail "run this test with .blood-nds test" blood test -k "wrong color"
+echo "== self-test on the DS"; cd "$root/tests/selftest"; "$tool" test; "$tool" test --rom
+echo "== every feature on the DS"; cd "$root/tests/suite"; "$tool" test; "$tool" emu run
+"$root/tests/suite/against-dsi" build/emu
 echo "all passed"

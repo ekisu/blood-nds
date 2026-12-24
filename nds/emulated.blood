@@ -1,0 +1,43 @@
+/// The console for tests on this computer, drawn by an emulated DS.
+///
+/// `provide { nds.Console.Emulated } { .. }` turns on a DS of its own and turns it off at the end. Your
+/// code runs here, so the test sees its variables, and the console does what it asks, so the test
+/// also sees the screen. [[nds.Console.EmulatedControl]] plays the player. It needs `blood-nds test`,
+/// which builds the ROM. Its times mean nothing: a call that waits for an answer takes a frame.
+namespace nds
+
+/// The player's hands and eyes on [[nds.Console.Emulated]].
+pub service nds.Console.EmulatedControl {
+    /// Keep these keys and the stylus down from the next frame on, until the next `hold`.
+    /// `pressed` is ignored: the console works it out.
+    fn hold(input: Input);
+    /// Show what was drawn and read one point of the screen.
+    fn pixel(screen: Screen, x: u32, y: u32) -> Color;
+}
+
+/// The console's power switch. [[nds.Console.Emulated]] uses it.
+pub service EmulatedPower { fn on() -> u32; fn off(); }
+pub layer EmulatedSwitch: EmulatedPower needs { Shim } {
+    fn on() -> u32 { Shim.emu_on() }
+    fn off() { Shim.emu_off() }
+}
+priv fn power_on() -> u32 needs { EmulatedPower } { EmulatedPower.on() }
+priv fn power_off(on: u32) needs { EmulatedPower } { if on != 0u32 { EmulatedPower.off() } }
+
+pub layer EmulatedPlayer: nds.Console.EmulatedControl needs { Shim, EmulatedPower } {
+    let power: u32 = power_on()
+    defer power_off(power)
+    fn hold(input: Input) {
+        let touch = match input.touch {
+            .Some(p) => TOUCHING | (p.x.to_u32() & 255u32) | (p.y.to_u32() & 255u32) << 8u32,
+            .None => 0u32,
+        }
+        Shim.emu_hold(input.held, touch)
+    }
+    fn pixel(screen: Screen, x: u32, y: u32) -> Color {
+        let c = Shim.emu_pixel(screen.id(), x, y)
+        Color { r: c & 31u32, g: (c >> 5u32) & 31u32, b: (c >> 10u32) & 31u32 }
+    }
+}
+
+pub layer nds.Console.Emulated = { Console, EmulatedSwitch, EmulatedPlayer }

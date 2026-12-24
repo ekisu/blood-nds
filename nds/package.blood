@@ -2,5 +2,6 @@
 Package {
     name: "nds"
     caps: []
-    ffi: Ffi { symbols: ["nds_*"] }
+    // The C is for tests on this computer; a ROM has `runtime/` instead.
+    ffi: Ffi { symbols: ["nds_*"], linux: Link { c_sources: ["emulated.c"], include_dirs: ["."], libs: ["dl"] } }
 }

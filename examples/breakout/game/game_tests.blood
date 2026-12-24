@@ -57,3 +57,19 @@ test "the screen shows the game and a lost game saves the best score" {
         assert nds.FakeControl.tones() > 0
     }
 }
+
+test "the paddle on the screen follows the keys" {
+    provide { nds.Console.Emulated } {
+        let g = Game.new()
+        let best = load_best()
+        frame(mut g, mut best)
+        let paddle = nds.Console.EmulatedControl.pixel(.Bottom, 128u32, 180u32)
+        let empty = nds.Console.EmulatedControl.pixel(.Bottom, 10u32, 180u32)
+        assert paddle != empty
+        nds.Console.EmulatedControl.hold(nds.Input { held: nds.Key.Left.bit() })
+        for _ in 0..120 { frame(mut g, mut best) }
+        assert g.paddle == 0i32
+        assert nds.Console.EmulatedControl.pixel(.Bottom, 10u32, 180u32) == paddle
+        assert nds.Console.EmulatedControl.pixel(.Bottom, 128u32, 180u32) == empty
+    }
+}

@@ -1,0 +1,71 @@
+/// What every console must do, written once and checked on `nds.Fake` and on an emulated DS. When the
+/// two disagree, the fake is wrong.
+namespace suite
+
+/// The first frame has A and the stylus, the second nothing.
+priv const FIRST: nds.Input = nds.Input { held: 1u32, pressed: 1u32, touch: .Some(nds.Point { x: 100i32, y: 50i32 }) }
+
+priv fn rules_of_input(first: nds.Input, second: nds.Input) {
+    assert first.holds(.A) && first.presses(.A) && !first.holds(.B)
+    let p = first.touch ?? nds.Point { x: -9i32, y: -9i32 }
+    assert near(p, 100i32, 50i32)
+    assert second.held == 0u32 && second.pressed == 0u32 && second.touch is .None
+}
+
+/// The hardware measures the stylus, so it may be one pixel off.
+priv fn near(p: nds.Point, x: i32, y: i32) -> bool {
+    p.x - x <= 1i32 && x - p.x <= 1i32 && p.y - y <= 1i32 && y - p.y <= 1i32
+}
+
+priv fn rules_of_saves() needs { nds.Save } {
+    assert nds.Save.read().is_empty()
+    assert nds.Save.write(b"first, and longer")
+    assert nds.Save.write(b"second")
+    assert nds.Save.read() == b"second".to_vec()
+    let big: Vec<u8> = Vec.new()
+    for _ in 0..4097 { big.push(1u8) }
+    assert !nds.Save.write(big)
+    assert nds.Save.read() == b"second".to_vec()
+}
+
+priv fn rules_of_files() needs { nds.Files } {
+    assert nds.Files.read("/none.txt") is .None && nds.Files.size("/none.txt") is .None
+    assert nds.Files.write("/rules.txt", b"hello")
+    assert nds.Files.append("/rules.txt", b" world")
+    assert nds.Files.size("/rules.txt") == .Some(11u64)
+    assert nds.Files.read("/rules.txt") == .Some(b"hello world".to_vec())
+    assert nds.Files.remove("/rules.txt") && !nds.Files.remove("/rules.txt")
+    assert nds.Files.read("/rules.txt") is .None
+}
+
+priv fn rules_of_tiles() needs { nds.Layer } {
+    nds.Layer.show(.Bottom, 1u32, assets.BACKGROUND_WORLD)
+    nds.Layer.set_tile(.Bottom, 1u32, 3i32, 4i32, 2u32)
+    assert nds.Layer.tile(.Bottom, 1u32, 3i32, 4i32) == 2u32
+    nds.Layer.remove(.Bottom, 1u32)
+    assert nds.Layer.tile(.Bottom, 1u32, 3i32, 4i32) == 0u32
+}
+
+test "the fake console keeps the rules" {
+    provide { nds.Fake([FIRST]) } {
+        provide { nds.FakeDevice } {
+            let first = nds.Frame.next()
+            rules_of_input(first, nds.Frame.next())
+            rules_of_saves()
+            rules_of_files()
+            rules_of_tiles()
+        }
+    }
+}
+
+test "an emulated DS keeps the rules" {
+    provide { nds.Console.Emulated } {
+        nds.Console.EmulatedControl.hold(FIRST)
+        let first = nds.Frame.next()
+        nds.Console.EmulatedControl.hold(nds.Input {})
+        rules_of_input(first, nds.Frame.next())
+        rules_of_saves()
+        rules_of_files()
+        rules_of_tiles()
+    }
+}
