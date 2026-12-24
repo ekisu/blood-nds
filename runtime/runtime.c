@@ -1,16 +1,15 @@
-// C side of nds.Shim (nds/hardware.blood) plus boot, allocator arena and crash screen.
-// Keep the nds_* functions in step with that file.
+// Boot, the frame, the controls, the log, saves and crashes.
+#include <errno.h>
 #include <fat.h>
-#include <nds.h>
-#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
-#include "assets.h" // generated: nds_assets[], nds_asset_count
-#include "config.h" // generated: NDS_HEAP_KB, NDS_SAVE_NAME
 #include "functions.h" // generated: nds_functions[]
+#include "runtime.h"
+#ifdef NDS_LAB
+#include "unlaunch.h"
+#endif
 
-#define SPRITES 128
-#define MAX_ASSETS 256
 #define TOUCHING 0x10000
 
 extern int blood_main(int argc, char **argv, char **envp);
@@ -19,11 +18,81 @@ extern int blood_main(int argc, char **argv, char **envp);
 __attribute__((aligned(65536))) u8 __heap_base[NDS_HEAP_KB * 1024];
 u32 nds_mem_pages(void) { return ((u32)__heap_base + sizeof(__heap_base)) >> 16; }
 
-static PrintConsole *top;
-static u16 *gfx[MAX_ASSETS];
 static u32 pressed, touch_word;
-static int tone_id = -1;
-static u32 tone_frames;
+static vu32 quiet; // frames since the program last showed a sign of life
+void (*space_frame)(void), (*tone_frame)(void);
+
+void alive(void) { quiet = 0; }
+
+bool card_ready(void) {
+    static int state; // 0 unknown, 1 ready, 2 missing
+    if (!state) state = fatInitDefault() ? 1 : 2;
+    return state == 1;
+}
+
+// ---- log and lab ----
+
+// A lab build (blood-nds lab run) keeps its log and screens in /lab on the SD card and restarts
+// into the lab app when it ends, so a computer can run it without anyone at the console.
+void nds_log(const u8 *text, u32 len) {
+    char line[121];
+    if (len > 119) len = 119;
+    memcpy(line, text, len);
+    line[len] = '\n';
+    line[len + 1] = 0;
+    nocashWrite(line, len + 1);
+#ifdef NDS_LAB
+    if (!card_ready()) return;
+    // Closed after every line, so a hang loses nothing.
+    FILE *f = fopen("sd:/lab/out.log", "ab");
+    if (f) { fwrite(line, 1, len + 1, f); fclose(f); }
+#endif
+}
+
+#ifdef NDS_LAB
+static void lab_leave(void) {
+    unlaunch_boot("sdmc:/lab/lab.nds");
+    while (1) swiWaitForVBlank();
+}
+static void lab_vblank(void) {
+    if (++quiet > 60 * NDS_LAB_SECONDS) lab_leave();
+}
+#endif
+
+// Keep a picture of the bottom screen, which only the main engine can capture, for the computer.
+// Its bank is lent by the top screen's sprites for a frame.
+void nds_shot(void) {
+#ifdef NDS_LAB
+    static u32 shots;
+    char name[40];
+    u8 *lent = malloc(128 * 1024);
+    if (!lent || !card_ready()) {
+        free(lent);
+        return nds_log((const u8 *)"no memory left for a shot", 25);
+    }
+    vramSetBankD(VRAM_D_LCD);
+    dmaCopy(VRAM_D, lent, 128 * 1024);
+    REG_DISPCAPCNT = DCAP_BANK(DCAP_BANK_VRAM_D) | DCAP_SIZE(DCAP_SIZE_256x192) | DCAP_MODE(DCAP_MODE_A) |
+                     DCAP_SRC_A(DCAP_SRC_A_COMPOSITED) | DCAP_ENABLE;
+    while (REG_DISPCAPCNT & DCAP_ENABLE) cothread_yield_irq(IRQ_VBLANK);
+    snprintf(name, sizeof(name), "sd:/lab/shot-%lu.raw", ++shots);
+    FILE *f = fopen(name, "wb");
+    DC_InvalidateRange(VRAM_D, 256 * 192 * 2);
+    if (f) { fwrite(VRAM_D, 1, 256 * 192 * 2, f); fclose(f); }
+    dmaCopy(lent, VRAM_D, 128 * 1024);
+    vramSetBankD(VRAM_D_SUB_SPRITE);
+    free(lent);
+    snprintf(name, sizeof(name), "shot %lu", shots);
+    nds_log((const u8 *)name, strlen(name));
+#endif
+}
+
+static void finish(const char *how) {
+    nds_log((const u8 *)how, strlen(how));
+#ifdef NDS_LAB
+    lab_leave();
+#endif
+}
 
 // ---- crash screen ----
 
@@ -44,13 +113,15 @@ static const char *function_name(u32 id) {
     return "?";
 }
 
-static _Noreturn void stop(const char *why, const char *where) {
-    consoleSelect(top);
-    consoleClear();
-    BG_PALETTE_SUB[0] = RGB15(12, 0, 0);
+_Noreturn void stop(const char *why, const char *where) {
+    crash_screen();
     printf("\n BLOOD STOPPED\n\n %s\n\n %s", why, where);
     fflush(stdout);
-    if (tone_id >= 0) soundKill(tone_id);
+    for (int i = 0; i < 16; i++) soundKill(i);
+    char line[120];
+    snprintf(line, sizeof(line), "crash: %s %s", why, where);
+    for (char *c = line; *c; c++) if (*c == '\n') *c = ' ';
+    finish(line);
     while (1) swiWaitForVBlank();
 }
 
@@ -62,15 +133,15 @@ _Noreturn void nds_trap(const Trap *t) {
         snprintf(where, sizeof(where), "in %s\n (expr %ld)", t->len ? t->fn : function_name((u32)t->fn), (long)(s32)t->expr);
     stop(trap_names[kind], where);
 }
+
 // ---- frame and controls ----
 
 u32 nds_frame(void) {
-    swiWaitForVBlank();
-    oamUpdate(&oamMain);
-    if (tone_id >= 0 && --tone_frames == 0) {
-        soundKill(tone_id);
-        tone_id = -1;
-    }
+    alive();
+    if (space_frame) space_frame();
+    cothread_yield_irq(IRQ_VBLANK); // other threads, such as the network's, run meanwhile
+    video_frame();
+    if (tone_frame) tone_frame();
     scanKeys();
     u32 held = keysHeld();
     pressed = keysDown() & 0xFFF;
@@ -85,79 +156,7 @@ u32 nds_frame(void) {
 u32 nds_pressed(void) { return pressed; }
 u32 nds_touch(void) { return touch_word; }
 
-// ---- bottom screen: bitmap sprites ----
-
-static SpriteSize sprite_size(u32 w, u32 h) {
-    switch (w << 8 | h) {
-        case 8 << 8 | 8: return SpriteSize_8x8;
-        case 16 << 8 | 16: return SpriteSize_16x16;
-        case 32 << 8 | 32: return SpriteSize_32x32;
-        case 64 << 8 | 64: return SpriteSize_64x64;
-        case 16 << 8 | 8: return SpriteSize_16x8;
-        case 32 << 8 | 8: return SpriteSize_32x8;
-        case 32 << 8 | 16: return SpriteSize_32x16;
-        case 64 << 8 | 32: return SpriteSize_64x32;
-        case 8 << 8 | 16: return SpriteSize_8x16;
-        case 8 << 8 | 32: return SpriteSize_8x32;
-        case 16 << 8 | 32: return SpriteSize_16x32;
-        default: return SpriteSize_32x64; // the asset step refuses every other size
-    }
-}
-
-void nds_hide(u32 slot) {
-    if (slot < SPRITES) oamClearSprite(&oamMain, slot);
-}
-
-void nds_draw(u32 slot, u32 image, s32 x, s32 y) {
-    if (slot >= SPRITES) return;
-    if (image >= nds_asset_count) return nds_hide(slot);
-    const NdsAsset *a = &nds_assets[image];
-    // OAM coordinates wrap, so a sprite that is fully outside has to be hidden.
-    if (x <= -(s32)a->w || x >= SCREEN_WIDTH || y <= -(s32)a->h || y >= SCREEN_HEIGHT) return nds_hide(slot);
-    oamSet(&oamMain, slot, x, y, 0, 15, sprite_size(a->w, a->h), SpriteColorFormat_Bmp, gfx[image], -1,
-           false, false, false, false, false);
-}
-
-void nds_backdrop(u32 rgb15) { BG_PALETTE[0] = rgb15; }
-
-static void load_assets(void) {
-    if (nds_asset_count > MAX_ASSETS) stop("more than 256 images", "");
-    for (u32 i = 0; i < nds_asset_count; i++) {
-        const NdsAsset *a = &nds_assets[i];
-        gfx[i] = oamAllocateGfx(&oamMain, sprite_size(a->w, a->h), SpriteColorFormat_Bmp);
-        if (!gfx[i]) stop("images do not fit in 128 KB", "");
-        // VRAM ignores 8-bit writes, so copy halfwords.
-        for (u32 p = 0; p < (u32)a->w * a->h; p++) gfx[i][p] = nds_asset_pixels[a->offset + p];
-    }
-}
-
-// ---- top screen: text ----
-
-void nds_print(u32 row, u32 col, const u8 *text, u32 len) {
-    if (row >= 24 || col >= 32) return;
-    u32 room = 32 - col;
-    if (row == 23) room--; // filling the last cell would scroll the screen
-    consoleSetCursor(top, col, row);
-    for (u32 i = 0; i < len && i < room; i++) putchar(text[i] >= 32 && text[i] < 127 ? text[i] : '?');
-    fflush(stdout);
-}
-void nds_clear(void) { consoleClear(); }
-
-// ---- sound ----
-
-void nds_tone(u32 hz, u32 ms) {
-    if (tone_id >= 0) soundKill(tone_id);
-    tone_id = soundPlayPSG(DutyCycle_50, hz > 65535 ? 65535 : hz, 80, 64);
-    tone_frames = ms * 60 / 1000 + 1;
-}
-
 // ---- save file ----
-
-static bool card_ready(void) {
-    static int state; // 0 unknown, 1 ready, 2 missing
-    if (!state) state = fatInitDefault() ? 1 : 2;
-    return state == 1;
-}
 
 u32 nds_save_read(u8 *out, u32 room) {
     if (!card_ready()) return 0;
@@ -184,17 +183,17 @@ u32 nds_save_write(const u8 *data, u32 len) {
 
 int main(int argc, char **argv) {
     defaultExceptionHandler();
-    powerOn(POWER_ALL_2D);
-    lcdMainOnBottom();
-    videoSetMode(MODE_0_2D);
-    vramSetBankA(VRAM_A_MAIN_SPRITE);
-    oamInit(&oamMain, SpriteMapping_Bmp_1D_128, false);
-    top = consoleDemoInit();
+    if (isDSiMode()) setCpuClock(NDS_DSI); // loaders leave it either way
+    video_init();
     soundEnable();
-    load_assets();
+#ifdef NDS_LAB
+    irqSet(IRQ_VBLANK, lab_vblank);
+#endif
     int code = blood_main(argc, argv, NULL);
-    consoleSetCursor(top, 1, 22);
-    printf("program ended (%d)", code);
-    fflush(stdout);
+    char how[32];
+    snprintf(how, sizeof(how), "end: %d", code);
+    finish(how);
+    snprintf(how, sizeof(how), "program ended (%d)", code);
+    text_put(TOP, 22, 1, how, strlen(how));
     while (1) nds_frame();
 }

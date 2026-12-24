@@ -18,6 +18,8 @@ usage: blood-nds COMMAND
   build                   make build/NAME.nds
   run                     build and open it in melonDS or DeSmuME
   send HOST:PORT [DIR]    build and copy it to a DS running an FTP server
+  lab install HOST:PORT   put the lab app on a DSi running an FTP server
+  lab run HOST [SECONDS]  run the game on a DSi with the lab app open, and bring back its log
   clean                   remove build/ and .nds/
 
 Run them in the game's folder, the one with nds.toml.
@@ -37,10 +39,16 @@ enter_game() {
     cd ..
   done
   name=$(setting name "$(basename "$PWD")") title=$(setting title "$name") author=$(setting author "")
-  entry=$(setting entry game.main) heap=$(setting heap_kb 2048)
+  entry=$(setting entry game.main) dsi=$(setting dsi false)
+  case $dsi in
+    true) most=12288 ;;
+    false) most=3072 dsi= ;;
+    *) die "nds.toml: dsi is true or false" ;;
+  esac
+  heap=$(setting heap_kb 2048)
   [[ $name =~ ^[a-z0-9_-]{1,24}$ ]] || die "nds.toml: name takes 1 to 24 of a-z 0-9 _ -"
-  [[ $heap =~ ^[0-9]+$ ]] && ((heap % 64 == 0 && heap >= 64 && heap <= 3072)) ||
-    die "nds.toml: heap_kb is a multiple of 64, from 64 to 3072"
+  [[ $heap =~ ^[0-9]+$ ]] && ((heap % 64 == 0 && heap >= 64 && heap <= most)) ||
+    die "nds.toml: heap_kb is a multiple of 64, from 64 to $most"
 }
 
 need_blood() {
@@ -77,15 +85,38 @@ build() {
     { cat build/blood.log >&2; exit 1; }
   echo "llvm   armv5te"
   "$home/libexec/lower" build/ir build/blood.o build/gen/functions.h
-  cat "$home/runtime/runtime.c" > build/gen/runtime.c
-  printf '#define NDS_HEAP_KB %s\n#define NDS_SAVE_NAME "%s"\n' "$heap" "$name" > build/gen/config.h
+  printf '#define NDS_HEAP_KB %s\n#define NDS_SAVE_NAME "%s"\n#define NDS_DSI %s\n' "$heap" "$name" "${dsi:-false}" > build/gen/config.h
+  [ -z "${lab_seconds:-}" ] || printf '#define NDS_LAB\n#define NDS_LAB_SECONDS %s\n' "$lab_seconds" >> build/gen/config.h
   printf '%s' "$title${author:+;$author}" > build/gen/banner.txt
   rm -f build/gen/icon.bmp
   [ ! -f icon.bmp ] || cp icon.bmp build/gen/icon.bmp
   echo "link   blocksds"
-  (cd build && sh "$home/libexec/link.sh")
+  (cd build && BLOOD_NDS_DSI=$dsi BLOOD_NDS_RUNTIME=$home/runtime sh "$home/libexec/link.sh" game)
   mv build/game.nds "build/$name.nds"
   echo "ok     build/$name.nds ($(($(stat -c %s "build/$name.nds") / 1024)) KB)"
+}
+
+lab() {
+  case ${1:-} in
+    install)
+      [ $# -eq 2 ] || die "usage: blood-nds lab install HOST:PORT"
+      need_blocksds
+      local tmp
+      tmp=$(mktemp -d)
+      (cd "$tmp" && BLOOD_NDS_RUNTIME=$home/runtime sh "$home/libexec/link.sh" lab)
+      curl -fsS --connect-timeout 10 --ftp-create-dirs -T "$tmp/lab.nds" "ftp://$2/lab/lab.nds"
+      rm -rf "$tmp"
+      echo "sent   /lab/lab.nds: open it on the DSi and leave it open" ;;
+    run)
+      [ $# -ge 2 ] || die "usage: blood-nds lab run HOST [SECONDS]"
+      local host=$2
+      lab_seconds=${3:-60}
+      [[ $lab_seconds =~ ^[0-9]{1,4}$ ]] || die "SECONDS is how long the game may go without a frame"
+      enter_game
+      name=$name-lab build
+      "$home/libexec/lab" "$host" "build/$name-lab.nds" build/lab "$lab_seconds" ;;
+    *) die "usage: blood-nds lab install HOST:PORT | lab run HOST [SECONDS]" ;;
+  esac
 }
 
 new() {
@@ -132,6 +163,7 @@ case ${1:-help} in
     remote=${remote#/}; remote=${remote%/}
     curl -fsS --connect-timeout 10 -T "build/$name.nds" "ftp://$host/${remote:+$remote/}"
     echo "sent   $name.nds" ;;
+  lab) shift; lab "$@" ;;
   clean) enter_game; rm -rf build .nds ;;
   help|-h|--help) usage ;;
   *) usage >&2; exit 2 ;;

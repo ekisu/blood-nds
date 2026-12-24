@@ -1,25 +1,41 @@
-/// A console in memory, so game tests run on the PC in no time.
+/// A console in memory, so tests run on the PC in no time.
 ///
 /// `provide { nds.Fake(move script) } { .. }` plays one [[nds.Input]] per frame, then idles.
-/// [[nds.FakeControl]] answers what the player would see.
+/// [[nds.FakeControl]] answers what the player would see. [[nds.FakeDevice]] adds the canvas,
+/// 3D, clock, files, microphone, cameras and network: put one `provide` inside the other to use both.
 namespace nds
 
-/// A sprite as the player sees it.
+/// A sprite of the bottom screen as the player sees it.
 @derive(Copy, Eq)
 pub struct Drawn { pub image: Image, pub x: i32, pub y: i32 }
+
+/// A tile layer as the player sees it.
+@derive(Copy, Eq)
+pub struct Shown { pub picture: Background, pub x: i32, pub y: i32 }
 
 /// What a test can ask the fake console.
 pub service FakeControl {
     /// Frames shown so far.
     fn frames() -> u64;
-    /// What is in `slot`, or nothing when it is hidden.
-    fn sprite(slot: u32) -> Option<Drawn>;
-    /// Sprites on screen.
+    /// What is in `slot` of the bottom screen, or nothing when it is hidden.
+    fn at(slot: u32) -> Option<Drawn>;
+    /// The same with everything a sprite can do, on either screen.
+    fn sprite_on(screen: Screen, slot: u32) -> Option<Sprite>;
+    /// Sprites on the bottom screen.
     fn sprite_count() -> u64;
-    /// The text of a row, without trailing spaces.
+    /// The picture in `layer`, and where it has scrolled.
+    fn layer(screen: Screen, layer: u32) -> Option<Shown>;
+    /// The text of a row of the top screen, without trailing spaces.
     fn row(row: u32) -> str;
+    fn row_on(screen: Screen, row: u32) -> str;
     /// Tones played so far.
     fn tones() -> u64;
+    /// Effects played so far, in order.
+    fn played() -> Vec<Clip>;
+    /// The song that is playing.
+    fn song() -> Option<Song>;
+    /// The lines written to the log.
+    fn log() -> Vec<str>;
     /// Put a save in place, as if from an earlier run.
     fn set_save(data: [u8]);
 }
@@ -27,43 +43,74 @@ pub service FakeControl {
 priv struct FakeState {
     script: Vec<Input>,
     frames: u64,
-    slots: Vec<Option<Drawn>>,
+    slots: Vec<Option<Sprite>>,
     text: Vec<u8>,
+    layers: Vec<Option<Shown>>,
+    tiles: Map<u64, u32>,
     tones: u64,
+    played: Vec<Clip>,
+    song: Option<Song>,
     save: Vec<u8>,
+    log: Vec<str>,
 }
 
-priv fn blank_text() -> Vec<u8> {
-    let cells: Vec<u8> = Vec.new()
-    for _ in 0u32..TEXT_ROWS * TEXT_COLS { cells.push(32u8) }
-    cells
-}
+priv fn blank_text() -> Vec<u8> { Vec.filled<u8>((2u32 * TEXT_ROWS * TEXT_COLS).to_u64(), 32u8) }
 
 priv fn fake_state(move script: Vec<Input>) -> std.sync.Shared<std.sync.Mutex<FakeState>> {
-    let slots: Vec<Option<Drawn>> = Vec.new()
-    for _ in 0u32..SPRITES { slots.push(.None) }
-    std.sync.Shared.new_mutex<FakeState>(FakeState { script, frames: 0, slots, text: blank_text(), tones: 0, save: Vec.new() })
+    let slots: Vec<Option<Sprite>> = Vec.new()
+    for _ in 0u32..2u32 * SPRITES { slots.push(.None) }
+    let layers: Vec<Option<Shown>> = Vec.new()
+    for _ in 0u32..2u32 * LAYERS { layers.push(.None) }
+    std.sync.Shared.new_mutex<FakeState>(FakeState {
+        script, frames: 0, slots, text: blank_text(), layers, tiles: Map.new(),
+        tones: 0, played: Vec.new(), song: .None, save: Vec.new(), log: Vec.new()
+    })
 }
 
-priv fn fake_print(mut s: FakeState, row: u32, col: u32, text: str) {
+priv fn row_start(screen: Screen, row: u32) -> u64 { ((screen.id() * TEXT_ROWS + row) * TEXT_COLS).to_u64() }
+
+priv fn fake_print(mut s: FakeState, screen: Screen, row: u32, col: u32, text: str) {
     if row >= TEXT_ROWS { return }
     let at = col
     for b in std.bytes.of_str(text) {
         if at >= TEXT_COLS { break }
-        s.text[(row * TEXT_COLS + at).to_u64()] = b
+        s.text[row_start(screen, row) + at.to_u64()] = b
         at += 1u32
     }
 }
 
-priv fn fake_row(s: FakeState, row: u32) -> str {
+priv fn fake_clear(mut s: FakeState, screen: Screen) {
+    let start = row_start(screen, 0u32)
+    for i in start..start + (TEXT_ROWS * TEXT_COLS).to_u64() { s.text[i] = 32u8 }
+}
+
+priv fn fake_row(s: FakeState, screen: Screen, row: u32) -> str {
     if row >= TEXT_ROWS { return "" }
-    let start = (row * TEXT_COLS).to_u64()
+    let start = row_start(screen, row)
     let end = start + TEXT_COLS.to_u64()
     while end > start && s.text[end - 1] == 32u8 { end -= 1 }
     std.text.from_utf8_lossy(s.text[start..end])
 }
 
-pub layer Fake(move script: Vec<Input>): Frame, Video, Text, Sound, Save, FakeControl {
+priv fn fake_sprite(mut s: FakeState, screen: Screen, slot: u32, value: Option<Sprite>) {
+    if slot < SPRITES { s.slots[(screen.id() * SPRITES + slot).to_u64()] = value }
+}
+priv fn fake_slot(s: FakeState, screen: Screen, slot: u32) -> Option<Sprite> {
+    if slot < SPRITES { s.slots[(screen.id() * SPRITES + slot).to_u64()] } else { .None }
+}
+priv fn layer_at(screen: Screen, layer: u32) -> u64 { (screen.id() * LAYERS + layer).to_u64() }
+
+priv fn cell(at: i32, size: i32) -> u64 { (((at % size) + size) % size).to_u64() }
+/// A name for one tile of one layer; positions repeat past the picture's edges, as on the console.
+priv fn tile_key(s: FakeState, screen: Screen, layer: u32, x: i32, y: i32) -> Option<u64> {
+    if layer >= LAYERS { return .None }
+    match s.layers[layer_at(screen, layer)] {
+        .Some(p) => .Some((layer_at(screen, layer) << 40u64) | (cell(y, p.picture.h / 8i32) << 20u64) | cell(x, p.picture.w / 8i32)),
+        .None => .None,
+    }
+}
+
+pub layer Fake(move script: Vec<Input>): Frame, Video, Layer, Text, Sound, Audio, Save, Log, FakeControl {
     let state: std.sync.Shared<std.sync.Mutex<FakeState>> = fake_state(move script)
     fn next() -> Input {
         state.with_mutex<FakeState, Input>(|mut s: FakeState| {
@@ -73,44 +120,109 @@ pub layer Fake(move script: Vec<Input>): Frame, Video, Text, Sound, Save, FakeCo
         })
     }
     fn draw(slot: u32, image: Image, x: i32, y: i32) {
-        state.with_mutex<FakeState, ()>(|mut s: FakeState| {
-            if slot < SPRITES { s.slots[slot.to_u64()] = .Some(Drawn { image, x, y }) }
-        })
+        state.with_mutex<FakeState, ()>(|mut s: FakeState| { fake_sprite(mut s, .Bottom, slot, .Some(Sprite { image, x, y })) })
     }
-    fn hide(slot: u32) {
-        state.with_mutex<FakeState, ()>(|mut s: FakeState| {
-            if slot < SPRITES { s.slots[slot.to_u64()] = .None }
-        })
+    fn sprite(slot: u32, s: Sprite) {
+        state.with_mutex<FakeState, ()>(|mut st: FakeState| { fake_sprite(mut st, s.screen, slot, .Some(s)) })
     }
+    fn hide(slot: u32) { state.with_mutex<FakeState, ()>(|mut s: FakeState| { fake_sprite(mut s, .Bottom, slot, .None) }) }
+    fn hide_on(screen: Screen, slot: u32) { state.with_mutex<FakeState, ()>(|mut s: FakeState| { fake_sprite(mut s, screen, slot, .None) }) }
     fn backdrop(color: Color) { let _ = color }
-    fn print(row: u32, col: u32, text: str) {
-        state.with_mutex<FakeState, ()>(|mut s: FakeState| { fake_print(mut s, row, col, text) })
+    fn backdrop_on(screen: Screen, color: Color) { let _ = (screen, color) }
+    fn fade(screen: Screen, level: i32) { let _ = (screen, level) }
+
+    fn show(screen: Screen, layer: u32, picture: Background) {
+        state.with_mutex<FakeState, ()>(|mut s: FakeState| {
+            if layer < LAYERS { s.layers[layer_at(screen, layer)] = .Some(Shown { picture, x: 0i32, y: 0i32 }) }
+        })
     }
-    fn clear() { state.with_mutex<FakeState, ()>(|mut s: FakeState| { s.text = blank_text() }) }
+    fn remove(screen: Screen, layer: u32) {
+        state.with_mutex<FakeState, ()>(|mut s: FakeState| { if layer < LAYERS { s.layers[layer_at(screen, layer)] = .None } })
+    }
+    fn scroll(screen: Screen, layer: u32, x: i32, y: i32) {
+        state.with_mutex<FakeState, ()>(|mut s: FakeState| {
+            if layer < LAYERS {
+                let at = layer_at(screen, layer)
+                match s.layers[at] { .Some(p) => { s.layers[at] = .Some(Shown { picture: p.picture, x, y }) }, .None => {} }
+            }
+        })
+    }
+    /// Only tiles the test set itself: a fake does not know the picture's.
+    fn tile(screen: Screen, layer: u32, x: i32, y: i32) -> u32 {
+        state.with_mutex<FakeState, u32>(|mut s: FakeState| {
+            match tile_key(s, screen, layer, x, y) { .Some(k) => s.tiles.get(k) ?? 0u32, .None => 0u32 }
+        })
+    }
+    fn set_tile(screen: Screen, layer: u32, x: i32, y: i32, tile: u32) {
+        state.with_mutex<FakeState, ()>(|mut s: FakeState| {
+            match tile_key(s, screen, layer, x, y) { .Some(k) => { s.tiles.insert(k, tile) }, .None => {} }
+        })
+    }
+
+    fn print(row: u32, col: u32, text: str) {
+        state.with_mutex<FakeState, ()>(|mut s: FakeState| { fake_print(mut s, .Top, row, col, text) })
+    }
+    fn print_on(screen: Screen, row: u32, col: u32, text: str) {
+        state.with_mutex<FakeState, ()>(|mut s: FakeState| { fake_print(mut s, screen, row, col, text) })
+    }
+    fn clear() { state.with_mutex<FakeState, ()>(|mut s: FakeState| { fake_clear(mut s, .Top) }) }
+    fn clear_on(screen: Screen) { state.with_mutex<FakeState, ()>(|mut s: FakeState| { fake_clear(mut s, screen) }) }
+
     fn tone(hz: u32, ms: u32) {
         let _ = (hz, ms)
         state.with_mutex<FakeState, ()>(|mut s: FakeState| { s.tones += 1 })
     }
+    fn play(clip: Clip, how: Play) -> u32 {
+        let _ = how
+        state.with_mutex<FakeState, u32>(|mut s: FakeState| {
+            s.played.push(clip)
+            s.played.len().to_u32()
+        })
+    }
+    fn stop(handle: u32) { let _ = handle }
+    fn music(song: Song, repeat: bool) {
+        let _ = repeat
+        state.with_mutex<FakeState, ()>(|mut s: FakeState| { s.song = .Some(song) })
+    }
+    fn music_stop() { state.with_mutex<FakeState, ()>(|mut s: FakeState| { s.song = .None }) }
+    fn music_volume(volume: u32) { let _ = volume }
+    fn music_playing() -> bool { state.with_mutex<FakeState, bool>(|mut s: FakeState| { s.song is .Some(_) }) }
+
     fn read() -> Vec<u8> { state.with_mutex<FakeState, Vec<u8>>(|mut s: FakeState| { s.save.clone() }) }
     fn write(data: [u8]) -> bool {
         if data.len() > SAVE_MAX { return false }
         state.with_mutex<FakeState, ()>(|mut s: FakeState| { s.save = data.to_vec() })
         true
     }
+    fn line(text: str) { state.with_mutex<FakeState, ()>(|mut s: FakeState| { s.log.push(text.clone()) }) }
+    fn shot() {}
+
     fn frames() -> u64 { state.with_mutex<FakeState, u64>(|mut s: FakeState| { s.frames }) }
-    fn sprite(slot: u32) -> Option<Drawn> {
+    fn sprite_on(screen: Screen, slot: u32) -> Option<Sprite> {
+        state.with_mutex<FakeState, Option<Sprite>>(|mut s: FakeState| { fake_slot(s, screen, slot) })
+    }
+    fn at(slot: u32) -> Option<Drawn> {
         state.with_mutex<FakeState, Option<Drawn>>(|mut s: FakeState| {
-            if slot < SPRITES { s.slots[slot.to_u64()] } else { .None }
+            match fake_slot(s, .Bottom, slot) { .Some(d) => .Some(Drawn { image: d.image, x: d.x, y: d.y }), .None => .None }
         })
     }
     fn sprite_count() -> u64 {
         state.with_mutex<FakeState, u64>(|mut s: FakeState| {
             let n = 0u64
-            for d in s.slots { if d is .Some(_) { n += 1 } }
+            for slot in 0u32..SPRITES { if fake_slot(s, .Bottom, slot) is .Some(_) { n += 1 } }
             n
         })
     }
-    fn row(row: u32) -> str { state.with_mutex<FakeState, str>(|mut s: FakeState| { fake_row(s, row) }) }
+    fn layer(screen: Screen, layer: u32) -> Option<Shown> {
+        state.with_mutex<FakeState, Option<Shown>>(|mut s: FakeState| {
+            if layer < LAYERS { s.layers[layer_at(screen, layer)] } else { .None }
+        })
+    }
+    fn row(row: u32) -> str { state.with_mutex<FakeState, str>(|mut s: FakeState| { fake_row(s, .Top, row) }) }
+    fn row_on(screen: Screen, row: u32) -> str { state.with_mutex<FakeState, str>(|mut s: FakeState| { fake_row(s, screen, row) }) }
     fn tones() -> u64 { state.with_mutex<FakeState, u64>(|mut s: FakeState| { s.tones }) }
+    fn played() -> Vec<Clip> { state.with_mutex<FakeState, Vec<Clip>>(|mut s: FakeState| { s.played.clone() }) }
+    fn song() -> Option<Song> { state.with_mutex<FakeState, Option<Song>>(|mut s: FakeState| { s.song }) }
+    fn log() -> Vec<str> { state.with_mutex<FakeState, Vec<str>>(|mut s: FakeState| { s.log.clone() }) }
     fn set_save(data: [u8]) { state.with_mutex<FakeState, ()>(|mut s: FakeState| { s.save = data.to_vec() }) }
 }

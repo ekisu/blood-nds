@@ -1,11 +1,22 @@
-# Compile the runtime and pack the ROM with BlocksDS. Runs inside build/.
+# link.sh game|lab : compile C with BlocksDS and pack a ROM. Runs inside build/.
+#   game  the runtime, the program in blood.o and the generated headers in gen/
+#   lab   the lab app
 set -e
+src=$BLOOD_NDS_RUNTIME
 bin=$WONDERFUL_TOOLCHAIN/toolchain/gcc-arm-none-eabi/bin
 sdk=$BLOCKSDS
+arm7=$sdk/sys/arm7/main_core/arm7_dswifi_maxmod.elf
+case $1 in
+  game) inputs="$src/runtime.c $src/video.c $src/space.c $src/audio.c $src/device.c $src/net.c gen/assets.c blood.o" icon=gen/icon.bmp banner=$(cat gen/banner.txt) ;;
+  lab) inputs=$src/lab.c icon= banner="blood-nds lab" ;;
+esac
+specs=ds_arm9 pack=
+if [ -n "${BLOOD_NDS_DSI:-}" ]; then specs=dsi_arm9 pack="-uc 3"; fi # 15 MB of memory, and only a DSi opens it
+[ "$1" != game ] || [ ! -d ../assets/files ] || pack="$pack -d ../assets/files"
+[ -f "$icon" ] || icon=$sdk/sys/icon.bmp
+# shellcheck disable=SC2086 # inputs and pack are lists
 "$bin/arm-none-eabi-gcc" -marm -mcpu=arm946e-s+nofp -std=gnu17 -O2 -Wall -ffunction-sections -fdata-sections \
-  -D__NDS__ -DARM9 -Igen -I"$sdk/libs/libnds/include" -specs="$sdk/sys/crts/ds_arm9.specs" gen/runtime.c blood.o \
-  -L"$sdk/libs/libnds/lib" -Wl,--gc-sections -Wl,--start-group -lnds9 -lc -Wl,--end-group -o game.elf
-icon=gen/icon.bmp
-[ -f $icon ] || icon=$sdk/sys/icon.bmp
-"$sdk/tools/ndstool/ndstool" -c game.nds -9 game.elf -7 "$sdk/sys/arm7/main_core/arm7_maxmod.elf" \
-  -b "$icon" "$(cat gen/banner.txt)" > /dev/null
+  -D__NDS__ -DARM9 -Igen -I"$src" -I"$sdk/libs/libnds/include" -I"$sdk/libs/dswifi/include" -I"$sdk/libs/maxmod/include" \
+  -specs="$sdk/sys/crts/$specs.specs" $inputs -L"$sdk/libs/libnds/lib" -L"$sdk/libs/dswifi/lib" -L"$sdk/libs/maxmod/lib" \
+  -Wl,--gc-sections -Wl,--start-group -ldswifi9 -lmm9 -lnds9 -lc -Wl,--end-group -o "$1.elf"
+"$sdk/tools/ndstool/ndstool" -c "$1.nds" -9 "$1.elf" -7 "$arm7" -b "$icon" "$banner" $pack > /dev/null

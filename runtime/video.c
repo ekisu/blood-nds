@@ -1,0 +1,340 @@
+// Sprites, tile layers, text and the canvas, on both screens.
+//
+// Video memory, the same all the time so features do not fight over it:
+//   A bottom sprites   E bottom layers and text   B canvas or 3D textures   F, G 3D palettes
+//   D top sprites      C top layers and text
+// In E and C: maps for three layers at 0, text map at 12K, layer tiles at 16K, font at 48K.
+#include <stdlib.h>
+#include <string.h>
+
+#include "runtime.h"
+
+#define SPRITES 128
+#define MATRICES 32
+#define LAYERS 3
+#define LAYER_TILES 1024
+
+static PrintConsole consoles[2];
+static OamState *const oams[2] = {&oamMain, &oamSub};
+static u16 **gfx[2];
+static s8 matrix_of[2][SPRITES]; // -1 when the slot does not turn or grow
+static u32 matrices_used[2];
+bool space_on, canvas_on;
+
+void set_main_mode(void) {
+    u32 layers = REG_DISPCNT & (DISPLAY_BG1_ACTIVE | DISPLAY_BG2_ACTIVE | DISPLAY_BG3_ACTIVE);
+    u32 sprites = REG_DISPCNT & (DISPLAY_SPR_ACTIVE | DISPLAY_SPR_1D | DISPLAY_SPR_1D_BMP | DISPLAY_SPR_1D_SIZE_256 | DISPLAY_SPR_1D_BMP_SIZE_256);
+    u32 mode = canvas_on ? (space_on ? MODE_3_3D : MODE_3_2D) : (space_on ? MODE_0_3D : MODE_0_2D);
+    REG_DISPCNT = mode | layers | sprites | DISPLAY_BG0_ACTIVE;
+}
+
+void video_init(void) {
+    powerOn(POWER_ALL_2D);
+    lcdMainOnBottom();
+    videoSetMode(MODE_0_2D);
+    videoSetModeSub(MODE_0_2D);
+    vramSetBankA(VRAM_A_MAIN_SPRITE);
+    vramSetBankE(VRAM_E_MAIN_BG);
+    vramSetBankC(VRAM_C_SUB_BG);
+    vramSetBankD(VRAM_D_SUB_SPRITE);
+    dmaFillWords(0, BG_GFX, 0x10000);
+    dmaFillWords(0, BG_GFX_SUB, 0x10000);
+    for (int s = 0; s < 2; s++) {
+        oamInit(oams[s], SpriteMapping_Bmp_1D_128, false);
+        memset(matrix_of[s], -1, SPRITES);
+        gfx[s] = calloc(nds_image_count + 1, sizeof(u16 *));
+        consoleInit(&consoles[s], 0, BgType_Text4bpp, BgSize_T_256x256, 6, 3, s == BOTTOM, true);
+        dmaCopy(nds_sprite_palettes, s == BOTTOM ? SPRITE_PALETTE : SPRITE_PALETTE_SUB, nds_sprite_palette_count * 32);
+    }
+    // What a ghost sprite mixes with: everything behind it, half and half.
+    REG_BLDCNT = REG_BLDCNT_SUB = 0x3F00;
+    REG_BLDALPHA = REG_BLDALPHA_SUB = 8 | 8 << 8;
+}
+
+// ---- sprites ----
+
+static SpriteSize sprite_size(u32 w, u32 h) {
+    switch (w << 8 | h) {
+        case 8 << 8 | 8: return SpriteSize_8x8;
+        case 16 << 8 | 16: return SpriteSize_16x16;
+        case 32 << 8 | 32: return SpriteSize_32x32;
+        case 64 << 8 | 64: return SpriteSize_64x64;
+        case 16 << 8 | 8: return SpriteSize_16x8;
+        case 32 << 8 | 8: return SpriteSize_32x8;
+        case 32 << 8 | 16: return SpriteSize_32x16;
+        case 64 << 8 | 32: return SpriteSize_64x32;
+        case 8 << 8 | 16: return SpriteSize_8x16;
+        case 8 << 8 | 32: return SpriteSize_8x32;
+        case 16 << 8 | 32: return SpriteSize_16x32;
+        default: return SpriteSize_32x64; // the asset step refuses every other size
+    }
+}
+
+// An image takes video memory on a screen from the first time it shows there.
+static u16 *load_image(int s, u32 image) {
+    if (gfx[s][image]) return gfx[s][image];
+    const NdsImage *a = &nds_images[image];
+    bool deep = a->palette < 0;
+    u16 *to = oamAllocateGfx(oams[s], sprite_size(a->w, a->h), deep ? SpriteColorFormat_Bmp : SpriteColorFormat_16Color);
+    if (!to) stop("sprites do not fit in 128 KB", s == BOTTOM ? "bottom screen" : "top screen");
+    // Video memory ignores 8-bit writes, so copy halfwords.
+    const u16 *from = a->pixels;
+    for (u32 n = deep ? a->w * a->h : a->w * a->h / 4, i = 0; i < n; i++) to[i] = from[i];
+    return gfx[s][image] = to;
+}
+
+static void free_matrix(int s, u32 slot) {
+    if (matrix_of[s][slot] >= 0) matrices_used[s] &= ~BIT(matrix_of[s][slot]);
+    matrix_of[s][slot] = -1;
+}
+
+void nds_hide(u32 screen, u32 slot) {
+    if (slot >= SPRITES || screen > 1) return;
+    free_matrix(screen, slot);
+    oamClearSprite(oams[screen], slot);
+}
+
+// flags: 1 flip x, 2 flip y, 4 ghost, bits 4-5 how many front layers it is behind
+void nds_sprite(u32 screen, u32 slot, u32 image, s32 x, s32 y, u32 flags, s32 degrees, u32 scale) {
+    if (slot >= SPRITES || screen > 1) return;
+    if (image >= nds_image_count || scale == 0) return nds_hide(screen, slot);
+    const NdsImage *a = &nds_images[image];
+    bool turned = degrees % 360 != 0 || scale != 256;
+    s32 left = x, up = y, w = a->w, h = a->h;
+    if (turned) { left -= w / 2; up -= h / 2; w *= 2; h *= 2; } // drawn in a box twice as big
+    // Coordinates wrap, so a sprite that is fully outside has to be hidden.
+    if (left <= -w || left >= SCREEN_WIDTH || up <= -h || up >= SCREEN_HEIGHT) return nds_hide(screen, slot);
+    int m = matrix_of[screen][slot];
+    if (turned && m < 0) {
+        for (m = 0; m < MATRICES && matrices_used[screen] & BIT(m); m++) {}
+        if (m == MATRICES) stop("more than 32 turned or", "scaled sprites on one screen");
+        matrices_used[screen] |= BIT(m);
+        matrix_of[screen][slot] = m;
+    } else if (!turned) {
+        free_matrix(screen, slot);
+        m = -1;
+    }
+    if (turned) {
+        int inverse = 65536 / (int)scale;
+        int fx = flags & 1 ? -inverse : inverse, fy = flags & 2 ? -inverse : inverse;
+        oamRotateScale(oams[screen], m, degreesToAngle(-(degrees % 360)), fx, fy);
+    }
+    bool deep = a->palette < 0, ghost = flags & 4;
+    u32 behind = flags >> 4 & 3;
+    oamSet(oams[screen], slot, left, up, behind ? behind + 1 > 3 ? 3 : behind + 1 : 1, deep ? (ghost ? 7 : 15) : a->palette,
+           sprite_size(a->w, a->h), deep ? SpriteColorFormat_Bmp : SpriteColorFormat_16Color, load_image(screen, image),
+           m, turned, false, !turned && flags & 1, !turned && flags & 2, false);
+    if (!deep && ghost) oamSetBlendMode(oams[screen], slot, SpriteMode_Blended);
+}
+
+void nds_backdrop(u32 screen, u32 rgb15) { (screen == BOTTOM ? BG_PALETTE : BG_PALETTE_SUB)[0] = rgb15; }
+void nds_fade(u32 screen, s32 level) { setBrightness(screen == BOTTOM ? 1 : 2, level < -16 ? -16 : level > 16 ? 16 : level); }
+
+// ---- text ----
+
+void text_put(int screen, u32 row, u32 col, const char *text, u32 len) {
+    if (row >= 24 || col >= 32) return;
+    u32 room = 32 - col;
+    if (row == 23) room--; // filling the last cell would scroll the screen
+    PrintConsole *old = consoleSelect(&consoles[screen]);
+    consoleSetCursor(&consoles[screen], col, row);
+    for (u32 i = 0; i < len && i < room; i++) putchar(text[i] >= 32 && text[i] < 127 ? text[i] : '?');
+    fflush(stdout);
+    consoleSelect(old);
+}
+void nds_print(u32 screen, u32 row, u32 col, const char *text, u32 len) {
+    if (screen == TOP || (screen == BOTTOM && !space_on)) text_put(screen, row, col, text, len);
+}
+void nds_clear(u32 screen) {
+    if (screen > 1) return;
+    PrintConsole *old = consoleSelect(&consoles[screen]);
+    consoleClear();
+    consoleSelect(old);
+}
+void crash_screen(void) {
+    setBrightness(3, 0);
+    REG_DISPCNT_SUB &= ~(DISPLAY_BG1_ACTIVE | DISPLAY_BG2_ACTIVE | DISPLAY_BG3_ACTIVE | DISPLAY_SPR_ACTIVE);
+    consoleSelect(&consoles[TOP]);
+    consoleClear();
+    BG_PALETTE_SUB[0] = RGB15(12, 0, 0);
+}
+
+// ---- tile layers ----
+
+// A layer's map can be any size. The screen holds a 64x32 window of it that wraps around, and each
+// frame rewrites the part in view when that moved to other tiles. Past its edges a map repeats.
+typedef struct {
+    const NdsBackground *bg;
+    u16 *map; // the game's own copy, once it changes a tile
+    s32 x, y, tx, ty;
+    u16 first_tile, first_palette;
+    bool dirty;
+} Layer;
+static Layer layers[2][LAYERS];
+static u16 tiles_used[2] = {1, 1}, palettes_used[2]; // tile 0 is blank
+
+static bool place(int s, Layer *l) {
+    // Another layer may already hold the same picture.
+    for (int i = 0; i < LAYERS; i++) {
+        Layer *o = &layers[s][i];
+        if (o != l && o->bg == l->bg && o->first_tile) {
+            l->first_tile = o->first_tile;
+            l->first_palette = o->first_palette;
+            return true;
+        }
+    }
+    if (tiles_used[s] + l->bg->tile_count > LAYER_TILES || palettes_used[s] + l->bg->palette_count > 16) return false;
+    l->first_tile = tiles_used[s];
+    l->first_palette = palettes_used[s];
+    tiles_used[s] += l->bg->tile_count;
+    palettes_used[s] += l->bg->palette_count;
+    u16 *gfx_base = s == BOTTOM ? BG_GFX : BG_GFX_SUB, *palette = s == BOTTOM ? BG_PALETTE : BG_PALETTE_SUB;
+    dmaCopyWords(3, l->bg->tiles, gfx_base + 0x2000 + l->first_tile * 16, l->bg->tile_count * 32);
+    for (u32 p = 0; p < l->bg->palette_count; p++)
+        for (int c = 1; c < 15; c++) palette[(l->first_palette + p) * 16 + c] = l->bg->palettes[p * 16 + c]; // 0 and 15 are the backdrop and text
+    return true;
+}
+
+static vu32 *display(int s) { return s == BOTTOM ? &REG_DISPCNT : &REG_DISPCNT_SUB; }
+
+void nds_layer_hide(u32 s, u32 layer) {
+    if (s > 1 || layer >= LAYERS) return;
+    Layer *l = &layers[s][layer];
+    free(l->map);
+    memset(l, 0, sizeof(*l));
+    if (!(s == BOTTOM && layer == 2 && canvas_on)) *display(s) &= ~(DISPLAY_BG1_ACTIVE << layer);
+}
+
+void nds_layer_show(u32 s, u32 layer, u32 background) {
+    if (s > 1 || layer >= LAYERS || background >= nds_background_count) return;
+    if (s == BOTTOM && layer == 2 && canvas_on) stop("layer 2 is under the canvas", "");
+    nds_layer_hide(s, layer);
+    Layer *l = &layers[s][layer];
+    l->bg = &nds_backgrounds[background];
+    if (!place(s, l)) {
+        // Full: drop pictures no layer shows any more and load the rest again.
+        tiles_used[s] = 1;
+        palettes_used[s] = 0;
+        for (int i = 0; i < LAYERS; i++) layers[s][i].first_tile = 0;
+        for (int i = 0; i < LAYERS; i++)
+            if (layers[s][i].bg) {
+                if (!place(s, &layers[s][i])) stop("backgrounds do not fit", "a screen has 1024 tiles\n and 16 palettes");
+                layers[s][i].dirty = true;
+            }
+    }
+    l->dirty = true;
+    vu16 *control = s == BOTTOM ? &REG_BG0CNT : &REG_BG0CNT_SUB;
+    control[layer + 1] = BG_64x32 | BG_COLOR_16 | BG_MAP_BASE(layer * 2) | BG_TILE_BASE(1) | BG_PRIORITY(layer + 1);
+    *display(s) |= DISPLAY_BG1_ACTIVE << layer;
+}
+
+void nds_layer_scroll(u32 s, u32 layer, s32 x, s32 y) {
+    if (s > 1 || layer >= LAYERS) return;
+    layers[s][layer].x = x;
+    layers[s][layer].y = y;
+}
+
+static s32 wrap(s32 a, s32 n) { a %= n; return a < 0 ? a + n : a; }
+
+// 0 is an empty tile; other values only mean something to nds_tile_set.
+u32 nds_tile(u32 s, u32 layer, s32 x, s32 y) {
+    if (s > 1 || layer >= LAYERS || !layers[s][layer].bg) return 0;
+    const Layer *l = &layers[s][layer];
+    return (l->map ? l->map : l->bg->map)[wrap(y, l->bg->h) * l->bg->w + wrap(x, l->bg->w)];
+}
+void nds_tile_set(u32 s, u32 layer, s32 x, s32 y, u32 tile) {
+    if (s > 1 || layer >= LAYERS || !layers[s][layer].bg) return;
+    Layer *l = &layers[s][layer];
+    if ((tile & 0x3FF) > l->bg->tile_count || (tile >> 12 & 15) >= l->bg->palette_count) return;
+    u32 size = l->bg->w * l->bg->h * 2;
+    if (!l->map) {
+        l->map = malloc(size);
+        if (!l->map) stop("out of memory", "changing a tile");
+        memcpy(l->map, l->bg->map, size);
+    }
+    l->map[wrap(y, l->bg->h) * l->bg->w + wrap(x, l->bg->w)] = tile;
+    l->dirty = true;
+}
+
+static void layer_frame(int s, int i) {
+    Layer *l = &layers[s][i];
+    if (!l->bg) return;
+    bg_scroll *offset = s == BOTTOM ? BG_OFFSET : BG_OFFSET_SUB;
+    offset[i + 1].x = l->x & 511;
+    offset[i + 1].y = l->y & 255;
+    s32 tx = l->x >> 3, ty = l->y >> 3;
+    if (!l->dirty && tx == l->tx && ty == l->ty) return;
+    l->tx = tx;
+    l->ty = ty;
+    l->dirty = false;
+    u16 *to = (s == BOTTOM ? BG_GFX : BG_GFX_SUB) + i * 0x800;
+    const u16 *map = l->map ? l->map : l->bg->map;
+    s32 w = l->bg->w, my = wrap(ty, l->bg->h), left = wrap(tx, w);
+    for (s32 y = 0; y < 25; y++) {
+        const u16 *row = map + my * w;
+        s32 mx = left;
+        for (s32 x = tx; x < tx + 33; x++) {
+            u32 t = row[mx];
+            if (t & 0x3FF) t = (t & 0xC00) | (((t & 0x3FF) - 1 + l->first_tile) & 0x3FF) | ((t >> 12) + l->first_palette) << 12;
+            to[(x & 32 ? 0x400 : 0) + ((ty + y) & 31) * 32 + (x & 31)] = t;
+            if (++mx == w) mx = 0;
+        }
+        if (++my == l->bg->h) my = 0;
+    }
+}
+
+void video_frame(void) {
+    oamUpdate(&oamMain);
+    oamUpdate(&oamSub);
+    for (int s = 0; s < 2; s++)
+        for (int i = 0; i < LAYERS; i++) layer_frame(s, i);
+}
+
+// ---- canvas: 256x192 pixels of 15-bit color on the bottom screen, in place of layer 2 ----
+
+static u16 *const canvas = (u16 *)0x06020000;
+
+void nds_canvas(u32 on) {
+    if (on == canvas_on) return;
+    if (on) {
+        if (space_on) stop("the canvas and 3D textures", "share memory: use one of them");
+        nds_layer_hide(BOTTOM, 2);
+        vramSetBankB(VRAM_B_MAIN_BG_0x06020000);
+        dmaFillWords(0, canvas, 256 * 256 * 2);
+        REG_BG3CNT = BG_BMP16_256x256 | BG_BMP_BASE(8) | BG_PRIORITY(3);
+        REG_BG3PA = 256; REG_BG3PB = 0; REG_BG3PC = 0; REG_BG3PD = 256;
+        REG_BG3X = 0; REG_BG3Y = 0;
+        REG_DISPCNT |= DISPLAY_BG3_ACTIVE;
+    } else REG_DISPCNT &= ~DISPLAY_BG3_ACTIVE;
+    canvas_on = on;
+    set_main_mode();
+}
+
+void nds_canvas_box(s32 x, s32 y, s32 w, s32 h, u32 rgb15) {
+    if (!canvas_on) return;
+    s32 right = x + w > 256 ? 256 : x + w, down = y + h > 192 ? 192 : y + h;
+    if (x < 0) x = 0;
+    if (y < 0) y = 0;
+    for (; y < down; y++)
+        for (s32 i = x; i < right; i++) canvas[y * 256 + i] = rgb15 | BIT(15);
+}
+
+void nds_canvas_line(s32 x, s32 y, s32 x1, s32 y1, u32 rgb15) {
+    s32 dx = abs(x1 - x), dy = -abs(y1 - y), sx = x < x1 ? 1 : -1, sy = y < y1 ? 1 : -1, e = dx + dy;
+    if (!canvas_on || dx > 4096 || -dy > 4096) return;
+    while (1) {
+        if (x >= 0 && x < 256 && y >= 0 && y < 192) canvas[y * 256 + x] = rgb15 | BIT(15);
+        if (x == x1 && y == y1) break;
+        s32 twice = 2 * e;
+        if (twice >= dy) { e += dy; x += sx; }
+        if (twice <= dx) { e += dx; y += sy; }
+    }
+}
+
+void nds_canvas_pixels(s32 x, s32 y, s32 w, const u16 *pixels, u32 count) {
+    if (!canvas_on || w <= 0) return;
+    for (u32 i = 0; i < count; i++) {
+        s32 px = x + i % w, py = y + i / w;
+        if (px >= 0 && px < 256 && py >= 0 && py < 192) canvas[py * 256 + px] = pixels[i] | BIT(15);
+    }
+}

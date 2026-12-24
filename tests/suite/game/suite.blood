@@ -1,0 +1,266 @@
+/// Uses every part of the console and writes down what happened: `ok`, `FAIL` or a number per line.
+/// `tests/run` plays it in an emulator and `blood-nds lab run` on a DSi, which also covers what an
+/// emulator lacks: DSi mode, Wi-Fi, the microphone and the cameras.
+namespace suite
+
+priv fn rgb(r: u32, g: u32, b: u32) -> nds.Color { nds.Color { r, g, b } }
+
+/// Counts what failed.
+priv service Tally { fn miss(); fn missed() -> u32; }
+priv layer Misses: Tally {
+    let n: std.sync.Shared<std.sync.Mutex<u32>> = std.sync.Shared.new_mutex<u32>(0u32)
+    fn miss() { n.with_mutex<u32, ()>(|mut n: u32| { n += 1u32 }) }
+    fn missed() -> u32 { n.with_mutex<u32, u32>(|mut n: u32| { n }) }
+}
+
+priv fn check(name: str, good: bool) needs { nds.Log, Tally } {
+    nds.Log.line("${if good { "ok" } else { "FAIL" }} $name")
+    if !good { Tally.miss() }
+}
+
+priv fn wait(frames: u32) needs { nds.Frame } { for _ in 0u32..frames { let _ = nds.Frame.next() } }
+
+priv fn flat() needs { nds.Game, Tally } {
+    nds.Video.backdrop(rgb(2u32, 4u32, 12u32))
+    nds.Video.backdrop_on(.Top, rgb(8u32, 2u32, 8u32))
+    nds.Layer.show(.Bottom, 1u32, assets.BACKGROUND_WORLD)
+    nds.Layer.show(.Top, 0u32, assets.BACKGROUND_WORLD)
+    nds.Layer.scroll(.Bottom, 1u32, 300i32, 12i32)
+    let tile = nds.Layer.tile(.Bottom, 1u32, 0i32, 31i32)
+    check("tile", tile != 0u32 && nds.Layer.tile(.Bottom, 1u32, 64i32, -1i32) == tile)
+    for x in 40i32..44i32 { nds.Layer.set_tile(.Bottom, 1u32, x, 4i32, tile) }
+    check("tile set", nds.Layer.tile(.Bottom, 1u32, 41i32, 4i32) == tile && nds.Layer.tile(.Top, 0u32, 41i32, 4i32) != tile)
+    nds.Text.print(1u32, 1u32, "blood-nds suite")
+    nds.Text.print_on(.Bottom, 1u32, 1u32, "sprites and layers")
+    let a = nds.Sprite { image: assets.ARROW, x: 20i32, y: 40i32 }
+    nds.Video.sprite(0u32, a)
+    nds.Video.sprite(1u32, nds.Sprite { image: assets.ARROW, x: 60i32, y: 40i32, flip_x: true })
+    nds.Video.sprite(2u32, nds.Sprite { image: assets.ARROW, x: 100i32, y: 40i32, flip_y: true })
+    nds.Video.sprite(3u32, nds.Sprite { image: assets.ARROW, x: 140i32, y: 40i32, angle: 90i32 })
+    nds.Video.sprite(4u32, nds.Sprite { image: assets.ARROW, x: 180i32, y: 40i32, scale: 512u32 })
+    nds.Video.sprite(5u32, nds.Sprite { image: assets.ARROW, x: 220i32, y: 40i32, scale: 128u32 })
+    nds.Video.sprite(6u32, nds.Sprite { image: assets.ARROW, x: 20i32, y: 90i32, ghost: true })
+    nds.Video.sprite(7u32, nds.Sprite { image: assets.ARROW, x: 60i32, y: 90i32, behind: 2u32 })
+    nds.Video.sprite(8u32, nds.Sprite { image: assets.PHOTO, x: 100i32, y: 90i32 })
+    nds.Video.sprite(9u32, nds.Sprite { image: assets.PHOTO, x: 140i32, y: 90i32, ghost: true })
+    nds.Video.sprite(10u32, nds.Sprite { image: assets.PHOTO, x: 180i32, y: 90i32, angle: 45i32, flip_x: true })
+    nds.Video.sprite(0u32, nds.Sprite { image: assets.ARROW, x: 30i32, y: 60i32, screen: .Top, angle: 180i32 })
+    nds.Video.sprite(1u32, nds.Sprite { image: assets.PHOTO, x: 70i32, y: 60i32, screen: .Top })
+    wait(3u32)
+    nds.Log.shot()
+    wait(150u32)
+    for i in 0u32..11u32 { nds.Video.hide(i) }
+    nds.Video.hide_on(.Top, 0u32)
+    nds.Video.hide_on(.Top, 1u32)
+    nds.Layer.remove(.Bottom, 1u32)
+    nds.Text.clear_on(.Bottom)
+}
+
+priv fn drawing() needs { nds.Game, nds.Canvas, nds.Clock, Tally } {
+    nds.Canvas.open()
+    nds.Canvas.fill(0i32, 0i32, 256i32, 192i32, rgb(28u32, 28u32, 24u32))
+    nds.Canvas.fill(200i32, 150i32, 90i32, 90i32, rgb(0u32, 16u32, 8u32))
+    let start = nds.Clock.micros()
+    for i in 0i32..64i32 {
+        nds.Canvas.line(nds.Point { x: i * 4i32, y: 0i32 }, nds.Point { x: 255i32, y: i * 3i32 }, rgb(i.to_u32() / 2u32, 0u32, 20u32))
+    }
+    let took = nds.Clock.micros() - start
+    nds.Log.line("us 64 canvas lines $took")
+    check("clock runs", took > 100 && took < 1000000)
+    let ramp: Vec<u16> = Vec.new()
+    for i in 0u16..1024u16 { ramp.push(i % 32u16) }
+    nds.Canvas.pixels(16i32, 140i32, 32i32, ramp)
+    nds.Text.print_on(.Bottom, 22u32, 1u32, "canvas")
+    wait(3u32)
+    nds.Log.shot()
+    wait(150u32)
+    nds.Canvas.close()
+    nds.Text.clear_on(.Bottom)
+}
+
+priv fn solid() needs { nds.Game, nds.Space, nds.Clock } {
+    let slowest = 0u64
+    for i in 0u32..60u32 {
+        let start = nds.Clock.micros()
+        nds.Space.camera(nds.Vec3 { x: 0.0f32, y: 2.0f32, z: 6.0f32 }, nds.Vec3 { x: 0.0f32, y: 0.0f32, z: 0.0f32 }, 60.0f32)
+        let turn = nds.Vec3 { x: 20.0f32, y: i.to_f32() * 0.5f32, z: 0.0f32 }
+        nds.Space.model(nds.Thing { model: assets.MODEL_CUBE, at: nds.Vec3 { x: -1.8f32, y: 0.0f32, z: 0.0f32 }, texture: .Some(assets.TEXTURE_WALL), turn })
+        nds.Space.model(nds.Thing { model: assets.MODEL_CUBE, at: nds.Vec3 { x: 1.8f32, y: 0.0f32, z: 0.0f32 }, turn, color: rgb(8u32, 31u32, 12u32), scale: 0.8f32 })
+        nds.Space.model(nds.Thing { model: assets.MODEL_CUBE, at: nds.Vec3 { x: 0.0f32, y: 0.0f32, z: 1.5f32 }, turn, color: rgb(31u32, 10u32, 10u32), scale: 0.6f32, alpha: 16u32 })
+        nds.Space.triangles([-4.0f32, -1.5f32, -2.0f32, 4.0f32, -1.5f32, -2.0f32, 0.0f32, 3.5f32, -3.0f32], rgb(10u32, 10u32, 28u32), 31u32)
+        let took = nds.Clock.micros() - start
+        if i > 0u32 && took > slowest { slowest = took }
+        nds.Video.draw(0u32, assets.ARROW, 220i32, 150i32)
+        let _ = nds.Frame.next()
+    }
+    nds.Log.line("us 3D scene of 37 triangles $slowest")
+    nds.Log.shot()
+    wait(150u32)
+}
+
+/// How much of `hz` there is in `heard`, in blocks of 400 samples so a clock that is a little off
+/// does not matter.
+priv fn strength(heard: [i16], rate: f32, hz: f32) -> f32 {
+    let turn = 6.2831853f32 * hz / rate
+    // cos(turn), by its series; turn stays under 1.2
+    let q = turn * turn
+    let twice = 2.0f32 * (1.0f32 - q / 2.0f32 + q * q / 24.0f32 - q * q * q / 720.0f32)
+    let total = 0.0f32
+    let start = 0u64
+    while start + 400 <= heard.len() {
+        let mean = 0i32
+        for v in heard[start..start + 400] { mean += v.to_i32() }
+        mean = mean / 400i32
+        let a = 0.0f32
+        let b = 0.0f32
+        for v in heard[start..start + 400] {
+            let c = (v.to_i32() - mean).to_f32() + twice * a - b
+            b = a
+            a = c
+        }
+        total += (a * a + b * b - twice * a * b) / 160000.0f32
+        start += 400
+    }
+    total / (heard.len() / 400 + 1).to_f32()
+}
+
+/// What the microphone hears of `hz` in the next `frames`.
+priv fn hear(frames: u32, hz: f32) -> f32 needs { nds.Frame, nds.Mic } {
+    let _ = nds.Mic.samples()
+    wait(frames)
+    strength(nds.Mic.samples(), 8000.0f32, hz)
+}
+
+priv fn heard(name: str, quiet: f32, loud: f32) needs { nds.Log, nds.Machine, Tally } {
+    nds.Log.line("heard $name: $quiet before, $loud during")
+    if nds.Machine.is_dsi() { check("$name is heard", loud > quiet * 4.0f32) }
+}
+
+priv fn noise() needs { nds.Game, nds.Device, Tally } {
+    let on = nds.Mic.start(8000u32)
+    if nds.Machine.is_dsi() { check("microphone", on) }
+    wait(40u32)
+    let quiet = hear(60u32, 800.0f32)
+    nds.Sound.tone(800u32, 1300u32)
+    wait(10u32)
+    heard("tone", quiet, hear(60u32, 800.0f32))
+    wait(30u32)
+
+    let still = hear(50u32, 1500.0f32)
+    let _ = nds.Audio.play(assets.SOUND_NOTE, nds.Play {})
+    wait(5u32)
+    heard("clip", still, hear(45u32, 1500.0f32))
+    wait(30u32)
+
+    let calm = hear(60u32, 1000.0f32)
+    nds.Stream.begin(16000u32)
+    let wave: Vec<i16> = Vec.new()
+    for i in 0u32..1600u32 { wave.push(if i % 16u32 < 8u32 { 9000i16 } else { -9000i16 }) }
+    let fed = 0u32
+    for _ in 0u32..70u32 {
+        if nds.Stream.room() > 8000u32 { fed += nds.Stream.feed(wave) }
+        let _ = nds.Frame.next()
+    }
+    let _ = nds.Mic.samples()
+    for _ in 0u32..60u32 {
+        if nds.Stream.room() > 8000u32 { fed += nds.Stream.feed(wave) }
+        let _ = nds.Frame.next()
+    }
+    heard("stream", calm, strength(nds.Mic.samples(), 8000.0f32, 1000.0f32))
+    nds.Stream.end()
+    // 130 frames at 16,000 a second use some 35,000 samples.
+    check("stream drains", fed > 30000u32 && fed < 55000u32)
+
+    nds.Audio.music(assets.MUSIC_TUNE, true)
+    wait(60u32)
+    check("music plays", nds.Audio.music_playing())
+    nds.Audio.music_volume(100u32)
+    wait(60u32)
+    nds.Audio.music_stop()
+    wait(5u32)
+    check("music stops", !nds.Audio.music_playing())
+    nds.Log.line("mic level ${nds.Mic.level()}")
+    nds.Mic.stop()
+}
+
+priv fn storage() needs { nds.Game, nds.Device, Tally } {
+    let t = nds.Clock.now()
+    nds.Log.line("time ${t.year}-${t.month}-${t.day} ${t.hour}:${t.minute} weekday ${t.weekday}")
+    check("date", t.year >= 2000u32 && t.month >= 1u32 && t.month <= 12u32 && t.day >= 1u32 && t.day <= 31u32)
+    nds.Log.line("dsi ${nds.Machine.is_dsi()} battery ${nds.Machine.battery()}")
+    check("file in the ROM", (nds.Files.read("nitro:/words/hello.txt") ?? Vec.new()) == b"from the ROM\n".to_vec())
+    check("list in the ROM", nds.Files.list("nitro:/words") == [nds.Entry { name: "hello.txt", folder: false }])
+    let _ = nds.Files.make_folder("/blood-suite")
+    if !nds.Files.write("/blood-suite/a.txt", b"hello ") {
+        if nds.Machine.is_dsi() { check("card", false) } else { nds.Log.line("no card") }
+        return
+    }
+    check("append", nds.Files.append("/blood-suite/a.txt", b"card"))
+    check("size", nds.Files.size("/blood-suite/a.txt") == .Some(10))
+    check("read", (nds.Files.read("/blood-suite/a.txt") ?? Vec.new()) == b"hello card".to_vec())
+    check("read part", nds.Files.read_part("/blood-suite/a.txt", 6u32, 99u32) == b"card".to_vec())
+    check("list", nds.Files.list("/blood-suite") == [nds.Entry { name: "a.txt", folder: false }])
+    check("missing", nds.Files.read("/blood-suite/b.txt") is .None)
+    let big: Vec<u8> = Vec.filled<u8>(200000, 7u8)
+    let start = nds.Clock.micros()
+    let wrote = nds.Files.write("/blood-suite/big.bin", big)
+    let middle = nds.Clock.micros()
+    let back = nds.Files.read("/blood-suite/big.bin") ?? Vec.new()
+    check("200 KB there and back", wrote && back == big)
+    nds.Log.line("us write ${middle - start} read ${nds.Clock.micros() - middle}")
+    check("remove", nds.Files.remove("/blood-suite/a.txt") && nds.Files.remove("/blood-suite/big.bin") && nds.Files.remove("/blood-suite"))
+    check("save", nds.Save.write(b"kept") && nds.Save.read() == b"kept".to_vec())
+}
+
+/// The picture is not kept: only whether the camera gave one.
+priv fn cameras() needs { nds.Game, nds.Canvas, nds.Camera, Tally } {
+    nds.Canvas.open()
+    check("outer camera", nds.Camera.open(.Outside) && nds.Camera.shoot())
+    wait(30u32)
+    check("inner camera", nds.Camera.open(.Inside) && nds.Camera.shoot())
+    wait(30u32)
+    nds.Camera.close()
+    nds.Canvas.close()
+}
+
+priv fn network() needs { nds.Game, nds.Device, Tally } {
+    let start = nds.Clock.micros()
+    let on = nds.Net.connect(50u32)
+    check("wifi", on)
+    nds.Log.line("us to connect ${nds.Clock.micros() - start}")
+    if !on { return }
+    match nds.Net.get("http://example.com/") {
+        .Some(r) => { check("http", r.status == 200u32 && r.body.len() > 100); nds.Log.line("body ${r.body.len()}") }
+        .None => check("http", false),
+    }
+    check("http missing host", nds.Net.get("http://nothing.invalid/") is .None)
+    match nds.Net.open("example.com", 80u32) {
+        .Some(c) => {
+            let _ = nds.Net.send(c, b"HEAD / HTTP/1.0\r\nHost: example.com\r\n\r\n")
+            let got: Vec<u8> = Vec.new()
+            for _ in 0u32..600u32 {
+                match nds.Net.receive(c) { .Some(part) => { for b in part { got.push(b) } }, .None => { break } }
+                let _ = nds.Frame.next()
+            }
+            nds.Net.close(c)
+            check("tcp", got.len() > 12 && got[0..5].to_vec() == b"HTTP/".to_vec())
+        }
+        .None => check("tcp", false),
+    }
+}
+
+pub fn main() -> u8 {
+    provide { nds.Console, Misses } {
+        flat()
+        drawing()
+        storage()
+        noise()
+        if nds.Machine.is_dsi() { cameras(); network() }
+        solid()
+        let missed = Tally.missed()
+        nds.Layer.remove(.Top, 0u32)
+        nds.Text.print(3u32, 1u32, "$missed failed")
+        nds.Video.backdrop_on(.Top, if missed == 0u32 { rgb(0u32, 20u32, 0u32) } else { rgb(28u32, 0u32, 0u32) })
+        if missed == 0u32 { 0u8 } else { 1u8 }
+    }
+}

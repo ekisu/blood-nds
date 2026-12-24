@@ -1,25 +1,88 @@
 /// The real console, over the C runtime in `runtime/`.
 namespace nds
 
-/// What `runtime/runtime.c` supplies. Keep both files in step.
+/// What `runtime/*.c` supplies. Keep both sides in step.
 pub extern service Shim {
     fn frame() -> u32 = "nds_frame";
     fn pressed() -> u32 = "nds_pressed";
     fn touch() -> u32 = "nds_touch";
-    fn draw(slot: u32, image: u32, x: i32, y: i32) = "nds_draw";
-    fn hide(slot: u32) = "nds_hide";
-    fn backdrop(rgb15: u32) = "nds_backdrop";
-    fn print(row: u32, col: u32, text: [u8]) = "nds_print";
-    fn clear() = "nds_clear";
+    fn sprite(screen: u32, slot: u32, image: u32, x: i32, y: i32, flags: u32, degrees: i32, scale: u32) = "nds_sprite";
+    fn hide(screen: u32, slot: u32) = "nds_hide";
+    fn backdrop(screen: u32, rgb15: u32) = "nds_backdrop";
+    fn fade(screen: u32, level: i32) = "nds_fade";
+    fn print(screen: u32, row: u32, col: u32, text: [u8]) = "nds_print";
+    fn clear(screen: u32) = "nds_clear";
+    fn layer_show(screen: u32, layer: u32, picture: u32) = "nds_layer_show";
+    fn layer_hide(screen: u32, layer: u32) = "nds_layer_hide";
+    fn layer_scroll(screen: u32, layer: u32, x: i32, y: i32) = "nds_layer_scroll";
+    fn tile(screen: u32, layer: u32, x: i32, y: i32) -> u32 = "nds_tile";
+    fn tile_set(screen: u32, layer: u32, x: i32, y: i32, tile: u32) = "nds_tile_set";
+    fn canvas(on: u32) = "nds_canvas";
+    fn canvas_box(x: i32, y: i32, w: i32, h: i32, rgb15: u32) = "nds_canvas_box";
+    fn canvas_line(x: i32, y: i32, x1: i32, y1: i32, rgb15: u32) = "nds_canvas_line";
+    fn canvas_pixels(x: i32, y: i32, w: i32, colors: [u16]) = "nds_canvas_pixels";
+    fn space_camera(ex: f32, ey: f32, ez: f32, ax: f32, ay: f32, az: f32, degrees: f32) = "nds_space_camera";
+    fn space_light(n: u32, x: f32, y: f32, z: f32, rgb15: u32) = "nds_space_light";
+    fn space_model(model: u32, texture: u32, at: [f32], rgb15: u32, alpha: u32) = "nds_space_model";
+    fn space_triangles(corners: [f32], rgb15: u32, alpha: u32) = "nds_space_triangles";
     fn tone(hz: u32, ms: u32) = "nds_tone";
+    fn sound(clip: u32, volume: u32, pan: u32, rate: u32) -> u32 = "nds_sound";
+    fn sound_stop(handle: u32) = "nds_sound_stop";
+    fn music(song: u32, repeat: u32) = "nds_music";
+    fn music_stop() = "nds_music_stop";
+    fn music_volume(volume: u32) = "nds_music_volume";
+    fn music_playing() -> u32 = "nds_music_playing";
+    fn stream_start(rate: u32) = "nds_stream_start";
+    fn stream_room() -> u32 = "nds_stream_room";
+    fn stream_write(samples: [i16]) -> u32 = "nds_stream_write";
+    fn stream_stop() = "nds_stream_stop";
+    fn mic_start(rate: u32) -> u32 = "nds_mic_start";
+    fn mic_stop() = "nds_mic_stop";
+    fn mic_level() -> u32 = "nds_mic_level";
+    fn mic_read(mut out: [i16]) -> u32 = "nds_mic_read";
     fn save_read(mut out: [u8]) -> u32 = "nds_save_read";
     fn save_write(data: [u8]) -> u32 = "nds_save_write";
+    fn file_size(path: [u8]) -> i32 = "nds_file_size";
+    fn file_read(path: [u8], start: u32, mut out: [u8]) -> u32 = "nds_file_read";
+    fn file_write(path: [u8], data: [u8], append: u32) -> u32 = "nds_file_write";
+    fn file_remove(path: [u8]) -> u32 = "nds_file_remove";
+    fn file_folder(path: [u8]) -> u32 = "nds_file_folder";
+    fn list(path: [u8]) -> u32 = "nds_list";
+    fn list_next(mut out: [u8]) -> u32 = "nds_list_next";
+    fn time(mut out: [u32]) = "nds_time";
+    fn micros() -> u64 = "nds_micros";
+    fn is_dsi() -> u32 = "nds_is_dsi";
+    fn battery() -> u32 = "nds_battery";
+    fn fast(on: u32) = "nds_fast";
+    fn user_name(mut out: [u8]) -> u32 = "nds_user_name";
+    fn camera_open(inside: u32) -> u32 = "nds_camera_open";
+    fn camera_shoot() -> u32 = "nds_camera_shoot";
+    fn camera_close() = "nds_camera_close";
+    fn net_connect(seconds: u32) -> u32 = "nds_net_connect";
+    fn net_online() -> u32 = "nds_net_online";
+    fn net_leave() = "nds_net_leave";
+    fn net_address() -> u32 = "nds_net_address";
+    fn net_open(host: [u8], port: u32) -> u32 = "nds_net_open";
+    fn net_send(connection: u32, data: [u8]) -> u32 = "nds_net_send";
+    fn net_receive(connection: u32, mut out: [u8]) -> i32 = "nds_net_receive";
+    fn net_close(connection: u32) = "nds_net_close";
+    fn net_listen(port: u32) -> u32 = "nds_net_listen";
+    fn net_accept() -> u32 = "nds_net_accept";
+    fn http(url: [u8], body: [u8], post: u32) -> u32 = "nds_http";
+    fn http_size() -> u32 = "nds_http_size";
+    fn http_body(mut out: [u8]) -> u32 = "nds_http_body";
+    fn log(text: [u8]) = "nds_log";
+    fn shot() = "nds_shot";
 }
 
 /// Set in `touch` when the stylus is down; x and y take the low two bytes.
 priv const TOUCHING: u32 = 65536u32
+/// What the runtime takes as "no texture".
+priv const NO_TEXTURE: u32 = 65535u32
 
-pub layer Hardware: Frame, Video, Text, Sound, Save needs { Shim } {
+priv fn bit(on: bool, value: u32) -> u32 { if on { value } else { 0u32 } }
+
+pub layer HardwareVideo: Frame, Video, Text, Log needs { Shim } {
     fn next() -> Input {
         let held = Shim.frame()
         let t = Shim.touch()
@@ -28,14 +91,82 @@ pub layer Hardware: Frame, Video, Text, Sound, Save needs { Shim } {
         } else { .None }
         Input { held, pressed: Shim.pressed(), touch }
     }
-    fn draw(slot: u32, image: Image, x: i32, y: i32) { Shim.draw(slot, image.id, x, y) }
-    fn hide(slot: u32) { Shim.hide(slot) }
-    fn backdrop(color: Color) {
-        Shim.backdrop((color.r & 31u32) | (color.g & 31u32) << 5u32 | (color.b & 31u32) << 10u32)
+    fn draw(slot: u32, image: Image, x: i32, y: i32) { Shim.sprite(0u32, slot, image.id, x, y, 0u32, 0i32, 256u32) }
+    fn sprite(slot: u32, s: Sprite) {
+        let flags = bit(s.flip_x, 1u32) | bit(s.flip_y, 2u32) | bit(s.ghost, 4u32) | (s.behind & 3u32) << 4u32
+        Shim.sprite(s.screen.id(), slot, s.image.id, s.x, s.y, flags, s.angle, s.scale)
     }
-    fn print(row: u32, col: u32, text: str) { Shim.print(row, col, std.bytes.of_str(text)) }
-    fn clear() { Shim.clear() }
+    fn hide(slot: u32) { Shim.hide(0u32, slot) }
+    fn hide_on(screen: Screen, slot: u32) { Shim.hide(screen.id(), slot) }
+    fn backdrop(color: Color) { Shim.backdrop(0u32, color.bits()) }
+    fn backdrop_on(screen: Screen, color: Color) { Shim.backdrop(screen.id(), color.bits()) }
+    fn fade(screen: Screen, level: i32) { Shim.fade(screen.id(), level) }
+    fn print(row: u32, col: u32, text: str) { Shim.print(1u32, row, col, std.bytes.of_str(text)) }
+    fn print_on(screen: Screen, row: u32, col: u32, text: str) { Shim.print(screen.id(), row, col, std.bytes.of_str(text)) }
+    fn clear() { Shim.clear(1u32) }
+    fn clear_on(screen: Screen) { Shim.clear(screen.id()) }
+    fn line(text: str) { Shim.log(std.bytes.of_str(text)) }
+    fn shot() { Shim.shot() }
+}
+
+pub layer HardwareLayer: Layer needs { Shim } {
+    fn show(screen: Screen, layer: u32, picture: Background) { Shim.layer_show(screen.id(), layer, picture.id) }
+    fn remove(screen: Screen, layer: u32) { Shim.layer_hide(screen.id(), layer) }
+    fn scroll(screen: Screen, layer: u32, x: i32, y: i32) { Shim.layer_scroll(screen.id(), layer, x, y) }
+    fn tile(screen: Screen, layer: u32, x: i32, y: i32) -> u32 { Shim.tile(screen.id(), layer, x, y) }
+    fn set_tile(screen: Screen, layer: u32, x: i32, y: i32, tile: u32) { Shim.tile_set(screen.id(), layer, x, y, tile) }
+}
+
+pub layer HardwareCanvas: Canvas needs { Shim } {
+    fn open() { Shim.canvas(1u32) }
+    fn close() { Shim.canvas(0u32) }
+    fn fill(x: i32, y: i32, w: i32, h: i32, color: Color) { Shim.canvas_box(x, y, w, h, color.bits()) }
+    fn line(from: Point, to: Point, color: Color) { Shim.canvas_line(from.x, from.y, to.x, to.y, color.bits()) }
+    fn pixels(x: i32, y: i32, w: i32, colors: [u16]) { Shim.canvas_pixels(x, y, w, colors) }
+}
+
+pub layer HardwareSpace: Space needs { Shim } {
+    fn camera(eye: Vec3, target: Vec3, degrees: f32) {
+        Shim.space_camera(eye.x, eye.y, eye.z, target.x, target.y, target.z, degrees)
+    }
+    fn light(n: u32, direction: Vec3, color: Color) { Shim.space_light(n, direction.x, direction.y, direction.z, color.bits()) }
+    fn model(t: Thing) {
+        let texture = match t.texture { .Some(p) => p.id, .None => NO_TEXTURE }
+        let at: [f32; 7] = [t.at.x, t.at.y, t.at.z, t.turn.x, t.turn.y, t.turn.z, t.scale]
+        Shim.space_model(t.model.id, texture, at, t.color.bits(), t.alpha)
+    }
+    fn triangles(corners: [f32], color: Color, alpha: u32) { Shim.space_triangles(corners, color.bits(), alpha) }
+}
+
+pub layer HardwareSound: Sound, Audio needs { Shim } {
     fn tone(hz: u32, ms: u32) { Shim.tone(hz, ms) }
+    fn play(clip: Clip, how: Play) -> u32 { Shim.sound(clip.id, how.volume, how.pan, how.rate) }
+    fn stop(handle: u32) { Shim.sound_stop(handle) }
+    fn music(song: Song, repeat: bool) { Shim.music(song.id, bit(repeat, 1u32)) }
+    fn music_stop() { Shim.music_stop() }
+    fn music_volume(volume: u32) { Shim.music_volume(volume) }
+    fn music_playing() -> bool { Shim.music_playing() != 0u32 }
+}
+
+pub layer HardwareStream: Stream needs { Shim } {
+    fn begin(rate: u32) { Shim.stream_start(rate) }
+    fn room() -> u32 { Shim.stream_room() }
+    fn feed(samples: [i16]) -> u32 { Shim.stream_write(samples) }
+    fn end() { Shim.stream_stop() }
+}
+
+pub layer HardwareMic: Mic needs { Shim } {
+    fn start(rate: u32) -> bool { Shim.mic_start(rate) != 0u32 }
+    fn stop() { Shim.mic_stop() }
+    fn level() -> u32 { Shim.mic_level() }
+    fn samples() -> Vec<i16> {
+        let room: Vec<i16> = Vec.filled<i16>(16384, 0i16)
+        let n = Shim.mic_read(mut room).to_u64()
+        room[0..n].to_vec()
+    }
+}
+
+pub layer HardwareSave: Save needs { Shim } {
     fn read() -> Vec<u8> {
         let room: [u8; 4096] = [0u8; 4096]
         let n = Shim.save_read(mut room).to_u64()
@@ -44,5 +175,96 @@ pub layer Hardware: Frame, Video, Text, Sound, Save needs { Shim } {
     fn write(data: [u8]) -> bool { data.len() <= SAVE_MAX && Shim.save_write(data) != 0u32 }
 }
 
+pub layer HardwareFiles: Files needs { Shim } {
+    fn size(path: str) -> Option<u64> {
+        let n = Shim.file_size(std.bytes.of_str(path))
+        if n < 0i32 { .None } else { .Some(n.to_u64()) }
+    }
+    fn read(path: str) -> Option<Vec<u8>> {
+        let size = Shim.file_size(std.bytes.of_str(path))
+        if size < 0i32 { return .None }
+        let out: Vec<u8> = Vec.filled<u8>(size.to_u64(), 0u8)
+        let n = Shim.file_read(std.bytes.of_str(path), 0u32, mut out)
+        if n.to_u64() == out.len() { .Some(out) } else { .None }
+    }
+    fn read_part(path: str, start: u32, count: u32) -> Vec<u8> {
+        let out: Vec<u8> = Vec.filled<u8>(count.to_u64(), 0u8)
+        let n = Shim.file_read(std.bytes.of_str(path), start, mut out).to_u64()
+        out[0..n].to_vec()
+    }
+    fn write(path: str, data: [u8]) -> bool { Shim.file_write(std.bytes.of_str(path), data, 0u32) != 0u32 }
+    fn append(path: str, data: [u8]) -> bool { Shim.file_write(std.bytes.of_str(path), data, 1u32) != 0u32 }
+    fn remove(path: str) -> bool { Shim.file_remove(std.bytes.of_str(path)) != 0u32 }
+    fn make_folder(path: str) -> bool { Shim.file_folder(std.bytes.of_str(path)) != 0u32 }
+    fn list(path: str) -> Vec<Entry> {
+        let found: Vec<Entry> = Vec.new()
+        if Shim.list(std.bytes.of_str(path)) == 0u32 { return found }
+        let room: [u8; 256] = [0u8; 256]
+        while true {
+            let n = Shim.list_next(mut room)
+            if n == 0u32 { break }
+            let end = (n & 65535u32).to_u64()
+            found.push(Entry { name: std.text.from_utf8_lossy(room[0..end]), folder: n >= 65536u32 })
+        }
+        found
+    }
+}
+
+pub layer HardwareMachine: Clock, Machine needs { Shim } {
+    fn now() -> Time {
+        let t: [u32; 7] = [0u32; 7]
+        Shim.time(mut t)
+        Time { year: t[0], month: t[1], day: t[2], hour: t[3], minute: t[4], second: t[5], weekday: t[6] }
+    }
+    fn micros() -> u64 { Shim.micros() }
+    fn is_dsi() -> bool { Shim.is_dsi() != 0u32 }
+    fn battery() -> u32 { Shim.battery() & 15u32 }
+    fn fast(on: bool) { Shim.fast(bit(on, 1u32)) }
+    fn user() -> str {
+        let room: [u8; 32] = [0u8; 32]
+        let n = Shim.user_name(mut room).to_u64()
+        std.text.from_utf8_lossy(room[0..n])
+    }
+}
+
+pub layer HardwareCamera: Camera needs { Shim } {
+    fn open(lens: Lens) -> bool { Shim.camera_open(bit(lens == .Inside, 1u32)) != 0u32 }
+    fn shoot() -> bool { Shim.camera_shoot() != 0u32 }
+    fn close() { Shim.camera_close() }
+}
+
+priv fn reply(status: u32) -> Option<Reply> needs { Shim } {
+    if status == 0u32 { return .None }
+    let body: Vec<u8> = Vec.filled<u8>(Shim.http_size().to_u64(), 0u8)
+    let _ = Shim.http_body(mut body)
+    .Some(Reply { status, body })
+}
+priv fn some_connection(c: u32) -> Option<u32> { if c == 0u32 { .None } else { .Some(c) } }
+
+pub layer HardwareNet: Net needs { Shim } {
+    fn connect(seconds: u32) -> bool { Shim.net_connect(seconds) != 0u32 }
+    fn online() -> bool { Shim.net_online() != 0u32 }
+    fn leave() { Shim.net_leave() }
+    fn address() -> str {
+        let a = Shim.net_address()
+        if a == 0u32 { "" } else { "${a >> 24u32}.${(a >> 16u32) & 255u32}.${(a >> 8u32) & 255u32}.${a & 255u32}" }
+    }
+    fn get(url: str) -> Option<Reply> { reply(Shim.http(std.bytes.of_str(url), b"", 0u32)) }
+    fn post(url: str, body: [u8]) -> Option<Reply> { reply(Shim.http(std.bytes.of_str(url), body, 1u32)) }
+    fn open(host: str, port: u32) -> Option<u32> { some_connection(Shim.net_open(std.bytes.of_str(host), port)) }
+    fn send(connection: u32, data: [u8]) -> bool { Shim.net_send(connection, data) != 0u32 }
+    fn receive(connection: u32) -> Option<Vec<u8>> {
+        let room: [u8; 2048] = [0u8; 2048]
+        let n = Shim.net_receive(connection, mut room)
+        if n < 0i32 { .None } else { .Some(room[0..n.to_u64()].to_vec()) }
+    }
+    fn close(connection: u32) { Shim.net_close(connection) }
+    fn listen(port: u32) -> bool { Shim.net_listen(port) != 0u32 }
+    fn accept() -> Option<u32> { some_connection(Shim.net_accept()) }
+}
+
 /// The console itself: `provide { nds.Console } { .. }` in `main`.
-pub layer Console = { Shim, Hardware }
+pub layer Console = {
+    Shim, HardwareVideo, HardwareLayer, HardwareCanvas, HardwareSpace, HardwareSound, HardwareStream, HardwareMic,
+    HardwareSave, HardwareFiles, HardwareMachine, HardwareCamera, HardwareNet
+}

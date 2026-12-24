@@ -1,0 +1,82 @@
+/// A keyboard for the stylus, made of text on the bottom screen.
+///
+/// ```blood
+/// let keys = nds.Keyboard.new()
+/// keys.draw()
+/// while !keys.done { keys.update(nds.Frame.next()) }
+/// nds.Text.print(1u32, 1u32, keys.text)
+/// ```
+namespace nds
+
+/// Text rows the keyboard covers, from row 9 down.
+pub const KEYBOARD_ROW: u32 = 9u32
+
+pub struct Keyboard {
+    /// What has been typed.
+    pub text: str
+    /// Set when the player touches `enter`.
+    pub done: bool
+    /// The most bytes `text` may have.
+    pub room: u64
+    shift: bool
+    touching: bool
+}
+
+pub fn Keyboard.new() -> Keyboard { Keyboard { text: "", done: false, room: 255, shift: false, touching: false } }
+
+// Each key is three columns wide and three rows high; each row of keys starts at a column.
+priv const LOWER: [str; 4] = ["1234567890", "qwertyuiop", "asdfghjkl-", "zxcvbnm,.?"]
+priv const UPPER: [str; 4] = ["!@#$$%&*()=", "QWERTYUIOP", "ASDFGHJKL_", "ZXCVBNM;:/"]
+
+/// What a touch on the keyboard means.
+@derive(Copy, Eq)
+pub enum Stroke { Char(u8), Shift, Back, Enter }
+
+/// The key under `p`, if there is one.
+pub fn Keyboard.key_at(k: Keyboard, p: Point) -> Option<Stroke> {
+    let row = p.y / 8i32 - KEYBOARD_ROW.to_i32()
+    let col = p.x / 8i32 - 1i32
+    if row < 0i32 || row >= 15i32 || col < 0i32 || col >= 30i32 { return .None }
+    if row >= 12i32 {
+        return if col < 7i32 { .Some(.Shift) } else if col < 16i32 { .Some(.Char(32u8)) } else if col < 23i32 { .Some(.Back) } else { .Some(.Enter) }
+    }
+    let keys = if k.shift { UPPER[(row / 3i32).to_u64()] } else { LOWER[(row / 3i32).to_u64()] }
+    .Some(.Char(std.bytes.of_str(keys)[(col / 3i32).to_u64()]))
+}
+
+/// Draw the keys.
+pub fn Keyboard.draw(k: Keyboard) needs { Text } {
+    for r in 0u32..4u32 {
+        let keys = std.bytes.of_str(if k.shift { UPPER[r.to_u64()] } else { LOWER[r.to_u64()] })
+        for c in 0u32..10u32 {
+            Text.print_on(.Bottom, KEYBOARD_ROW + r * 3u32 + 1u32, 2u32 + c * 3u32, std.text.from_utf8_lossy(keys[c.to_u64()..c.to_u64() + 1]))
+        }
+    }
+    Text.print_on(.Bottom, KEYBOARD_ROW + 13u32, 1u32, if k.shift { "[SHIFT] [space] [ del ] [enter]" } else { "[shift] [space] [ del ] [enter]" })
+}
+
+/// Take one frame of controls. Returns whether `text` changed.
+pub fn Keyboard.update(mut k: Keyboard, input: Input) -> bool needs { Text } {
+    let p = match input.touch {
+        .Some(p) => p,
+        .None => { k.touching = false; return false }
+    }
+    if k.touching { return false }
+    k.touching = true
+    match k.key_at(p) {
+        .Some(.Char(b)) => {
+            if k.text.len() >= k.room { return false }
+            k.text.push(std.text.from_utf8_lossy([b]))
+            if k.shift { k.shift = false; k.draw() }
+            true
+        }
+        .Some(.Back) => {
+            if k.text.is_empty() { return false }
+            k.text = k.text[0..k.text.len() - 1].clone()
+            true
+        }
+        .Some(.Shift) => { k.shift = !k.shift; k.draw(); false }
+        .Some(.Enter) => { k.done = true; false }
+        .None => false,
+    }
+}

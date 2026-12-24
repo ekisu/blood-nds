@@ -1,0 +1,143 @@
+// Files on the card, the clock, the console itself and its cameras.
+#include <dirent.h>
+#include <filesystem.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+
+#include "runtime.h"
+
+// ---- files ----
+
+// The files a game keeps in assets/files, read from its own ROM.
+static bool rom_ready(void) {
+    static int state; // 0 unknown, 1 ready, 2 missing
+    if (state) return state == 1;
+    char here[256];
+    bool back = card_ready() && getcwd(here, sizeof(here));
+#ifdef NDS_LAB
+    state = nitroFSInit("sd:/lab/run.nds") ? 1 : 2; // Unlaunch gives no argv
+#else
+    state = nitroFSInit(NULL) ? 1 : 2;
+#endif
+    if (back) chdir(here); // it moved to nitro:/, and paths on the card and the save start from here
+    return state == 1;
+}
+static const char *path_of(const char *path, u32 len) {
+    static char room[256];
+    if (len >= sizeof(room)) return NULL;
+    memcpy(room, path, len);
+    room[len] = 0;
+    return (strncmp(room, "nitro:", 6) ? card_ready() : rom_ready()) ? room : NULL;
+}
+// The size in bytes, -1 when there is no such file, -2 for a folder.
+s32 nds_file_size(const char *path, u32 len) {
+    struct stat st;
+    const char *p = path_of(path, len);
+    if (!p || stat(p, &st) != 0) return -1;
+    return S_ISDIR(st.st_mode) ? -2 : (s32)st.st_size;
+}
+u32 nds_file_read(const char *path, u32 len, u32 from, u8 *out, u32 room) {
+    const char *p = path_of(path, len);
+    FILE *f = p ? fopen(p, "rb") : NULL;
+    if (!f) return 0;
+    u32 n = fseek(f, from, SEEK_SET) == 0 ? fread(out, 1, room, f) : 0;
+    fclose(f);
+    return n;
+}
+u32 nds_file_write(const char *path, u32 len, const u8 *data, u32 size, u32 append) {
+    const char *p = path_of(path, len);
+    FILE *f = p ? fopen(p, append ? "ab" : "wb") : NULL;
+    if (!f) return 0;
+    bool ok = fwrite(data, 1, size, f) == size;
+    return fclose(f) == 0 && ok;
+}
+u32 nds_file_remove(const char *path, u32 len) { const char *p = path_of(path, len); return p && remove(p) == 0; }
+u32 nds_file_folder(const char *path, u32 len) { const char *p = path_of(path, len); return p && mkdir(p, 0777) == 0; }
+
+static DIR *listing;
+u32 nds_list(const char *path, u32 len) {
+    if (listing) closedir(listing);
+    const char *p = path_of(path, len);
+    listing = p ? opendir(p) : NULL;
+    return listing != NULL;
+}
+// The next name's length, plus 65536 for a folder; 0 at the end.
+u32 nds_list_next(char *out, u32 room) {
+    struct dirent *e;
+    while (listing && (e = readdir(listing))) {
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        u32 n = strlen(e->d_name);
+        if (n > room) n = room;
+        memcpy(out, e->d_name, n);
+        return n | (e->d_type == DT_DIR ? 65536 : 0);
+    }
+    if (listing) closedir(listing);
+    listing = NULL;
+    return 0;
+}
+
+// ---- clock ----
+
+// year, month, day, hour, minute, second, weekday from Sunday
+void nds_time(u32 *out, u32 room) {
+    time_t now = time(NULL);
+    struct tm t;
+    if (room < 7 || !gmtime_r(&now, &t)) return;
+    u32 v[7] = {t.tm_year + 1900, t.tm_mon + 1, t.tm_mday, t.tm_hour, t.tm_min, t.tm_sec, t.tm_wday};
+    memcpy(out, v, sizeof(v));
+}
+u64 nds_micros(void) { return systemCounterGetTicks() * 64000000 / BUS_CLOCK; }
+
+// ---- the console ----
+
+u32 nds_is_dsi(void) { return isDSiMode(); }
+u32 nds_battery(void) { u32 b = getBatteryLevel(); return (b & 15) | (b & BIT(7) ? 256 : 0); }
+void nds_fast(u32 on) { if (isDSiMode()) setCpuClock(on); }
+u32 nds_user_name(u8 *out, u32 room) {
+    u32 n = 0;
+    for (int i = 0; i < PersonalData->nameLen && i < 10; i++) {
+        u16 c = PersonalData->name[i];
+        if (n + 3 > room) break;
+        if (c < 0x80) out[n++] = c;
+        else if (c < 0x800) { out[n++] = 0xC0 | c >> 6; out[n++] = 0x80 | (c & 63); }
+        else { out[n++] = 0xE0 | c >> 12; out[n++] = 0x80 | (c >> 6 & 63); out[n++] = 0x80 | (c & 63); }
+    }
+    return n;
+}
+u32 nds_birthday(void) { return PersonalData->birthMonth << 8 | PersonalData->birthDay; }
+
+// ---- cameras, DSi only: pictures go to the canvas ----
+
+#define CAMERA_DMA 1
+static int camera = -1;
+
+static void camera_wait(void) {
+    for (int i = 0; i < 60 && ndmaBusy(CAMERA_DMA); i++) cothread_yield_irq(IRQ_VBLANK);
+    cameraStopTransfer();
+}
+// which: 0 outside, 1 inside
+u32 nds_camera_open(u32 which) {
+    if (!isDSiMode() || !canvas_on) return 0;
+    if (camera >= 0) camera_wait();
+    else if (!cameraInit()) return 0;
+    camera = cameraSelect(which ? CAMERA_INNER : CAMERA_OUTER) ? (int)which : -1;
+    return camera >= 0;
+}
+void nds_camera_close(void) {
+    if (camera < 0) return;
+    camera_wait();
+    cameraDeinit();
+    camera = -1;
+}
+// Put what the camera sees on the canvas. False while no picture arrives.
+u32 nds_camera_shoot(void) {
+    if (camera < 0 || !canvas_on) return 0;
+    if (!cameraStartTransfer((u16 *)0x06020000, MCUREG_APT_SEQ_CMD_PREVIEW, CAMERA_DMA)) return 0;
+    for (int i = 0; i < 60 && ndmaBusy(CAMERA_DMA); i++) cothread_yield_irq(IRQ_VBLANK);
+    bool done = !ndmaBusy(CAMERA_DMA);
+    cameraStopTransfer();
+    return done;
+}

@@ -48,7 +48,7 @@ test "the screen shows the game and a lost game saves the best score" {
         let best = load_best()
         frame(mut g, mut best)
         assert nds.FakeControl.sprite_count() == 42
-        assert nds.FakeControl.sprite(1u32) == .Some(nds.Drawn { image: assets.PADDLE, x: 112i32, y: 176i32 })
+        assert nds.FakeControl.at(1u32) == .Some(nds.Drawn { image: assets.PADDLE, x: 112i32, y: 176i32 })
         g.lives = 1u32
         for _ in 0..3000 { if g.phase != .Over { frame(mut g, mut best) } }
         assert g.phase == .Over && g.score > 0u32

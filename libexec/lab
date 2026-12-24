@@ -1,0 +1,80 @@
+#!/usr/bin/env perl
+# lab HOST ROM OUTDIR SECONDS : run ROM on the DSi whose lab app (runtime/lab.c) listens at HOST.
+# Prints the program's log and leaves it in OUTDIR, with its screens. Exits 1 on a crash or no answer.
+use strict;
+use warnings;
+use IO::Socket::INET;
+
+my ($host, $rom, $out, $seconds) = @ARGV;
+my $port = 5050;
+$| = 1;
+
+sub dial { IO::Socket::INET->new(PeerAddr => $host, PeerPort => $port, Timeout => 4) }
+sub fail { print STDERR "blood-nds: @_\n"; exit 1 }
+
+sub ask {
+    my ($s, $line, $data) = @_;
+    local $SIG{ALRM} = sub { fail("the lab stopped answering") };
+    alarm 180;
+    $s->binmode;
+    print $s "$line\n";
+    print $s $data if defined $data;
+    $s->flush;
+    my $answer = <$s>;
+    alarm 0;
+    fail("the lab closed the connection") unless defined $answer;
+    chomp $answer;
+    return $answer;
+}
+sub want { my $a = ask(@_); fail("$_[1]: $a") unless $a =~ /^OK/; $a }
+sub fetch {
+    my ($s, $path) = @_;
+    my $answer = ask($s, "GET $path");
+    return undef unless $answer =~ /^OK (\d+)/;
+    my ($size, $data) = ($1, '');
+    while (length $data < $size) {
+        my $n = read($s, $data, $size - length $data, length $data);
+        fail("lost $path halfway") unless $n;
+    }
+    return $data;
+}
+
+my $s = dial() or fail("no lab at $host: open lab.nds on the DSi (blood-nds lab install puts it there)");
+want($s, 'INFO');
+open my $f, '<:raw', $rom or fail("$rom: $!");
+my $bytes = do { local $/; <$f> };
+want($s, "DEL /lab/out.log");
+want($s, "PUT /lab/run.nds " . length $bytes, $bytes);
+want($s, "RUN /lab/run.nds");
+close $s;
+my $start = time;
+print "sent   ", int(length($bytes) / 1024), " KB, running\n";
+
+sleep 6;    # the console is restarting
+my $back;
+while (time - $start < $seconds + 90) {
+    last if $back = dial();
+    sleep 1;
+}
+fail("the lab did not come back; restart the DSi and open lab.nds") unless $back;
+printf "back   after %d s\n", time - $start;
+my $log = fetch($back, '/lab/out.log');
+fail("the program left no log: it hung before its first line") unless defined $log;
+mkdir $out;
+open my $l, '>:raw', "$out/out.log" or fail("$out: $!");
+print $l $log;
+close $l;
+print $log;
+
+# nds.Log.shot leaves 256x192 pixels of 15-bit color; make each a PNG.
+unlink glob "\"$out\"/shot-*.png";
+for my $n ($log =~ /^shot (\d+)$/mg) {
+    my $raw = fetch($back, "/lab/shot-$n.raw");
+    next unless defined $raw && length $raw == 256 * 192 * 2;
+    open my $p, '|-', 'magick', '-size', '256x192', '-depth', '8', 'rgb:-', "$out/shot-$n.png" or fail("magick: $!");
+    binmode $p;
+    print $p pack 'C*', map { my $c = $_; map { my $v = $c >> $_ & 31; $v << 3 | $v >> 2 } 0, 5, 10 } unpack 'v*', $raw;
+    close $p or fail("cannot write $out/shot-$n.png");
+    print "saved  $out/shot-$n.png\n";
+}
+exit($log =~ /^end: 0$/m ? 0 : 1);

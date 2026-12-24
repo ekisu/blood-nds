@@ -17,7 +17,7 @@ The shell includes the [BlocksDS](https://blocksds.skylyrac.net) SDK; the first 
 ```
 mygame/
   nds.toml        name, title in the DS menu, memory
-  assets/*.png    one sprite each: hero.png becomes assets.HERO
+  assets/         pictures, models, sounds and music: hero.png becomes assets.HERO
   game/           your code and tests
   icon.bmp        optional menu icon, 32x32 with 16 colors
   flake.nix       pins the blood-nds version
@@ -50,7 +50,7 @@ test "right moves the hero" {
     provide { nds.Fake([nds.Input { held: nds.Key.Right.bit() }]) } {
         let s = State.new()
         frame(mut s)
-        assert nds.FakeControl.sprite(0u32) == .Some(nds.Drawn { image: assets.HERO, x: 122i32, y: 88i32 })
+        assert nds.FakeControl.at(0u32) == .Some(nds.Drawn { image: assets.HERO, x: 122i32, y: 88i32 })
     }
 }
 ```
@@ -58,12 +58,43 @@ test "right moves the hero" {
 | Service | What it does |
 | --- | --- |
 | `nds.Frame` | Wait for the next frame, read keys and stylus |
-| `nds.Video` | 128 sprites and a background color, on the bottom screen |
-| `nds.Text` | 32x24 text, on the top screen |
+| `nds.Video` | 128 sprites per screen: turn, scale, flip, half see-through; background color and fades |
+| `nds.Layer` | Three scrolling tile layers per screen, of any size, with tiles you can change |
+| `nds.Text` | 32x24 text on each screen |
+| `nds.Canvas` | Free pixels, boxes and lines on the bottom screen |
+| `nds.Space` | 3D on the bottom screen: camera, lights, textured models, loose triangles |
 | `nds.Sound` | One square-wave tone at a time |
+| `nds.Audio` | Recorded effects and music |
+| `nds.Stream` | Sound your program computes |
+| `nds.Mic` | Loudness and samples from the microphone |
 | `nds.Save` | One save of up to 4 KB, as `NAME.sav` on the flashcard |
+| `nds.Files` | Files and folders on the SD card, and the game's own at `nitro:/` |
+| `nds.Clock`, `nds.Machine` | Date, microseconds, battery, user name, DSi speed |
+| `nds.Camera` | The DSi's two cameras, onto the canvas |
+| `nds.Net` | Wi-Fi with the console's saved networks: HTTP, TCP both ways |
+| `nds.Log` | Notes and screenshots for you while developing |
 
-`examples/breakout` uses all of them.
+`nds.Keyboard` is a ready-made stylus keyboard. `nds/nds.blood` documents every call, and `tests/suite` uses them all. `nds.Fake` covers the picture, sound, save and log in tests; put `nds.FakeDevice` inside or around it for the rest.
+
+`examples/breakout` is a complete small game.
+
+## Assets
+
+| File | Becomes | Rules |
+| --- | --- | --- |
+| `assets/hero.png` | `assets.HERO` | A sprite size, 8x8 to 64x64. Up to 15 colors takes a quarter of the memory |
+| `assets/backgrounds/sky.png` | `assets.BACKGROUND_SKY` | Sides are multiples of 8; up to 14 colors in each 8x8 tile |
+| `assets/textures/wood.png` | `assets.TEXTURE_WOOD` | Sides are 8, 16, 32, 64, 128 or 256 |
+| `assets/models/ship.obj` | `assets.MODEL_SHIP` | Up to 2,048 triangles |
+| `assets/sounds/jump.wav` | `assets.SOUND_JUMP` | |
+| `assets/music/theme.xm` | `assets.MUSIC_THEME` | MOD, XM, S3M or IT |
+| `assets/files/...` | `nitro:/...` | Anything, read with `nds.Files` while the game runs |
+
+The build says what to change when a file does not fit these rules.
+
+## Settings
+
+`nds.toml` takes `name`, `title`, `author`, `entry`, `heap_kb` (up to 3072) and `dsi`. With `dsi = true` the game opens only on a DSi, runs at 134 MHz and may use up to 12288 KB. Without it the game runs on every model, and `nds.Machine.is_dsi` tells them apart.
 
 ## On a real DS
 
@@ -71,10 +102,27 @@ test "right moves the hero" {
 
 If the game crashes, the top screen turns red and says why and where: `index out of bounds in game.step`.
 
+### Run on a DSi from your computer
+
+With [Unlaunch](https://problemkaputt.de/unlaunch.htm) on the DSi, your computer can run ROMs on it over Wi-Fi:
+
+```sh
+blood-nds lab install 192.168.0.7:5000   # once, with an FTP server open on the DSi
+# open /lab/lab.nds on the DSi and leave it open
+blood-nds lab run 192.168.0.7
+```
+
+`lab run` builds the game, sends it, restarts the DSi into it and waits for `main` to return. Then it prints what `nds.Log.line` wrote, saves each `nds.Log.shot` as a PNG in `build/lab/`, and exits with 1 if the game crashed or returned anything but 0. A game that shows no frame for 60 seconds is stopped.
+
+The lab has no password. Anyone on your network can read and write `/lab` on the card, and run ROMs, while it is open.
+
 ## Limits
 
-- No tile maps, music, 3D or Wi-Fi yet.
-- All images together must fit in 128 KB, at 2 bytes per pixel.
+- Each screen holds 128 KB of sprites and 1,023 distinct background tiles.
+- The canvas and 3D cannot be used together, and 3D takes the place of the bottom screen's text.
+- 3D textures share 128 KB, at 2 bytes per pixel.
+- No HTTPS, no local multiplayer between consoles, and no slot-2 accessories such as the Rumble Pak.
+- A DS joins only open and WEP networks. A DSi also joins WPA2.
 - The stack has 16 KB, so avoid deep recursion. Data in `Vec` and `str` lives in the heap (`heap_kb`).
 - The DS has no floating point unit. Use integers, like the 1/256 pixels in `examples/breakout/game/rules.blood`.
 - In hot loops, a `u32` counter is faster than `u64`.
@@ -82,13 +130,13 @@ If the game crashes, the top screen turns red and says why and where: `index out
 
 ## How it works
 
-Blood has no 32-bit ARM target. It does have wasm32, whose LLVM IR already has 32-bit pointers. `libexec/lower` rewrites the wasm parts of that IR and hands it to LLVM's ARM backend; no WebAssembly is involved. `runtime/runtime.c` boots the console and implements the services over libnds.
+Blood has no 32-bit ARM target. It does have wasm32, whose LLVM IR already has 32-bit pointers. `libexec/lower` rewrites the wasm parts of that IR and hands it to LLVM's ARM backend; no WebAssembly is involved. The C in `runtime/` boots the console and implements the services over libnds, Maxmod and DSWifi; what a game does not use is left out of its ROM.
 
 The rewrite edits text the compiler prints, so blood-nds accepts one Blood version. To move to a new one, change it in `bin/blood-nds`, `flake.nix` and every `workspace.blood`, then run `tests/run`.
 
 ## Tests
 
-`nix develop .#dev --command tests/run` tests the `nds` package, the example and a new game, then boots `tests/selftest` in an emulator. That ROM repeats text, 64-bit, float and heap work on the DS and compares the results with this computer.
+`nix develop .#dev --command tests/run` tests the `nds` package, the example and a new game, then boots `tests/selftest` in an emulator. That ROM repeats text, 64-bit, float and heap work on the DS and compares the results with this computer. `tests/suite` then uses every service. For what an emulator lacks, such as Wi-Fi, cameras and the microphone, run it on a DSi: `cd tests/suite && ../../bin/blood-nds lab run HOST`. It plays sounds and listens for them, so leave the volume up.
 
 ## License
 

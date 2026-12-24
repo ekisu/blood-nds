@@ -72,7 +72,9 @@ pub fn main() -> u8 {
         for i in 0u64..3u64 {
             let ok = got[i] == WANT[i]
             if ok { good += 1u32 }
-            nds.Text.print(3u32 + i.to_u32(), 1u32, "${got[i]} ${if ok { "ok" } else { "WRONG" }}")
+            let line = "${got[i]} ${if ok { "ok" } else { "WRONG" }}"
+            nds.Text.print(3u32 + i.to_u32(), 1u32, line)
+            nds.Log.line(line)
         }
         nds.Text.print(1u32, 1u32, "passed $good of 3")
         nds.Video.backdrop(if good == 3u32 { nds.Color { r: 0u32, g: 20u32, b: 0u32 } } else { nds.Color { r: 28u32, g: 0u32, b: 0u32 } })

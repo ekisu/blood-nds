@@ -1,21 +1,31 @@
-/// The Nintendo DS as a set of small services. Game code asks only for what it uses; the root
-/// picks [[nds.Console]] (real hardware) and tests pick [[nds.Fake]] (memory only).
+/// The Nintendo DS as a set of small services. Code asks only for what it uses; the root picks
+/// [[nds.Console]] (real hardware) and tests pick [[nds.Fake]] and [[nds.FakeDevice]] (memory only).
 ///
-/// The bottom screen is the touch screen and shows sprites. The top screen shows text.
+/// The bottom screen is the touch screen. Both screens show sprites, tile layers and text; the
+/// canvas and 3D are on the bottom one only.
 namespace nds
 
 /// Width of each screen, in pixels.
 pub const SCREEN_W: i32 = 256
 /// Height of each screen, in pixels.
 pub const SCREEN_H: i32 = 192
-/// Sprite slots available to a game.
+/// Sprite slots on each screen.
 pub const SPRITES: u32 = 128u32
-/// Text rows on the top screen.
+/// Tile layers on each screen.
+pub const LAYERS: u32 = 3u32
+/// Text rows on each screen.
 pub const TEXT_ROWS: u32 = 24u32
-/// Text columns on the top screen.
+/// Text columns on each screen.
 pub const TEXT_COLS: u32 = 32u32
 /// The largest save, in bytes.
 pub const SAVE_MAX: u64 = 4096
+
+/// One of the two screens.
+@derive(Copy, Eq)
+pub enum Screen { Bottom, Top }
+
+/// The screen's number: 0 for the bottom, 1 for the top.
+pub fn Screen.id(s: Screen) -> u32 { match s { .Bottom => 0u32, .Top => 1u32 } }
 
 /// A button. The value is its bit in the hardware key register.
 @derive(Copy, Eq)
@@ -50,38 +60,201 @@ pub fn Input.holds(i: Input, k: Key) -> bool { i.held & k.bit() != 0u32 }
 /// Whether `k` went down this frame.
 pub fn Input.presses(i: Input, k: Key) -> bool { i.pressed & k.bit() != 0u32 }
 
-/// A sprite picture. The `assets` package that `blood-nds` generates has one per PNG.
-@derive(Copy, Eq)
-pub struct Image { pub id: u32, pub w: i32, pub h: i32 }
-
 /// A 15-bit color; each channel goes from 0 to 31.
 @derive(Copy, Eq)
 pub struct Color { pub r: u32, pub g: u32, pub b: u32 }
+
+/// The color as the hardware stores it.
+pub fn Color.bits(c: Color) -> u32 { (c.r & 31u32) | (c.g & 31u32) << 5u32 | (c.b & 31u32) << 10u32 }
+
+// ---- what `assets/` becomes: the `assets` package has one constant per file ----
+
+/// A sprite picture, from `assets/*.png`.
+@derive(Copy, Eq)
+pub struct Image { pub id: u32, pub w: i32, pub h: i32 }
+/// A tile layer's picture, from `assets/backgrounds/*.png`. Sizes are in pixels.
+@derive(Copy, Eq)
+pub struct Background { pub id: u32, pub w: i32, pub h: i32 }
+/// A picture for 3D models, from `assets/textures/*.png`.
+@derive(Copy, Eq)
+pub struct Texture { pub id: u32 }
+/// A 3D model, from `assets/models/*.obj`.
+@derive(Copy, Eq)
+pub struct Model { pub id: u32 }
+/// A sound effect, from `assets/sounds/*.wav`.
+@derive(Copy, Eq)
+pub struct Clip { pub id: u32 }
+/// Music, from `assets/music/`: MOD, XM, S3M or IT.
+@derive(Copy, Eq)
+pub struct Song { pub id: u32 }
+
+// ---- frame and pictures ----
 
 /// Shows what was drawn, waits for the next 60 Hz frame and reads the controls.
 pub service Frame {
     fn next() -> Input;
 }
 
-/// Sprites and background color on the bottom screen. A sprite stays until it is moved or hidden.
-pub service Video {
-    /// Put `image` in `slot` with its top left corner at `x`, `y`. Lower slots are in front.
-    fn draw(slot: u32, image: Image, x: i32, y: i32);
-    fn hide(slot: u32);
-    fn backdrop(color: Color);
+/// Everything a sprite can do. Only `image`, `x` and `y` are needed.
+@derive(Copy, Eq)
+pub struct Sprite {
+    pub image: Image
+    /// The top left corner of the picture as drawn without turning or scaling.
+    pub x: i32
+    pub y: i32
+    pub screen: Screen = Screen.Bottom
+    pub flip_x: bool = false
+    pub flip_y: bool = false
+    /// Degrees clockwise, around the center.
+    pub angle: i32 = 0i32
+    /// 256 is the real size, 128 half and 512 double. Bigger than double is cut.
+    pub scale: u32 = 256u32
+    /// Half see-through.
+    pub ghost: bool = false
+    /// How many of the front tile layers cover the sprite, 0 to 2.
+    pub behind: u32 = 0u32
 }
 
-/// Text on the top screen, 32 columns by 24 rows.
-pub service Text {
-    /// Print ASCII `text`; what does not fit in the row is cut.
-    fn print(row: u32, col: u32, text: str);
-    fn clear();
+/// Sprites and the color behind everything. A sprite stays until it is moved or hidden. Up to 32
+/// sprites per screen can be turned or scaled at once.
+pub service Video {
+    /// Put `image` in `slot` of the bottom screen. Lower slots are in front.
+    fn draw(slot: u32, image: Image, x: i32, y: i32);
+    /// Put a sprite in `slot` of its screen, turned, scaled or flipped.
+    fn sprite(slot: u32, s: Sprite);
+    /// Hide a sprite of the bottom screen.
+    fn hide(slot: u32);
+    /// Hide a sprite of `screen`.
+    fn hide_on(screen: Screen, slot: u32);
+    /// The bottom screen's color behind everything.
+    fn backdrop(color: Color);
+    /// The color behind everything on `screen`.
+    fn backdrop_on(screen: Screen, color: Color);
+    /// Darken `screen` down to -16 (black) or brighten it up to 16 (white); 0 is normal.
+    fn fade(screen: Screen, level: i32);
 }
+
+/// Three scrolling tile layers per screen; layer 0 is in front. A screen holds 1,023 distinct 8x8
+/// tiles. A layer can be any size and repeats past its edges.
+pub service Layer {
+    fn show(screen: Screen, layer: u32, picture: Background);
+    fn remove(screen: Screen, layer: u32);
+    /// Put the picture's point `x`, `y` at the screen's top left corner.
+    fn scroll(screen: Screen, layer: u32, x: i32, y: i32);
+    /// The tile at column `x` and row `y`. 0 is empty; other values are for [[nds.Layer.set_tile]].
+    fn tile(screen: Screen, layer: u32, x: i32, y: i32) -> u32;
+    /// Change one tile to 0 or to a value read from the same layer.
+    fn set_tile(screen: Screen, layer: u32, x: i32, y: i32, tile: u32);
+}
+
+/// ASCII text, 32 columns by 24 rows on each screen, in front of the rest.
+pub service Text {
+    /// Print on the top screen; what does not fit in the row is cut.
+    fn print(row: u32, col: u32, text: str);
+    /// Print on `screen`. The bottom screen has no text while [[nds.Space]] is in use.
+    fn print_on(screen: Screen, row: u32, col: u32, text: str);
+    /// Clear the top screen's text.
+    fn clear();
+    fn clear_on(screen: Screen);
+}
+
+/// 256x192 free pixels on the bottom screen, in the place of its layer 2. It cannot be used
+/// together with [[nds.Space]].
+pub service Canvas {
+    /// Show an empty canvas.
+    fn open();
+    fn close();
+    fn fill(x: i32, y: i32, w: i32, h: i32, color: Color);
+    fn line(from: Point, to: Point, color: Color);
+    /// Put rows of `w` pixels, each as [[nds.Color.bits]].
+    fn pixels(x: i32, y: i32, w: i32, colors: [u16]);
+}
+
+/// A place or a direction in 3D: x right, y up, z towards the player.
+@derive(Copy)
+pub struct Vec3 { pub x: f32, pub y: f32, pub z: f32 }
+
+/// A model as drawn in one frame.
+@derive(Copy)
+pub struct Thing {
+    pub model: Model
+    pub at: Vec3
+    pub texture: Option<Texture> = Option.None
+    /// Degrees around each axis.
+    pub turn: Vec3 = Vec3 { x: 0.0f32, y: 0.0f32, z: 0.0f32 }
+    pub scale: f32 = 1.0f32
+    pub color: Color = Color { r: 31u32, g: 31u32, b: 31u32 }
+    /// 31 is solid, 1 nearly invisible.
+    pub alpha: u32 = 31u32
+}
+
+/// 3D on the bottom screen, behind its sprites and layers. Each new picture is drawn whole, after
+/// the camera: up to 2,048 triangles. With nothing drawn in a frame, the last picture stays.
+pub service Space {
+    /// Look from `eye` to `target`, seeing `degrees` from top to bottom.
+    fn camera(eye: Vec3, target: Vec3, degrees: f32);
+    /// Shine light `n` (0 to 3) in a direction; black turns it off. Light 0 starts on.
+    fn light(n: u32, direction: Vec3, color: Color);
+    fn model(t: Thing);
+    /// Plain triangles, three numbers per corner, within 127 units of the center.
+    fn triangles(corners: [f32], color: Color, alpha: u32);
+}
+
+// ---- sound ----
 
 /// Simple square-wave sound.
 pub service Sound {
+    /// Play `hz`, up to 8,191, in the place of the last tone.
     fn tone(hz: u32, ms: u32);
 }
+
+/// How to play a sound effect.
+@derive(Copy, Eq)
+pub struct Play {
+    /// 0 to 255.
+    pub volume: u32 = 255u32
+    /// 0 is left and 255 right.
+    pub pan: u32 = 128u32
+    /// 1024 is as recorded, 2048 an octave up.
+    pub rate: u32 = 1024u32
+}
+
+/// Recorded effects and music.
+pub service Audio {
+    /// Play `clip` and return a handle for [[nds.Audio.stop]].
+    fn play(clip: Clip, how: Play) -> u32;
+    fn stop(handle: u32);
+    /// Start `song` in the place of the current one.
+    fn music(song: Song, repeat: bool);
+    fn music_stop();
+    /// 0 to 255.
+    fn music_volume(volume: u32);
+    fn music_playing() -> bool;
+}
+
+/// Sound the program makes itself, one sample at a time.
+pub service Stream {
+    /// Play what [[nds.Stream.feed]] gets at `rate` samples a second, 1,024 to 32,768.
+    fn begin(rate: u32);
+    /// How many samples fit now; 16,384 when nothing waits.
+    fn room() -> u32;
+    /// Queue samples and return how many fit. An empty queue is silent.
+    fn feed(samples: [i16]) -> u32;
+    fn end();
+}
+
+/// Sound from the microphone.
+pub service Mic {
+    /// Listen at `rate` samples a second, 1,000 to 16,000.
+    fn start(rate: u32) -> bool;
+    fn stop();
+    /// How loud it is now, 0 to 32768. A blow is loud.
+    fn level() -> u32;
+    /// The samples heard since the last call; the last 16,384 are kept.
+    fn samples() -> Vec<i16>;
+}
+
+// ---- storage ----
 
 /// One small save file per game, on the flashcard.
 pub service Save {
@@ -91,5 +264,98 @@ pub service Save {
     fn write(data: [u8]) -> bool;
 }
 
-/// Every service, for functions that need the whole console.
-pub bundle Game = { Frame, Video, Text, Sound, Save }
+/// A name in a folder.
+@derive(Eq)
+pub struct Entry { pub name: str, pub folder: bool }
+
+/// Files on the SD card, by paths such as `/music/list.txt`, and the ones the game carries: what is
+/// in `assets/files` is read-only at `nitro:/`.
+pub service Files {
+    /// The size in bytes, or nothing when `path` is not a file.
+    fn size(path: str) -> Option<u64>;
+    fn read(path: str) -> Option<Vec<u8>>;
+    /// Up to `count` bytes from byte `start` on.
+    fn read_part(path: str, start: u32, count: u32) -> Vec<u8>;
+    /// Whether the file now holds `data` and nothing else.
+    fn write(path: str, data: [u8]) -> bool;
+    fn append(path: str, data: [u8]) -> bool;
+    fn remove(path: str) -> bool;
+    fn make_folder(path: str) -> bool;
+    fn list(path: str) -> Vec<Entry>;
+}
+
+// ---- the console ----
+
+/// The console's date and time. `weekday` counts from Sunday, 0.
+@derive(Copy, Eq)
+pub struct Time { pub year: u32, pub month: u32, pub day: u32, pub hour: u32, pub minute: u32, pub second: u32, pub weekday: u32 }
+
+pub service Clock {
+    fn now() -> Time;
+    /// Microseconds since the console started, to measure with.
+    fn micros() -> u64;
+}
+
+pub service Machine {
+    /// Whether this is a DSi (or 3DS) in DSi mode.
+    fn is_dsi() -> bool;
+    /// 0 to 15.
+    fn battery() -> u32;
+    /// Run a DSi at 134 MHz instead of 67. A game starts slow, or fast with `dsi = true` in its
+    /// `nds.toml`. Nothing on a DS.
+    fn fast(on: bool);
+    /// The name in the console's settings.
+    fn user() -> str;
+}
+
+/// One of the DSi's cameras.
+@derive(Copy, Eq)
+pub enum Lens { Outside, Inside }
+
+/// The DSi's cameras. Pictures land on the [[nds.Canvas]], which must be open.
+pub service Camera {
+    fn open(lens: Lens) -> bool;
+    /// Put what the camera sees now on the canvas.
+    fn shoot() -> bool;
+    fn close();
+}
+
+/// An HTTP answer.
+pub struct Reply { pub status: u32, pub body: Vec<u8> }
+
+/// The internet, through the networks saved in the console's settings. A DS joins open and WEP
+/// networks; a DSi also WPA2. There is no HTTPS.
+pub service Net {
+    /// Try the saved networks for up to `seconds`.
+    fn connect(seconds: u32) -> bool;
+    fn online() -> bool;
+    fn leave();
+    /// This console's address, such as `192.168.0.7`, or an empty text.
+    fn address() -> str;
+    /// Fetch an `http://` address. Waits for the whole answer.
+    fn get(url: str) -> Option<Reply>;
+    fn post(url: str, body: [u8]) -> Option<Reply>;
+    /// Open a TCP connection. Up to 8 at once.
+    fn open(host: str, port: u32) -> Option<u32>;
+    fn send(connection: u32, data: [u8]) -> bool;
+    /// What has arrived, maybe nothing yet; `.None` once the other side has closed.
+    fn receive(connection: u32) -> Option<Vec<u8>>;
+    fn close(connection: u32);
+    /// Accept connections on `port`.
+    fn listen(port: u32) -> bool;
+    /// The next waiting connection.
+    fn accept() -> Option<u32>;
+}
+
+/// Notes for whoever is developing: they show in melonDS's terminal and in `blood-nds lab run`.
+pub service Log {
+    /// Write `text` as one line of up to 119 bytes.
+    fn line(text: str);
+    /// Under `blood-nds lab run`, keep a picture of the bottom screen.
+    fn shot();
+}
+
+/// What most games use.
+pub bundle Game = { Frame, Video, Layer, Text, Sound, Audio, Save, Log }
+/// The console beyond the screen, the controls and the sound.
+pub bundle Device = { Clock, Files, Machine, Stream, Mic, Camera, Net }

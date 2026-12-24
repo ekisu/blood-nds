@@ -1,0 +1,305 @@
+/// The memory-only side of [[nds.Device]], the canvas and 3D: `provide { nds.FakeDevice } { .. }`.
+namespace nds
+
+/// What a test can ask or arrange around the fake device.
+pub service FakeScreen {
+    /// The canvas pixel at `x`, `y` as [[nds.Color.bits]]; nothing outside it or while it is closed.
+    fn pixel(x: i32, y: i32) -> Option<u32>;
+    /// Models drawn so far.
+    fn things() -> u64;
+}
+pub service FakeMachineControl {
+    fn set_time(t: Time);
+    /// Let `micros` pass.
+    fn pass(micros: u64);
+    fn set_dsi(on: bool);
+}
+pub service FakeMicControl {
+    /// Make the microphone hear `samples`.
+    fn hear(samples: [i16]);
+}
+pub service FakeNetControl {
+    /// Answer requests for `url` with `status` and `body`.
+    fn serve(url: str, status: u32, body: [u8]);
+    /// The bodies posted so far.
+    fn posted() -> Vec<Vec<u8>>;
+    /// Make `data` arrive on `connection`.
+    fn arrive(connection: u32, data: [u8]);
+    /// Everything sent on `connection`.
+    fn sent(connection: u32) -> Vec<u8>;
+}
+
+priv struct CanvasState { cells: Vec<u16>, things: u64 }
+
+priv fn canvas_put(mut s: CanvasState, x: i32, y: i32, value: u16) {
+    if !s.cells.is_empty() && x >= 0i32 && x < SCREEN_W && y >= 0i32 && y < SCREEN_H {
+        s.cells[(y * SCREEN_W + x).to_u64()] = value
+    }
+}
+
+pub layer FakeCanvas: Canvas, Space, FakeScreen {
+    let state: std.sync.Shared<std.sync.Mutex<CanvasState>> = std.sync.Shared.new_mutex<CanvasState>(CanvasState { cells: Vec.new(), things: 0 })
+    fn open() { state.with_mutex<CanvasState, ()>(|mut s: CanvasState| { s.cells = Vec.filled<u16>(49152, 0u16) }) }
+    fn close() { state.with_mutex<CanvasState, ()>(|mut s: CanvasState| { s.cells = Vec.new() }) }
+    fn fill(x: i32, y: i32, w: i32, h: i32, color: Color) {
+        state.with_mutex<CanvasState, ()>(|mut s: CanvasState| {
+            for py in y..y + h { for px in x..x + w { canvas_put(mut s, px, py, color.bits().to_u16()) } }
+        })
+    }
+    fn line(from: Point, to: Point, color: Color) {
+        state.with_mutex<CanvasState, ()>(|mut s: CanvasState| {
+            let x = from.x
+            let y = from.y
+            let dx = if to.x > x { to.x - x } else { x - to.x }
+            let dy = if to.y > y { y - to.y } else { to.y - y }
+            let sx = if x < to.x { 1i32 } else { -1i32 }
+            let sy = if y < to.y { 1i32 } else { -1i32 }
+            let e = dx + dy
+            while true {
+                canvas_put(mut s, x, y, color.bits().to_u16())
+                if x == to.x && y == to.y { break }
+                let twice = 2i32 * e
+                if twice >= dy { e += dy; x += sx }
+                if twice <= dx { e += dx; y += sy }
+            }
+        })
+    }
+    fn pixels(x: i32, y: i32, w: i32, colors: [u16]) {
+        if w <= 0i32 { return }
+        state.with_mutex<CanvasState, ()>(|mut s: CanvasState| {
+            let i = 0i32
+            for c in colors {
+                canvas_put(mut s, x + i % w, y + i / w, c & 32767u16)
+                i += 1i32
+            }
+        })
+    }
+    fn camera(eye: Vec3, target: Vec3, degrees: f32) { let _ = (eye, target, degrees) }
+    fn light(n: u32, direction: Vec3, color: Color) { let _ = (n, direction, color) }
+    fn model(t: Thing) {
+        let _ = t
+        state.with_mutex<CanvasState, ()>(|mut s: CanvasState| { s.things += 1 })
+    }
+    fn triangles(corners: [f32], color: Color, alpha: u32) { let _ = (corners, color, alpha) }
+    fn pixel(x: i32, y: i32) -> Option<u32> {
+        state.with_mutex<CanvasState, Option<u32>>(|mut s: CanvasState| {
+            if !s.cells.is_empty() && x >= 0i32 && x < SCREEN_W && y >= 0i32 && y < SCREEN_H {
+                .Some(s.cells[(y * SCREEN_W + x).to_u64()].to_u32())
+            } else { .None }
+        })
+    }
+    fn things() -> u64 { state.with_mutex<CanvasState, u64>(|mut s: CanvasState| { s.things }) }
+}
+
+priv struct FilesState { files: Map<str, Vec<u8>>, folders: Vec<str> }
+
+pub layer FakeFiles: Files {
+    let state: std.sync.Shared<std.sync.Mutex<FilesState>> = std.sync.Shared.new_mutex<FilesState>(FilesState { files: Map.new(), folders: Vec.new() })
+    fn size(path: str) -> Option<u64> {
+        state.with_mutex<FilesState, Option<u64>>(|mut s: FilesState| { match s.files.get_cloned(path) { .Some(d) => .Some(d.len()), .None => .None } })
+    }
+    fn read(path: str) -> Option<Vec<u8>> {
+        state.with_mutex<FilesState, Option<Vec<u8>>>(|mut s: FilesState| { match s.files.get_cloned(path) { .Some(d) => .Some(d), .None => .None } })
+    }
+    fn read_part(path: str, start: u32, count: u32) -> Vec<u8> {
+        state.with_mutex<FilesState, Vec<u8>>(|mut s: FilesState| {
+            match s.files.get_cloned(path) {
+                .Some(d) => {
+                    let from = if start.to_u64() < d.len() { start.to_u64() } else { d.len() }
+                    let end = if from + count.to_u64() < d.len() { from + count.to_u64() } else { d.len() }
+                    d[from..end].to_vec()
+                }
+                .None => Vec.new(),
+            }
+        })
+    }
+    fn write(path: str, data: [u8]) -> bool {
+        state.with_mutex<FilesState, ()>(|mut s: FilesState| { s.files.insert(path.clone(), data.to_vec()) })
+        true
+    }
+    fn append(path: str, data: [u8]) -> bool {
+        state.with_mutex<FilesState, ()>(|mut s: FilesState| {
+            let all: Vec<u8> = match s.files.get_cloned(path) { .Some(d) => d, .None => Vec.new() }
+            for b in data { all.push(b) }
+            s.files.insert(path.clone(), all)
+        })
+        true
+    }
+    fn remove(path: str) -> bool { state.with_mutex<FilesState, bool>(|mut s: FilesState| { let had = s.files.contains(path); let _ = s.files.remove(path); had }) }
+    fn make_folder(path: str) -> bool {
+        state.with_mutex<FilesState, ()>(|mut s: FilesState| { s.folders.push(path.clone()) })
+        true
+    }
+    fn list(path: str) -> Vec<Entry> {
+        state.with_mutex<FilesState, Vec<Entry>>(|mut s: FilesState| {
+            let start = if path.ends_with("/") { path.clone() } else { "$path/" }
+            let found: Vec<Entry> = Vec.new()
+            for f in s.folders {
+                if f.starts_with(start) && !f[start.len()..f.len()].contains("/") { found.push(Entry { name: f[start.len()..f.len()].clone(), folder: true }) }
+            }
+            for f in s.files.keys() {
+                if f.starts_with(start) && !f[start.len()..f.len()].contains("/") { found.push(Entry { name: f[start.len()..f.len()].clone(), folder: false }) }
+            }
+            found
+        })
+    }
+}
+
+priv struct MachineState { time: Time, micros: u64, dsi: bool }
+
+pub layer FakeMachine: Clock, Machine, FakeMachineControl {
+    let state: std.sync.Shared<std.sync.Mutex<MachineState>> = std.sync.Shared.new_mutex<MachineState>(MachineState {
+        time: Time { year: 2004u32, month: 11u32, day: 21u32, hour: 12u32, minute: 0u32, second: 0u32, weekday: 0u32 }, micros: 0, dsi: false
+    })
+    fn now() -> Time { state.with_mutex<MachineState, Time>(|mut s: MachineState| { s.time }) }
+    fn micros() -> u64 { state.with_mutex<MachineState, u64>(|mut s: MachineState| { s.micros }) }
+    fn is_dsi() -> bool { state.with_mutex<MachineState, bool>(|mut s: MachineState| { s.dsi }) }
+    fn battery() -> u32 { 15u32 }
+    fn fast(on: bool) { let _ = on }
+    fn user() -> str { "Player" }
+    fn set_time(t: Time) { state.with_mutex<MachineState, ()>(|mut s: MachineState| { s.time = t }) }
+    fn pass(micros: u64) { state.with_mutex<MachineState, ()>(|mut s: MachineState| { s.micros += micros }) }
+    fn set_dsi(on: bool) { state.with_mutex<MachineState, ()>(|mut s: MachineState| { s.dsi = on }) }
+}
+
+pub service FakeStreamControl {
+    /// Every sample queued so far.
+    fn queued() -> Vec<i16>;
+}
+
+/// Plays at once, so there is always room.
+pub layer FakeStream: Stream, FakeStreamControl {
+    let state: std.sync.Shared<std.sync.Mutex<Vec<i16>>> = std.sync.Shared.new_mutex<Vec<i16>>(Vec.new())
+    fn begin(rate: u32) { let _ = rate }
+    fn room() -> u32 { 16384u32 }
+    fn feed(samples: [i16]) -> u32 {
+        state.with_mutex<Vec<i16>, ()>(|mut s: Vec<i16>| { for v in samples { s.push(v) } })
+        samples.len().to_u32()
+    }
+    fn end() {}
+    fn queued() -> Vec<i16> { state.with_mutex<Vec<i16>, Vec<i16>>(|mut s: Vec<i16>| { s.clone() }) }
+}
+
+priv struct MicState { on: bool, heard: Vec<i16>, level: u32 }
+
+pub layer FakeMic: Mic, FakeMicControl {
+    let state: std.sync.Shared<std.sync.Mutex<MicState>> = std.sync.Shared.new_mutex<MicState>(MicState { on: false, heard: Vec.new(), level: 0u32 })
+    fn start(rate: u32) -> bool {
+        let _ = rate
+        state.with_mutex<MicState, ()>(|mut s: MicState| { s.on = true })
+        true
+    }
+    fn stop() { state.with_mutex<MicState, ()>(|mut s: MicState| { s.on = false }) }
+    fn level() -> u32 { state.with_mutex<MicState, u32>(|mut s: MicState| { s.level }) }
+    fn samples() -> Vec<i16> {
+        state.with_mutex<MicState, Vec<i16>>(|mut s: MicState| {
+            let all = s.heard.clone()
+            s.heard = Vec.new()
+            all
+        })
+    }
+    fn hear(samples: [i16]) {
+        state.with_mutex<MicState, ()>(|mut s: MicState| {
+            if s.on {
+                s.level = 0u32
+                for v in samples {
+                    s.heard.push(v)
+                    let loud = if v < 0i16 { (0i32 - v.to_i32()).to_u32() } else { v.to_u32() }
+                    if loud > s.level { s.level = loud }
+                }
+            }
+        })
+    }
+}
+
+/// Opens and shoots like a DSi, without touching the canvas.
+pub layer FakeCamera: Camera {
+    fn open(lens: Lens) -> bool { let _ = lens; true }
+    fn shoot() -> bool { true }
+    fn close() {}
+}
+
+priv struct Wire { open: bool, waiting: Vec<u8>, sent: Vec<u8> }
+priv struct NetState { online: bool, pages: Map<str, Vec<u8>>, statuses: Map<str, u32>, posted: Vec<Vec<u8>>, wires: Vec<Wire> }
+
+priv fn fake_page(s: NetState, url: str) -> Option<Reply> {
+    if !s.online { return .None }
+    match s.pages.get_cloned(url) {
+        .Some(body) => .Some(Reply { status: s.statuses.get(url) ?? 200u32, body }),
+        .None => .Some(Reply { status: 404u32, body: Vec.new() }),
+    }
+}
+priv fn wire_at(s: NetState, connection: u32) -> Option<u64> {
+    if connection >= 1u32 && connection.to_u64() <= s.wires.len() && s.wires[connection.to_u64() - 1].open { .Some(connection.to_u64() - 1) } else { .None }
+}
+
+pub layer FakeNet: Net, FakeNetControl {
+    let state: std.sync.Shared<std.sync.Mutex<NetState>> = std.sync.Shared.new_mutex<NetState>(NetState {
+        online: false, pages: Map.new(), statuses: Map.new(), posted: Vec.new(), wires: Vec.new()
+    })
+    fn connect(seconds: u32) -> bool {
+        let _ = seconds
+        state.with_mutex<NetState, ()>(|mut s: NetState| { s.online = true })
+        true
+    }
+    fn online() -> bool { state.with_mutex<NetState, bool>(|mut s: NetState| { s.online }) }
+    fn leave() { state.with_mutex<NetState, ()>(|mut s: NetState| { s.online = false }) }
+    fn address() -> str { state.with_mutex<NetState, str>(|mut s: NetState| { if s.online { "192.168.0.2" } else { "" } }) }
+    fn get(url: str) -> Option<Reply> { state.with_mutex<NetState, Option<Reply>>(|mut s: NetState| { fake_page(s, url) }) }
+    fn post(url: str, body: [u8]) -> Option<Reply> {
+        state.with_mutex<NetState, Option<Reply>>(|mut s: NetState| {
+            s.posted.push(body.to_vec())
+            fake_page(s, url)
+        })
+    }
+    fn open(host: str, port: u32) -> Option<u32> {
+        let _ = (host.len(), port)
+        state.with_mutex<NetState, Option<u32>>(|mut s: NetState| {
+            if !s.online { return .None }
+            s.wires.push(Wire { open: true, waiting: Vec.new(), sent: Vec.new() })
+            .Some(s.wires.len().to_u32())
+        })
+    }
+    fn send(connection: u32, data: [u8]) -> bool {
+        state.with_mutex<NetState, bool>(|mut s: NetState| {
+            match wire_at(s, connection) {
+                .Some(i) => { for b in data { s.wires[i].sent.push(b) }; true }
+                .None => false,
+            }
+        })
+    }
+    fn receive(connection: u32) -> Option<Vec<u8>> {
+        state.with_mutex<NetState, Option<Vec<u8>>>(|mut s: NetState| {
+            match wire_at(s, connection) {
+                .Some(i) => { let all = s.wires[i].waiting.clone(); s.wires[i].waiting = Vec.new(); .Some(all) }
+                .None => .None,
+            }
+        })
+    }
+    fn close(connection: u32) {
+        state.with_mutex<NetState, ()>(|mut s: NetState| { match wire_at(s, connection) { .Some(i) => { s.wires[i].open = false }, .None => {} } })
+    }
+    fn listen(port: u32) -> bool { let _ = port; true }
+    fn accept() -> Option<u32> { .None }
+    fn serve(url: str, status: u32, body: [u8]) {
+        state.with_mutex<NetState, ()>(|mut s: NetState| {
+            s.pages.insert(url.clone(), body.to_vec())
+            s.statuses.insert(url.clone(), status)
+        })
+    }
+    fn posted() -> Vec<Vec<u8>> { state.with_mutex<NetState, Vec<Vec<u8>>>(|mut s: NetState| { s.posted.clone() }) }
+    fn arrive(connection: u32, data: [u8]) {
+        state.with_mutex<NetState, ()>(|mut s: NetState| {
+            match wire_at(s, connection) { .Some(i) => { for b in data { s.wires[i].waiting.push(b) } }, .None => {} }
+        })
+    }
+    fn sent(connection: u32) -> Vec<u8> {
+        state.with_mutex<NetState, Vec<u8>>(|mut s: NetState| {
+            let i = connection.to_u64()
+            if i >= 1 && i <= s.wires.len() { s.wires[i - 1].sent.clone() } else { Vec.new() }
+        })
+    }
+}
+
+/// Everything beyond [[nds.Fake]].
+pub layer FakeDevice = { FakeCanvas, FakeFiles, FakeMachine, FakeStream, FakeMic, FakeCamera, FakeNet }

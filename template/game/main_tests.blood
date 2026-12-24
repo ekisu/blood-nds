@@ -5,6 +5,6 @@ test "the hero follows the stylus and stays on screen" {
     provide { nds.Fake([touch]) } {
         let s = State.new()
         frame(mut s)
-        assert nds.FakeControl.sprite(0u32) == .Some(nds.Drawn { image: assets.HERO, x: 240i32, y: 42i32 })
+        assert nds.FakeControl.at(0u32) == .Some(nds.Drawn { image: assets.HERO, x: 240i32, y: 42i32 })
     }
 }

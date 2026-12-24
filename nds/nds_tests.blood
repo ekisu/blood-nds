@@ -15,7 +15,7 @@ test "the fake console shows sprites and text" {
     provide { Fake(Vec.new()) } {
         let ball = Image { id: 2u32, w: 8i32, h: 8i32 }
         Video.draw(5u32, ball, -4i32, 10i32)
-        assert FakeControl.sprite(5u32) == .Some(Drawn { image: ball, x: -4i32, y: 10i32 })
+        assert FakeControl.at(5u32) == .Some(Drawn { image: ball, x: -4i32, y: 10i32 })
         Video.hide(5u32)
         assert FakeControl.sprite_count() == 0
         Text.print(1u32, 28u32, "score")
@@ -33,5 +33,132 @@ test "a save survives and an oversized one is refused" {
         for _ in 0..4097 { big.push(1u8) }
         assert !Save.write(big)
         assert Save.read() == b"abc".to_vec()
+    }
+}
+
+test "a turned sprite on the top screen keeps its slot apart from the bottom one" {
+    provide { Fake(Vec.new()) } {
+        let ship = Image { id: 1u32, w: 16i32, h: 16i32 }
+        Video.sprite(3u32, Sprite { image: ship, x: 5i32, y: 6i32, screen: .Top, angle: 90i32 })
+        assert FakeControl.at(3u32) == .None
+        assert FakeControl.sprite_on(.Top, 3u32) == .Some(Sprite { image: ship, x: 5i32, y: 6i32, screen: .Top, angle: 90i32 })
+        Video.hide_on(.Top, 3u32)
+        assert FakeControl.sprite_on(.Top, 3u32) == .None
+    }
+}
+
+test "a layer scrolls, and its tiles repeat past the edges" {
+    provide { Fake(Vec.new()) } {
+        let hills = Background { id: 0u32, w: 512i32, h: 256i32 }
+        Layer.set_tile(.Bottom, 0u32, 1i32, 1i32, 7u32)
+        assert Layer.tile(.Bottom, 0u32, 1i32, 1i32) == 0u32
+        Layer.show(.Bottom, 0u32, hills)
+        Layer.scroll(.Bottom, 0u32, 40i32, -8i32)
+        assert FakeControl.layer(.Bottom, 0u32) == .Some(Shown { picture: hills, x: 40i32, y: -8i32 })
+        Layer.set_tile(.Bottom, 0u32, -1i32, 33i32, 7u32)
+        assert Layer.tile(.Bottom, 0u32, 63i32, 1i32) == 7u32
+        assert Layer.tile(.Top, 0u32, 63i32, 1i32) == 0u32
+    }
+}
+
+test "each screen has its own text" {
+    provide { Fake(Vec.new()) } {
+        Text.print(2u32, 0u32, "up")
+        Text.print_on(.Bottom, 2u32, 0u32, "down")
+        Text.clear()
+        assert FakeControl.row(2u32) == "" && FakeControl.row_on(.Bottom, 2u32) == "down"
+    }
+}
+
+test "effects and music are remembered" {
+    provide { Fake(Vec.new()) } {
+        let _ = Audio.play(Clip { id: 2u32 }, Play { volume: 100u32 })
+        Audio.music(Song { id: 1u32 }, true)
+        assert FakeControl.played() == [Clip { id: 2u32 }] && Audio.music_playing()
+        Audio.music_stop()
+        assert FakeControl.song() == .None
+    }
+}
+
+priv fn tap(col: i32, row: i32) -> Input { Input { touch: .Some(Point { x: col * 8i32 + 2i32, y: row * 8i32 + 2i32 }) } }
+
+test "the keyboard types, shifts, deletes and ends" {
+    provide { Fake(Vec.new()) } {
+        let k = Keyboard.new()
+        k.draw()
+        assert k.update(tap(1i32, 12i32))
+        assert !k.update(tap(4i32, 12i32)) // still the same touch
+        let _ = k.update(Input {})
+        let _ = k.update(tap(2i32, 22i32))
+        let _ = k.update(Input {})
+        assert k.update(tap(4i32, 12i32)) && k.text == "qW"
+        let _ = k.update(Input {})
+        assert k.update(tap(20i32, 22i32)) && k.text == "q"
+        let _ = k.update(Input {})
+        let _ = k.update(tap(27i32, 22i32))
+        assert k.done
+    }
+}
+
+test "the fake canvas draws and clips" {
+    provide { FakeDevice } {
+        let red = Color { r: 31u32, g: 0u32, b: 0u32 }
+        Canvas.fill(0i32, 0i32, 4i32, 4i32, red)
+        assert FakeScreen.pixel(1i32, 1i32) == .None
+        Canvas.open()
+        Canvas.fill(-2i32, -2i32, 4i32, 4i32, red)
+        Canvas.line(Point { x: 10i32, y: 10i32 }, Point { x: 14i32, y: 12i32 }, red)
+        Canvas.pixels(255i32, 5i32, 2i32, [1u16, 2u16, 3u16, 4u16])
+        assert FakeScreen.pixel(1i32, 1i32) == .Some(31u32) && FakeScreen.pixel(2i32, 2i32) == .Some(0u32)
+        assert FakeScreen.pixel(10i32, 10i32) == .Some(31u32) && FakeScreen.pixel(14i32, 12i32) == .Some(31u32)
+        assert FakeScreen.pixel(255i32, 6i32) == .Some(3u32)
+    }
+}
+
+test "fake files come and go" {
+    provide { FakeDevice } {
+        assert Files.read("/a/b.txt") is .None
+        assert Files.write("/a/b.txt", b"one") && Files.append("/a/b.txt", b"two")
+        assert Files.size("/a/b.txt") == .Some(6) && Files.read_part("/a/b.txt", 2u32, 9u32) == b"etwo".to_vec()
+        assert Files.list("/a") == [Entry { name: "b.txt", folder: false }]
+        assert Files.remove("/a/b.txt") && Files.list("/a").is_empty()
+    }
+}
+
+test "the fake network serves pages and carries bytes" {
+    provide { FakeDevice } {
+        FakeNetControl.serve("http://pc/hi", 200u32, b"hello")
+        assert Net.get("http://pc/hi") is .None
+        assert Net.connect(1u32)
+        let .Some(page) = Net.get("http://pc/hi") else { assert false; return }
+        assert page.status == 200u32 && page.body == b"hello".to_vec()
+        let .Some(c) = Net.open("pc", 80u32) else { assert false; return }
+        FakeNetControl.arrive(c, b"yo")
+        assert Net.send(c, b"abc") && FakeNetControl.sent(c) == b"abc".to_vec()
+        let .Some(got) = Net.receive(c) else { assert false; return }
+        assert got == b"yo".to_vec()
+        Net.close(c)
+        assert Net.receive(c) is .None
+    }
+}
+
+test "the fake microphone and clock" {
+    provide { FakeDevice } {
+        assert Mic.start(8000u32)
+        FakeMicControl.hear([1i16, -900i16])
+        assert Mic.level() == 900u32 && Mic.samples() == [1i16, -900i16] && Mic.samples().is_empty()
+        assert Stream.feed([5i16, 6i16]) == 2u32 && FakeStreamControl.queued() == [5i16, 6i16]
+        FakeMachineControl.pass(16)
+        assert Clock.micros() == 16 && !Machine.is_dsi()
+    }
+}
+
+test "both fakes work together" {
+    provide { Fake([Input { held: 1u32 }]) } {
+        provide { FakeDevice } {
+            assert Frame.next().holds(.A) && Files.write("/a", b"x")
+            Text.print(0u32, 0u32, Machine.user())
+            assert FakeControl.row(0u32) == "Player" && Files.size("/a") == .Some(1)
+        }
     }
 }

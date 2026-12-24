@@ -1,0 +1,138 @@
+// Tones, sound effects and music. Effects and music play through Maxmod.
+#include <maxmod9.h>
+
+#include "runtime.h"
+
+// ---- tones, on the first of the console's square-wave channels ----
+
+static int tone_id = -1;
+static u32 tone_left;
+
+static void tone_step(void) {
+    if (tone_id < 0 || --tone_left) return;
+    soundKill(tone_id);
+    tone_id = -1;
+}
+void nds_tone(u32 hz, u32 ms) {
+    tone_frame = tone_step;
+    if (tone_id >= 0) soundKill(tone_id);
+    // The hardware counts eight steps a wave, and the step rate has 16 bits.
+    tone_id = soundPlayPSG(DutyCycle_50, hz > 8191 ? 65528 : hz * 8, 80, 64);
+    tone_left = ms * 60 / 1000 + 1;
+}
+
+// ---- effects and music ----
+
+static void open_audio(void) {
+    static bool ready;
+    if (ready) return;
+    if (!(nds_sound_count + nds_music_count ? mmInitDefaultMem((mm_addr)nds_soundbank) : mmInitNoSoundbank())) stop("cannot start the sound bank", "");
+    mmLockChannels(BIT(8)); // left for tones
+    ready = true;
+}
+
+// volume 0-255, pan 0 left to 255 right, rate 1024 as recorded. Returns a handle for nds_sound_stop.
+u32 nds_sound(u32 sound, u32 volume, u32 pan, u32 rate) {
+    static u32 loaded[8]; // one bit per sound
+    if (sound >= nds_sound_count || sound >= 256) return 0;
+    open_audio();
+    if (!(loaded[sound / 32] & BIT(sound % 32))) {
+        if (mmLoadEffect(nds_sounds[sound])) stop("out of memory", "loading a sound");
+        loaded[sound / 32] |= BIT(sound % 32);
+    }
+    mm_sound_effect effect = {.id = nds_sounds[sound], .rate = rate, .volume = volume > 255 ? 255 : volume, .panning = pan > 255 ? 255 : pan};
+    return mmEffectEx(&effect);
+}
+void nds_sound_stop(u32 handle) { if (handle) mmEffectCancel(handle); }
+
+static int song = -1;
+void nds_music_stop(void) {
+    if (song < 0) return;
+    mmStop();
+    mmUnload(nds_musics[song]);
+    song = -1;
+}
+void nds_music(u32 music, u32 loop) {
+    if (music >= nds_music_count) return;
+    open_audio();
+    nds_music_stop();
+    if (mmLoad(nds_musics[music])) stop("out of memory", "loading music");
+    mmStart(nds_musics[music], loop ? MM_PLAY_LOOP : MM_PLAY_ONCE);
+    song = music;
+}
+void nds_music_volume(u32 volume) { open_audio(); mmSetModuleVolume(volume > 255 ? 1024 : volume * 1024 / 255); }
+u32 nds_music_playing(void) { return song >= 0 && mmActive(); }
+
+// ---- samples the program makes, through a ring the audio interrupt empties ----
+
+#define STREAM_RING 16384 // samples, a power of two
+static s16 stream_ring[STREAM_RING];
+static vu32 stream_in, stream_out;
+static bool streaming;
+
+static mm_word stream_fill(mm_word length, mm_addr dest, mm_stream_formats format) {
+    (void)format;
+    s16 *to = dest;
+    u32 out = stream_out, end = stream_in;
+    for (mm_word i = 0; i < length; i++) to[i] = out != end ? stream_ring[out++ & (STREAM_RING - 1)] : 0;
+    stream_out = out;
+    return length;
+}
+void nds_stream_stop(void) {
+    if (streaming) mmStreamClose();
+    streaming = false;
+}
+void nds_stream_start(u32 rate) {
+    open_audio();
+    nds_stream_stop();
+    stream_in = stream_out = 0;
+    mm_stream s = {.sampling_rate = rate < 1024 ? 1024 : rate > 32768 ? 32768 : rate, .buffer_length = 2048,
+                   .callback = stream_fill, .format = MM_STREAM_16BIT_MONO, .timer = MM_TIMER2, .manual = false};
+    mmStreamOpen(&s);
+    streaming = true;
+}
+u32 nds_stream_room(void) { return streaming ? STREAM_RING - (stream_in - stream_out) : 0; }
+// Returns how many samples fit.
+u32 nds_stream_write(const s16 *samples, u32 count) {
+    u32 room = nds_stream_room(), at = stream_in;
+    if (count > room) count = room;
+    for (u32 i = 0; i < count; i++) stream_ring[at++ & (STREAM_RING - 1)] = samples[i];
+    stream_in = at;
+    return count;
+}
+
+// ---- microphone ----
+
+#define MIC_RING 16384 // samples, a power of two
+static s16 mic_ring[MIC_RING];
+static s16 mic_buffer[1024] __attribute__((aligned(32)));
+static vu32 mic_written, mic_peak;
+static u32 mic_taken;
+
+static void mic_heard(void *data, int bytes) {
+    const s16 *in = memUncached(data);
+    u32 at = mic_written;
+    s32 low = 32767, high = -32768;
+    for (int i = 0; i < bytes / 2; i++) {
+        s32 v = in[i];
+        mic_ring[at++ & (MIC_RING - 1)] = v;
+        if (v < low) low = v;
+        if (v > high) high = v;
+    }
+    mic_written = at;
+    mic_peak = high > low ? (high - low) / 2 : 0; // half the swing: silence is not centered on zero
+}
+u32 nds_mic_start(u32 rate) {
+    mic_written = mic_taken = mic_peak = 0;
+    DC_FlushRange(mic_buffer, sizeof(mic_buffer));
+    return soundMicRecord(mic_buffer, sizeof(mic_buffer), MicFormat_12Bit, rate < 1000 ? 1000 : rate > 16000 ? 16000 : rate, mic_heard) != 0;
+}
+void nds_mic_stop(void) { soundMicOff(); }
+u32 nds_mic_level(void) { return mic_peak; }
+// The samples since the last call, oldest first; what did not fit in the ring is lost.
+u32 nds_mic_read(s16 *out, u32 room) {
+    u32 end = mic_written, n = 0;
+    if (end - mic_taken > MIC_RING) mic_taken = end - MIC_RING;
+    while (mic_taken != end && n < room) out[n++] = mic_ring[mic_taken++ & (MIC_RING - 1)];
+    return n;
+}

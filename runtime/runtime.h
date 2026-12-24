@@ -1,0 +1,41 @@
+// Shared by the runtime's files. nds_* functions are the C side of nds.Shim in nds/hardware.blood:
+// keep both in step. What a game does not call is dropped at link time.
+#pragma once
+#include <nds.h>
+#include <stdio.h>
+
+#include "config.h" // generated: NDS_HEAP_KB, NDS_SAVE_NAME, NDS_DSI, NDS_LAB
+
+#define BOTTOM 0 // the main engine, on the touch screen
+#define TOP 1
+
+// ---- generated from assets/ by libexec/assets ----
+
+typedef struct { u16 w, h; s16 palette; const void *pixels; } NdsImage; // palette -1: 16-bit pixels
+typedef struct { u16 w, h, tile_count, palette_count; const u32 *tiles; const u16 *palettes, *map; } NdsBackground;
+typedef struct { u16 w, h; const u16 *pixels; } NdsTexture;
+typedef struct { s16 x, y, z, u, v; u32 normal; } NdsVertex;
+typedef struct { u32 count, scale; const NdsVertex *vertices; } NdsModel;
+
+extern const u32 nds_image_count, nds_sprite_palette_count, nds_background_count, nds_texture_count, nds_model_count;
+extern const NdsImage nds_images[];
+extern const u16 nds_sprite_palettes[];
+extern const NdsBackground nds_backgrounds[];
+extern const NdsTexture nds_textures[];
+extern const NdsModel nds_models[];
+extern const u32 nds_sound_count, nds_music_count;
+extern const u16 nds_sounds[], nds_musics[];
+extern const u32 nds_soundbank[];
+
+// ---- runtime ----
+
+_Noreturn void stop(const char *why, const char *where);
+bool card_ready(void);
+void alive(void); // long waits call this, so the lab does not take them for a hang
+void video_init(void);
+void video_frame(void);
+void text_put(int screen, u32 row, u32 col, const char *text, u32 len);
+void crash_screen(void);
+void set_main_mode(void);
+extern bool space_on, canvas_on;
+extern void (*space_frame)(void), (*tone_frame)(void);
