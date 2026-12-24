@@ -33,6 +33,22 @@ static void watch_wifi(void) {
 }
 static bool online(void) { return !gone && Wifi_CheckInit() && Wifi_AssocStatus() == ASSOCSTATUS_ASSOCIATED && Wifi_GetIP(); }
 
+// DSWifi 2.1.0 starts lwIP's thread and then adds the network without lwIP's lock. When the thread
+// runs before that is done, lwIP's own check stops the console, and it was so in most sign-ins of one game. So
+// the thread waits here for the end of it. Look at wifi_lwip_init in DSWifi when BlocksDS changes.
+static volatile bool lwip_ready;
+int __real_wifi_lwip_init(void);
+int __wrap_wifi_lwip_init(void) {
+    int result = __real_wifi_lwip_init();
+    lwip_ready = true;
+    return result;
+}
+void __real_sys_mark_tcpip_thread(void);
+void __wrap_sys_mark_tcpip_thread(void) {
+    while (!lwip_ready) cothread_yield_irq(IRQ_VBLANK);
+    __real_sys_mark_tcpip_thread();
+}
+
 // Tries the networks saved in the console's settings until one works or time runs out.
 u32 nds_net_connect(u32 seconds) {
     if (!Wifi_CheckInit() && !Wifi_InitDefault(INIT_ONLY | WIFI_ATTEMPT_DSI_MODE)) return 0;

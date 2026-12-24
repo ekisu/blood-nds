@@ -70,7 +70,7 @@ for p in $waiting; do wait "$p" || failed=1; done
 [ -z "$cache" ] || find "$cache" -type f -mtime +30 -delete 2>/dev/null || true
 
 wrap=
-[ "$1" = lab ] || wrap=-Wl,--wrap=fatInitLookupCache # see runtime/device.c
+[ "$1" = lab ] || wrap="-Wl,--wrap=fatInitLookupCache,--wrap=wifi_lwip_init,--wrap=sys_mark_tcpip_thread" # see device.c and net.c
 # shellcheck disable=SC2086 # flags, objects and pack are lists
 "$gcc" $flags $objects -L"$sdk/libs/libnds/lib" -L"$sdk/libs/dswifi/lib" -L"$sdk/libs/maxmod/lib" \
   -Wl,--gc-sections $wrap -Wl,--defsym=__dtcm_data_size=2048 -Wl,--start-group -ldswifi9 -lmm9 -lnds9 -lc -Wl,--end-group -o "$1.elf"
