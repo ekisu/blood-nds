@@ -155,7 +155,7 @@ The lab has no password. Anyone on your network can read and write `/lab` on the
 
 ## Limits
 
-- Each screen holds 128 KB of sprites and 1,023 distinct background tiles.
+- Each screen holds 128 KB of the sprites that show at one time and 1,023 distinct background tiles. Pictures that do not show make room by themselves.
 - The canvas, or a surface over both screens, cannot be used together with 3D, and 3D takes the place of the bottom screen's text.
 - 3D textures share 128 KB, at 2 bytes per pixel.
 - No local multiplayer between consoles, and no slot-2 accessories such as the Rumble Pak.

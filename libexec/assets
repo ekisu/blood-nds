@@ -91,8 +91,8 @@ for (@sprites) {
                 for my $i (0 .. 3) { my $c = $px->[$y * $w + $x + $i]; $v |= $palettes[$p]{$c} << 4 * $i if $c }
                 push @half, $v;
             } } } }
-        push @c, "static const u16 sprite_$id\[] = {\n" . table(16, '0x%04X', @half) . "};\n";
-    } else { push @c, "static const u16 sprite_$id\[] = {\n" . table(16, '0x%04X', @$px) . "};\n" }
+        push @c, "static const u16 sprite_$id\[] __attribute__((aligned(4))) = {\n" . table(16, '0x%04X', @half) . "};\n";
+    } else { push @c, "static const u16 sprite_$id\[] __attribute__((aligned(4))) = {\n" . table(16, '0x%04X', @$px) . "};\n" }
     push @rows, "    {$w, $h, " . ($p // -1) . ", sprite_$id}, // " . name($path);
     $id++;
 }

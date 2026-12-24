@@ -16,7 +16,13 @@
 
 static PrintConsole consoles[2];
 static OamState *const oams[2] = {&oamMain, &oamSub};
-static u16 **gfx[2];
+static u16 **gfx[2]; // where each image is in video memory, if it is
+#define UNITS 1024 // of 128 bytes of sprite memory
+static u32 taken[2][UNITS / 32];
+static s16 shown[2][SPRITES]; // the image in each slot, or -1
+static u32 *used_at[2]; // the last frame each image was on the screen
+static u8 *kept[2];
+static u32 turn = 1;
 static s8 matrix_of[2][SPRITES]; // -1 when the slot does not turn or grow
 static u32 matrices_used[2];
 bool space_on, canvas_on;
@@ -43,6 +49,9 @@ void video_init(void) {
         oamInit(oams[s], SpriteMapping_Bmp_1D_128, false);
         memset(matrix_of[s], -1, SPRITES);
         gfx[s] = calloc(nds_image_count + 1, sizeof(u16 *));
+        used_at[s] = calloc(nds_image_count + 1, sizeof(u32));
+        kept[s] = calloc(nds_image_count + 1, 1);
+        memset(shown[s], -1, sizeof(shown[s]));
         consoleInit(&consoles[s], 0, BgType_Text4bpp, BgSize_T_256x256, 6, 3, s == BOTTOM, true);
         dmaCopy(nds_sprite_palettes, s == BOTTOM ? SPRITE_PALETTE : SPRITE_PALETTE_SUB, nds_sprite_palette_count * 32);
     }
@@ -70,18 +79,87 @@ static SpriteSize sprite_size(u32 w, u32 h) {
     }
 }
 
-// An image takes video memory on a screen from the first time it shows there.
+// ---- sprite memory ----
+//
+// An image takes video memory on a screen from the first time it shows there. When the 128 KB are
+// full, the images that no slot shows and nds.Memory does not keep make room, the oldest first.
+
+
+static bool deep(const NdsImage *a) { return a->palette < 0; }
+static u32 units(const NdsImage *a) { u32 n = a->w * a->h * (deep(a) ? 4 : 1) / 256; return n ? n : 1; }
+static u32 unit_of(int s, u32 image) { return ((u32)gfx[s][image] - (u32)(s == BOTTOM ? SPRITE_GFX : SPRITE_GFX_SUB)) / 128; }
+
+static void mark(int s, u32 at, u32 n, bool on) {
+    for (u32 i = at; i < at + n; i++) taken[s][i / 32] = on ? taken[s][i / 32] | BIT(i % 32) : taken[s][i / 32] & ~BIT(i % 32);
+}
+// Sizes are powers of two and a block starts at a multiple of its size, so big ones always pack.
+static bool take(int s, u32 image) {
+    u32 n = units(&nds_images[image]);
+    for (u32 at = 0; at < UNITS; at += n) {
+        u32 i = at;
+        if (n >= 32) { while (i < at + n && !taken[s][i / 32]) i += 32; }
+        else if (taken[s][at / 32] == 0xFFFFFFFF) continue;
+        else while (i < at + n && !(taken[s][i / 32] & BIT(i % 32))) i++;
+        if (i < at + n) continue;
+        mark(s, at, n, true);
+        gfx[s][image] = (s == BOTTOM ? SPRITE_GFX : SPRITE_GFX_SUB) + at * 64;
+        return true;
+    }
+    return false;
+}
+static void copy_image(int s, u32 image) {
+    // Video memory ignores 8-bit writes, so copy words.
+    const NdsImage *a = &nds_images[image];
+    const u32 *from = a->pixels;
+    vu32 *to = (vu32 *)gfx[s][image];
+    for (u32 n = a->w * a->h * (deep(a) ? 4 : 1) / 8, i = 0; i < n; i++) to[i] = from[i];
+}
+
+static bool in_use(int s, u32 image) {
+    if (kept[s][image]) return true;
+    for (int i = 0; i < SPRITES; i++) if (shown[s][i] == (s32)image) return true;
+    return false;
+}
+// The screen still shows what the last frame had, so those images go last.
+static bool make_room(int s) {
+    s32 oldest = -1;
+    for (u32 i = 0; i < nds_image_count; i++)
+        if (gfx[s][i] && (oldest < 0 || used_at[s][i] < used_at[s][oldest]) && !in_use(s, i)) oldest = i;
+    if (oldest < 0) return false;
+    mark(s, unit_of(s, oldest), units(&nds_images[oldest]), false);
+    gfx[s][oldest] = NULL;
+    return true;
+}
+// Everything left is in use but the free parts are too small: put it all in order.
+static bool pack(int s, u32 wanted) {
+    u32 total = units(&nds_images[wanted]);
+    for (u32 i = 0; i < nds_image_count; i++) if (gfx[s][i]) total += units(&nds_images[i]);
+    if (total > UNITS) return false;
+    memset(taken[s], 0, sizeof(taken[s]));
+    for (u32 n = 64; n; n /= 2)
+        for (u32 i = 0; i < nds_image_count; i++)
+            if ((gfx[s][i] || i == wanted) && units(&nds_images[i]) == n && take(s, i)) copy_image(s, i);
+    for (int i = 0; i < SPRITES; i++)
+        if (shown[s][i] >= 0) {
+            const NdsImage *a = &nds_images[shown[s][i]];
+            oamSetGfx(oams[s], i, sprite_size(a->w, a->h), deep(a) ? SpriteColorFormat_Bmp : SpriteColorFormat_16Color, gfx[s][shown[s][i]]);
+        }
+    return true;
+}
 static u16 *load_image(int s, u32 image) {
     if (gfx[s][image]) return gfx[s][image];
-    const NdsImage *a = &nds_images[image];
-    bool deep = a->palette < 0;
-    u16 *to = oamAllocateGfx(oams[s], sprite_size(a->w, a->h), deep ? SpriteColorFormat_Bmp : SpriteColorFormat_16Color);
-    if (!to) stop("sprites do not fit in 128 KB", s == BOTTOM ? "bottom screen" : "top screen");
-    // Video memory ignores 8-bit writes, so copy halfwords.
-    const u16 *from = a->pixels;
-    for (u32 n = deep ? a->w * a->h : a->w * a->h / 4, i = 0; i < n; i++) to[i] = from[i];
-    return gfx[s][image] = to;
+    while (!take(s, image))
+        if (!make_room(s)) return pack(s, image) ? gfx[s][image] : NULL;
+    copy_image(s, image);
+    used_at[s][image] = turn;
+    return gfx[s][image];
 }
+u32 nds_keep_image(u32 s, u32 image) {
+    if (s > 1 || image >= nds_image_count || kept[s][image] == 255 || !load_image(s, image)) return 0;
+    kept[s][image]++;
+    return 1;
+}
+void nds_leave_image(u32 s, u32 image) { if (s <= 1 && image < nds_image_count && kept[s][image]) kept[s][image]--; }
 
 static void free_matrix(int s, u32 slot) {
     if (matrix_of[s][slot] >= 0) matrices_used[s] &= ~BIT(matrix_of[s][slot]);
@@ -91,6 +169,7 @@ static void free_matrix(int s, u32 slot) {
 void nds_hide(u32 screen, u32 slot) {
     if (slot >= SPRITES || screen > 1) return;
     free_matrix(screen, slot);
+    shown[screen][slot] = -1;
     oamClearSprite(oams[screen], slot);
 }
 
@@ -119,12 +198,17 @@ void nds_sprite(u32 screen, u32 slot, u32 image, s32 x, s32 y, u32 flags, s32 de
         int fx = flags & 1 ? -inverse : inverse, fy = flags & 2 ? -inverse : inverse;
         oamRotateScale(oams[screen], m, degreesToAngle(-(degrees % 360)), fx, fy);
     }
-    bool deep = a->palette < 0, ghost = flags & 4;
+    bool bmp = deep(a), ghost = flags & 4;
+    if (shown[screen][slot] != (s32)image) {
+        shown[screen][slot] = -1; // what was here may make room
+        if (!load_image(screen, image)) stop("the sprites in use do not", screen == BOTTOM ? "fit in the bottom screen's\n 128 KB" : "fit in the top screen's\n 128 KB");
+        shown[screen][slot] = image;
+    }
     u32 behind = flags >> 4 & 3;
-    oamSet(oams[screen], slot, left, up, behind ? behind + 1 > 3 ? 3 : behind + 1 : 1, deep ? (ghost ? 7 : 15) : a->palette,
-           sprite_size(a->w, a->h), deep ? SpriteColorFormat_Bmp : SpriteColorFormat_16Color, load_image(screen, image),
+    oamSet(oams[screen], slot, left, up, behind ? behind + 1 > 3 ? 3 : behind + 1 : 1, bmp ? (ghost ? 7 : 15) : a->palette,
+           sprite_size(a->w, a->h), bmp ? SpriteColorFormat_Bmp : SpriteColorFormat_16Color, gfx[screen][image],
            m, turned, false, !turned && flags & 1, !turned && flags & 2, false);
-    if (!deep && ghost) oamSetBlendMode(oams[screen], slot, SpriteMode_Blended);
+    if (!bmp && ghost) oamSetBlendMode(oams[screen], slot, SpriteMode_Blended);
 }
 
 void nds_backdrop(u32 screen, u32 rgb15) { (screen == BOTTOM ? BG_PALETTE : BG_PALETTE_SUB)[0] = rgb15; }
@@ -294,6 +378,9 @@ static void layer_frame(int s, int i) {
 void video_frame(void) {
     oamUpdate(&oamMain);
     oamUpdate(&oamSub);
+    turn++;
+    for (int s = 0; s < 2; s++)
+        for (int i = 0; i < SPRITES; i++) if (shown[s][i] >= 0) used_at[s][shown[s][i]] = turn;
     for (int s = 0; s < 2; s++)
         for (int i = 0; i < LAYERS; i++) layer_frame(s, i);
 }
