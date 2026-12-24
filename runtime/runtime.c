@@ -178,6 +178,20 @@ _Noreturn void nds_trap(const Trap *t) {
     stop(trap_names[kind], where);
 }
 
+// ---- the stack ----
+
+// It is what is left of the 16 KB of fast memory, 11.4 KB. A program that goes past its end writes over
+// main memory without a word, so the end is marked and looked at in every frame.
+#define UNTOUCHED 0xB100D5AF
+#define STACK_END ((u32 *)__dtcm_start)
+__attribute__((noinline)) static void mark_stack(void) {
+    u32 here = (u32)__builtin_frame_address(0) - 256;
+    for (u32 at = (u32)STACK_END; at < here; at += 4) *(vu32 *)at = UNTOUCHED;
+}
+static void check_stack(void) {
+    for (int i = 0; i < 8; i++) if (STACK_END[i] != UNTOUCHED) stop("stack overflow", "before this frame:\n functions with less in their\n locals, or @inline(never)");
+}
+
 // ---- frame and controls ----
 
 // Put what the game drew on the screens.
@@ -189,6 +203,7 @@ static void show_frame(void) {
     video_frame();
 }
 u32 nds_frame(void) {
+    check_stack();
     show_frame();
 #ifdef NDS_EMU
     box->frames++;
@@ -235,11 +250,9 @@ u32 nds_save_write(const u8 *data, u32 len) {
 }
 
 #ifdef NDS_STACK_KB
-// The stack is 16 KB of fast memory, and running past it writes over other data without a word. A
-// deep library such as `ui` needs more, so the program gets a stack of its own in main memory.
+// A deep library such as `ui` needs more, so the program gets a stack of its own in main memory.
 static u32 stack[NDS_STACK_KB * 256] __attribute__((aligned(32)));
-#define UNTOUCHED 0xB100D5AF
-__attribute__((naked, noinline)) static int run_on(void *top, int argc, char **argv) {
+__attribute__((naked, noipa)) static int run_on(void *top, int argc, char **argv) {
     __asm__("push {r4, lr}\n mov r4, sp\n mov sp, r0\n mov r0, r1\n mov r1, r2\n mov r2, #0\n"
             "bl blood_main\n mov sp, r4\n pop {r4, pc}\n");
 }
@@ -266,6 +279,7 @@ int main(int argc, char **argv) {
 #else
     irqSet(IRQ_VBLANK, video_vblank);
 #endif
+    mark_stack();
     int code = run_program(argc, argv);
     char how[32];
     snprintf(how, sizeof(how), "end: %d", code);

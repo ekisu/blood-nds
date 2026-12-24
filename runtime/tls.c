@@ -250,15 +250,33 @@ static Tls *handshake(int fd, const char *host) {
     return NULL;
 }
 
-Tls *tls_open(int fd, const char *host) {
+// ---- a stack of its own ----
+
+// Mbed TLS goes at least 4.5 KB deep, more than the program's fast stack has left. Nothing here calls
+// itself, so one stack is enough. Other threads run while this one waits, on their own.
+#define DEEP_KB 32
+static u32 deep[DEEP_KB * 256] __attribute__((aligned(32)));
+__attribute__((naked, noipa)) static int run_on(void *top, int (*work)(void *), void *with) {
+    __asm__("push {r4, lr}\n mov r4, sp\n mov sp, r0\n mov r0, r2\n blx r1\n mov sp, r4\n pop {r4, pc}\n");
+}
+static int deeply(int (*work)(void *), void *with) { return run_on(deep + DEEP_KB * 256, work, with); }
+
+typedef struct { int fd; const char *host; Tls *t; u8 *data; u32 len; } Call;
+
+static int open_now(void *with) {
+    Call *c = with;
     // The player waits for this, so a DSi does it at full speed.
     bool dsi = isDSiMode(), fast = dsi && setCpuClock(true);
-    Tls *t = handshake(fd, host);
+    c->t = handshake(c->fd, c->host);
     if (dsi) setCpuClock(fast);
-    return t;
+    return 0;
 }
 
-bool tls_send(Tls *t, const u8 *data, u32 len) {
+static int send_now(void *with) {
+    Call *c = with;
+    Tls *t = c->t;
+    const u8 *data = c->data;
+    u32 len = c->len;
     while (len) {
         int n = mbedtls_ssl_write(&t->ssl, data, len);
         if (n > 0) { data += n; len -= n; }
@@ -267,9 +285,11 @@ bool tls_send(Tls *t, const u8 *data, u32 len) {
     return true;
 }
 
-int tls_receive(Tls *t, u8 *out, u32 room) {
+static int receive_now(void *with) {
+    Call *c = with;
+    Tls *t = c->t;
     while (1) {
-        int n = mbedtls_ssl_read(&t->ssl, out, room);
+        int n = mbedtls_ssl_read(&t->ssl, c->data, c->len);
         if (n > 0) return n;
         if (n == MBEDTLS_ERR_SSL_RECEIVED_NEW_SESSION_TICKET) continue;
         if (n == MBEDTLS_ERR_SSL_WANT_READ || n == MBEDTLS_ERR_SSL_WANT_WRITE) return LINK_EMPTY;
@@ -278,8 +298,19 @@ int tls_receive(Tls *t, u8 *out, u32 room) {
     }
 }
 
-void tls_close(Tls *t) {
+static int close_now(void *with) {
+    Tls *t = ((Call *)with)->t;
     mbedtls_ssl_close_notify(&t->ssl);
     mbedtls_ssl_free(&t->ssl);
     free(t);
+    return 0;
 }
+
+Tls *tls_open(int fd, const char *host) {
+    Call c = {.fd = fd, .host = host};
+    deeply(open_now, &c);
+    return c.t;
+}
+bool tls_send(Tls *t, const u8 *data, u32 len) { return deeply(send_now, &(Call){.t = t, .data = (u8 *)data, .len = len}); }
+int tls_receive(Tls *t, u8 *out, u32 room) { return deeply(receive_now, &(Call){.t = t, .data = out, .len = room}); }
+void tls_close(Tls *t) { deeply(close_now, &(Call){.t = t}); }
