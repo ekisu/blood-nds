@@ -1,15 +1,46 @@
 // 3D on the bottom screen, behind the sprites and layers. It replaces the bottom screen's text.
 #include "runtime.h"
 
-static int *names; // texture names, by asset
+#define TEXTURES 256
+static int names[TEXTURES]; // by asset; 0 while it is not in video memory
+static u32 used_at[TEXTURES]; // the last picture each texture was in
+static u8 kept[TEXTURES];
+static u32 picture = 2; // the one being drawn; the screen shows the one before
 static int bound = -1;
 static u32 lights;
 
 static bool drawn; // something new since the last frame; if not, the screen keeps the old picture
 
 static void space_show(void) {
-    if (drawn) glFlush(0);
+    if (drawn) { glFlush(0); picture++; }
     drawn = false;
+}
+
+static bool load(u32 i) {
+    const NdsTexture *t = &nds_textures[i];
+    glGenTextures(1, &names[i]);
+    glBindTexture(0, names[i]);
+    bound = i;
+    int type = t->count == 4 ? GL_RGB4 : t->count == 16 ? GL_RGB16 : t->count ? GL_RGB256 : GL_RGBA;
+    int how = TEXGEN_TEXCOORD | GL_TEXTURE_WRAP_S | GL_TEXTURE_WRAP_T | (t->count ? GL_TEXTURE_COLOR0_TRANSPARENT : 0);
+    if (glTexImageNtr2D(type, t->w, t->h, how, t->pixels, NULL) && (!t->count || glColorTableNtr(t->count, t->colors))) return true;
+    glDeleteTextures(1, &names[i]);
+    bound = -1;
+    return false;
+}
+
+// Textures not in the picture being drawn make room for one that is, the longest unused first.
+static bool bring(u32 i) {
+    if (names[i]) return true;
+    cothread_yield_irq(IRQ_VBLANK); // while they change, the screen cannot read any texture
+    while (!load(i)) {
+        s32 oldest = -1;
+        for (u32 k = 0; k < nds_texture_count; k++)
+            if (names[k] && !kept[k] && used_at[k] < picture && (oldest < 0 || used_at[k] < used_at[oldest])) oldest = k;
+        if (oldest < 0) return false;
+        glDeleteTextures(1, &names[oldest]);
+    }
+    return true;
 }
 
 static void open_space(void) {
@@ -28,18 +59,8 @@ static void open_space(void) {
     glClearPolyID(63);
     glClearDepth(GL_MAX_DEPTH);
     glViewport(0, 0, 255, 191);
-    if (nds_texture_count) {
-        static int name_room[256];
-        if (nds_texture_count > 256) stop("more than 256 textures", "");
-        names = name_room;
-        glGenTextures(nds_texture_count, names);
-        for (u32 i = 0; i < nds_texture_count; i++) {
-            const NdsTexture *t = &nds_textures[i];
-            glBindTexture(0, names[i]);
-            if (!glTexImageNtr2D(GL_RGBA, t->w, t->h, TEXGEN_TEXCOORD | GL_TEXTURE_WRAP_S | GL_TEXTURE_WRAP_T, t->pixels, NULL))
-                stop("textures do not fit in 128 KB", "");
-        }
-    }
+    if (nds_texture_count > TEXTURES) stop("more than 256 textures", "");
+    for (u32 i = 0; i < nds_texture_count; i++) load(i); // what fits; the rest waits until it is needed
     glLight(0, RGB15(31, 31, 31), floattov10(-0.5), floattov10(-0.6), floattov10(-0.6));
     lights = 1;
     space_frame = space_show;
@@ -65,9 +86,29 @@ void nds_space_light(u32 n, float x, float y, float z, u32 rgb15) {
 }
 
 static void use_texture(u32 texture) {
+    if (texture < nds_texture_count) {
+        if (!bring(texture)) stop("the textures of one picture", "do not fit in 128 KB");
+        used_at[texture] = picture;
+    }
     if ((int)texture == bound) return;
     glBindTexture(0, texture < nds_texture_count ? names[texture] : 0);
     bound = texture;
+}
+u32 nds_keep_texture(u32 texture) {
+    if (texture >= nds_texture_count || kept[texture] == 255) return 0;
+    open_space();
+    if (!bring(texture)) return 0;
+    kept[texture]++;
+    return 1;
+}
+void nds_leave_texture(u32 texture) { if (texture < nds_texture_count && kept[texture]) kept[texture]--; }
+
+// A model is a list of commands the graphics chip reads by itself.
+static void send(const u32 *list) {
+    if (!lines_on) { glCallList(list); return; }
+    // That waits for all other copies to end, and the ones that bend layers never do.
+    const u32 *end = list + 1 + *list;
+    for (list++; list < end; list++) GFX_FIFO = *list;
 }
 
 static u32 polygon_format(u32 alpha) {
@@ -97,14 +138,20 @@ void nds_space_model(u32 model, u32 texture, const float *at, u32 at_len, u32 rg
     glMaterialf(GL_SPECULAR, 0);
     glMaterialf(GL_EMISSION, rgb15 >> 2 & RGB15(7, 7, 7));
     use_texture(textured ? texture : 0xFFFF);
-    glBegin(GL_TRIANGLES);
-    for (u32 i = 0; i < m->count; i++) {
-        const NdsVertex *v = &m->vertices[i];
-        if (textured) glTexCoord2t16((v->u * tw) >> 8, (v->v * th) >> 8); // 4.12 of the picture to 12.4 pixels
-        GFX_NORMAL = v->normal;
-        glVertex3v16(v->x, v->y, v->z);
+    if (textured) { // the list takes every picture as 256x256
+        glMatrixMode(GL_TEXTURE);
+        glLoadIdentity();
+        glScalef32(tw << 4, th << 4, inttof32(1));
+        glMatrixMode(GL_MODELVIEW);
     }
+    glBegin(GL_TRIANGLES);
+    send(m->list);
     glEnd();
+    if (textured) {
+        glMatrixMode(GL_TEXTURE);
+        glLoadIdentity();
+        glMatrixMode(GL_MODELVIEW);
+    }
     glPopMatrix(1);
 }
 

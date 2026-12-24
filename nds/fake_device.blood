@@ -364,5 +364,13 @@ pub layer FakeSurface: Surface, FakeSurfaceControl {
     fn shows() -> u64 { state.with_mutex<SurfaceState, u64>(|mut s: SurfaceState| { s.shows }) }
 }
 
+/// Everything fits in the fake console.
+pub layer FakeMemory: Memory {
+    fn keep_image(screen: Screen, image: Image) -> Option<Kept> { .Some(Kept { kind: screen.id(), id: image.id }) }
+    fn keep_texture(texture: Texture) -> Option<Kept> { .Some(Kept { kind: 2u32, id: texture.id }) }
+    fn keep_clip(clip: Clip) -> Option<Kept> { .Some(Kept { kind: 3u32, id: clip.id }) }
+    fn give_back(move kept: Kept) { let Kept { kind: _, id: _ } = move kept }
+}
+
 /// Everything beyond [[nds.Fake]].
-pub layer FakeDevice = { FakeCanvas, FakeSurface, FakeFiles, FakeMachine, FakeStream, FakeMic, FakeCamera, FakeNet }
+pub layer FakeDevice = { FakeCanvas, FakeSurface, FakeFiles, FakeMachine, FakeMemory, FakeStream, FakeMic, FakeCamera, FakeNet }

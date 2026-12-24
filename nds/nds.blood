@@ -325,6 +325,23 @@ pub service Files {
 
 // ---- the console ----
 
+/// Something [[nds.Memory]] keeps ready. Give it back with [[nds.Memory.give_back]]: forgetting to,
+/// or giving it back twice, does not compile.
+pub linear struct Kept { priv kind: u32, priv id: u32 }
+
+/// Pictures and sounds load when first used, and the ones not in use leave when their memory is
+/// full, so a game can ignore this service. Keeping one loads it now, at a moment that can wait,
+/// and holds it until it is given back. The answer is nothing when it does not fit.
+pub service Memory {
+    /// A sprite picture, on one screen.
+    fn keep_image(screen: Screen, image: Image) -> Option<Kept>;
+    /// A picture for 3D models. This starts 3D.
+    fn keep_texture(texture: Texture) -> Option<Kept>;
+    fn keep_clip(clip: Clip) -> Option<Kept>;
+    /// Let it leave when its place is needed.
+    fn give_back(move kept: Kept);
+}
+
 /// The console's date and time. `weekday` counts from Sunday, 0.
 @derive(Copy, Eq)
 pub struct Time { pub year: u32, pub month: u32, pub day: u32, pub hour: u32, pub minute: u32, pub second: u32, pub weekday: u32 }
@@ -405,4 +422,4 @@ pub service Log {
 /// What most games use.
 pub bundle Game = { Frame, Video, Layer, Text, Sound, Audio, Save, Log }
 /// The console beyond the screen, the controls and the sound.
-pub bundle Device = { Clock, Files, Machine, Stream, Mic, Camera, Net }
+pub bundle Device = { Clock, Files, Machine, Memory, Stream, Mic, Camera, Net }

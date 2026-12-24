@@ -109,6 +109,39 @@ priv fn drawing() needs { nds.Game, nds.Canvas, nds.Clock, Tally } {
     nds.Text.clear_on(.Bottom)
 }
 
+/// 6 pictures of 32 KB for 3D: together they do not fit in the 128 KB of textures.
+priv fn posters() needs { nds.Game, nds.Device, nds.Space, Tally } {
+    let all: [nds.Texture; 6] = [assets.TEXTURE_POSTER_0, assets.TEXTURE_POSTER_1, assets.TEXTURE_POSTER_2, assets.TEXTURE_POSTER_3, assets.TEXTURE_POSTER_4, assets.TEXTURE_POSTER_5]
+    let slowest = 0u64
+    for frame in 0u32..90u32 {
+        nds.Space.camera(nds.Vec3 { x: 0.0f32, y: 0.0f32, z: 6.0f32 }, nds.Vec3 { x: 0.0f32, y: 0.0f32, z: 0.0f32 }, 60.0f32)
+        for k in 0u32..3u32 {
+            let which = (frame / 15u32 + k) % 6u32
+            nds.Space.model(nds.Thing { model: assets.MODEL_CUBE, at: nds.Vec3 { x: k.to_f32() * 2.4f32 - 2.4f32, y: 0.0f32, z: 0.0f32 }, texture: .Some(all[which.to_u64()]) })
+        }
+        let _ = nds.Frame.next()
+    }
+    for t in all {
+        let start = nds.Clock.micros()
+        match nds.Memory.keep_texture(t) {
+            .Some(kept) => nds.Memory.give_back(move kept),
+            .None => check("keep a texture", false),
+        }
+        let took = nds.Clock.micros() - start
+        if took > slowest { slowest = took }
+    }
+    nds.Log.line("us to bring a texture $slowest")
+    check("more textures than fit", true)
+    match nds.Memory.keep_image(.Top, assets.ARROW) {
+        .Some(kept) => nds.Memory.give_back(move kept),
+        .None => check("keep a picture", false),
+    }
+    match nds.Memory.keep_clip(assets.SOUND_NOTE) {
+        .Some(kept) => nds.Memory.give_back(move kept),
+        .None => check("keep a sound", false),
+    }
+}
+
 priv fn solid() needs { nds.Game, nds.Space, nds.Clock } {
     let slowest = 0u64
     for i in 0u32..60u32 {
@@ -332,6 +365,7 @@ pub fn main() -> u8 {
         storage()
         noise()
         if nds.Machine.is_dsi() { cameras(); network() }
+        posters()
         solid()
         let missed = Tally.missed()
         nds.Layer.remove(.Top, 0u32)

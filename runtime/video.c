@@ -25,7 +25,7 @@ static u8 *kept[2];
 static u32 turn = 1;
 static s8 matrix_of[2][SPRITES]; // -1 when the slot does not turn or grow
 static u32 matrices_used[2];
-bool space_on, canvas_on;
+bool space_on, canvas_on, lines_on;
 
 void set_main_mode(void) {
     u32 layers = REG_DISPCNT & (DISPLAY_BG1_ACTIVE | DISPLAY_BG2_ACTIVE | DISPLAY_BG3_ACTIVE);

@@ -147,8 +147,20 @@ for my $path (files("$src/textures", 'png')) {
     my ($w, $h, $px) = picture($path);
     for ($w, $h) { $_ >= 8 && $_ <= 256 && !($_ & $_ - 1) or fail("$path is ${w}x$h; a texture's sides are 8, 16, 32, 64, 128 or 256") }
     names($path, 'TEXTURE_', 'Texture', "id: ${id}u32");
+    # Color 0 of a palette is see-through. 3 colors take an eighth of the memory, 15 a quarter and 255 half.
+    my (%at, $seen);
+    for (@$px) { $at{$_} ||= ++$seen if $_ }
+    my ($size, $bits) = keys %at < 4 ? (4, 2) : keys %at < 16 ? (16, 4) : keys %at < 256 ? (256, 8) : (0, 16);
+    if ($size) {
+        my @colors = (0) x $size;
+        $colors[$at{$_}] = $_ & 0x7FFF for keys %at;
+        my ($each, @packed) = 16 / $bits;
+        for (my $i = 0; $i < @$px; $i += $each) { my $v = 0; for my $k (0 .. $each - 1) { $v |= $at{$px->[$i + $k]} << $bits * $k if $px->[$i + $k] } push @packed, $v }
+        push @c, "static const u16 texture_colors_$id\[] __attribute__((aligned(4))) = {\n" . table(16, '0x%04X', @colors) . "};";
+        $px = \@packed;
+    }
     push @c, "static const u16 texture_$id\[] __attribute__((aligned(4))) = {\n" . table(16, '0x%04X', @$px) . "};\n";
-    push @rows, "    {$w, $h, texture_$id}, // " . name($path);
+    push @rows, "    {$w, $h, texture_$id, " . ($size ? "texture_colors_$id" : 0) . ", $size}, // " . name($path);
     $id++;
 }
 push @c, "const u32 nds_texture_count = $id;\nconst NdsTexture nds_textures[] = {", @rows, "    {0}};\n";
@@ -206,7 +218,8 @@ for my $path (files("$src/fonts", 'ttf|otf')) {
 }
 push @c, "const u32 nds_font_count = $id;\nconst NdsFont nds_fonts[] = {", @rows, "    {0}};\n";
 
-# ---- models: triangles that fit the hardware's -8 to 8, with the scale that brings them back ----
+# ---- models: triangles that fit the hardware's -8 to 8, with the scale that brings them back, as
+# commands for the graphics chip: four to a word, then what they take ----
 ($id, @rows) = (0);
 sub pin { my ($v, $lo, $hi) = @_; $v = int($v + ($v < 0 ? -0.5 : 0.5)); $v < $lo ? $lo : $v > $hi ? $hi : $v }
 for my $path (files("$src/models", 'obj')) {
@@ -229,7 +242,12 @@ for my $path (files("$src/models", 'obj')) {
     my $far = 0;
     for (map { @$_ } @tri) { for (@{$_->[0]}) { $far = abs $_ if abs $_ > $far } }
     my $scale = $far > 7.9 ? $far / 7.9 : 1;
-    my @out;
+    my (@words, @group, $had_t, $had_n);
+    my $flush = sub {
+        push @words, ($group[0][0] // 0) | ($group[1][0] // 0) << 8 | ($group[2][0] // 0) << 16 | ($group[3][0] // 0) << 24, map { @$_[1 .. $#$_] } @group;
+        @group = ();
+    };
+    my $give = sub { push @group, [@_]; $flush->() if @group == 4 };
     for (@tri) {
         my ($a, $b, $c) = map { $_->[0] } @$_;
         my @u = map { $b->[$_] - $a->[$_] } 0 .. 2;
@@ -241,13 +259,18 @@ for my $path (files("$src/models", 'obj')) {
             my $len = sqrt($n->[0]**2 + $n->[1]**2 + $n->[2]**2) || 1;
             my $normal = 0;
             $normal |= (pin($n->[$_] / $len * 511, -511, 511) & 1023) << 10 * $_ for 0 .. 2;
-            push @out, sprintf '    {%d, %d, %d, %d, %d, 0x%08X},', (map { pin($_ / $scale * 4096, -32767, 32767) } @$p),
-                pin(($t ? $t->[0] : 0) * 4096, -32767, 32767), pin(($t ? 1 - $t->[1] : 0) * 4096, -32767, 32767), $normal;
+            my $uv = (pin(($t ? $t->[0] : 0) * 4096, -32767, 32767) & 0xFFFF) | (pin(($t ? 1 - $t->[1] : 0) * 4096, -32767, 32767) & 0xFFFF) << 16;
+            my ($x, $y, $z) = map { pin($_ / $scale * 4096, -32767, 32767) & 0xFFFF } @$p;
+            $give->(0x22, $uv) if !defined $had_t || $uv != $had_t; # FIFO_TEX_COORD
+            $give->(0x21, $normal) if !defined $had_n || $normal != $had_n; # FIFO_NORMAL
+            $give->(0x23, $x | $y << 16, $z); # FIFO_VERTEX16
+            ($had_t, $had_n) = ($uv, $normal);
         }
     }
     names($path, 'MODEL_', 'Model', "id: ${id}u32");
-    push @c, "static const NdsVertex model_$id\[] = {", @out, "};\n";
-    push @rows, '    {' . @out . ', ' . int($scale * 4096 + 0.5) . ", model_$id}, // " . name($path);
+    $flush->() if @group;
+    push @c, "static const u32 model_$id\[] __attribute__((aligned(32))) = {\n" . table(8, '0x%08X', scalar @words, @words) . "};\n";
+    push @rows, '    {' . int($scale * 4096 + 0.5) . ", model_$id}, // " . name($path);
     $id++;
 }
 push @c, "const u32 nds_model_count = $id;\nconst NdsModel nds_models[] = {", @rows, "    {0}};\n";
@@ -276,6 +299,21 @@ if (@sounds || @music) {
     push @c, '#include "bank.h"',
         'asm(".section .rodata\n.balign 32\n.global nds_soundbank\nnds_soundbank:\n.incbin \"gen/bank.bin\"\n.balign 4\n.previous");';
 } else { push @c, 'const u32 nds_soundbank[1] = {0};' }
+# How long each effect plays, or 0 for one that repeats.
+sub lasts {
+    open my $f, '<:raw', $_[0] or fail("$_[0]: $!");
+    my $d = do { local $/; <$f> };
+    my ($at, $rate, $ms) = (12, 0, 1);
+    while ($at + 8 <= length $d) {
+        my ($id, $size) = unpack 'a4V', substr $d, $at;
+        $rate = unpack 'x8V', substr $d, $at + 8, 16 if $id eq 'fmt ';
+        $ms = int($size * 1000 / $rate) + 1 if $id eq 'data' && $rate;
+        return 0 if $id eq 'smpl' && $size >= 36 && unpack 'x28V', substr $d, $at + 8, 36;
+        $at += 8 + $size + $size % 2;
+    }
+    $ms;
+}
+push @c, 'const u32 nds_sound_ms[] = {' . join('', map { lasts($_) . ', ' } @sounds) . '0};';
 push @c, 'const u32 nds_sound_count = ' . @sounds . ', nds_music_count = ' . @music . ';',
     'const u16 nds_sounds[] = {' . join('', map { 'SFX_' . uc(name($_)) . ', ' } @sounds) . '0}, nds_musics[] = {' . join('', map { 'MOD_' . uc(name($_)) . ', ' } @music) . '0};';
 

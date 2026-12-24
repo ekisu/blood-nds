@@ -31,17 +31,52 @@ static void open_audio(void) {
     ready = true;
 }
 
+static u32 loaded[8]; // one bit per sound
+static u32 played_at[256], plays;
+static u64 quiet_at[256]; // when each is over, in microseconds
+static mm_sfxhand playing[256]; // the last time each was played
+static u8 kept[256];
+
+// Sounds stay in memory once played. When it is full, the ones that are over make room, the
+// oldest first.
+static bool drop_sound(void) {
+    s32 oldest = -1;
+    u64 now = nds_micros();
+    for (u32 i = 0; i < nds_sound_count && i < 256; i++)
+        if (loaded[i / 32] & BIT(i % 32) && !kept[i] && quiet_at[i] < now && (oldest < 0 || played_at[i] < played_at[oldest])) oldest = i;
+    if (oldest < 0) return false;
+    if (playing[oldest]) mmEffectCancel(playing[oldest]);
+    playing[oldest] = 0;
+    mmUnloadEffect(nds_sounds[oldest]);
+    loaded[oldest / 32] &= ~BIT(oldest % 32);
+    return true;
+}
+static bool load(u32 sound) {
+    if (loaded[sound / 32] & BIT(sound % 32)) return true;
+    while (mmLoadEffect(nds_sounds[sound])) if (!drop_sound()) return false;
+    loaded[sound / 32] |= BIT(sound % 32);
+    return true;
+}
+u32 nds_keep_sound(u32 sound) {
+    if (sound >= nds_sound_count || sound >= 256 || kept[sound] == 255) return 0;
+    open_audio();
+    if (!load(sound)) return 0;
+    kept[sound]++;
+    return 1;
+}
+void nds_leave_sound(u32 sound) { if (sound < 256 && kept[sound]) kept[sound]--; }
+
 // volume 0-255, pan 0 left to 255 right, rate 1024 as recorded. Returns a handle for nds_sound_stop.
 u32 nds_sound(u32 sound, u32 volume, u32 pan, u32 rate) {
-    static u32 loaded[8]; // one bit per sound
     if (sound >= nds_sound_count || sound >= 256) return 0;
     open_audio();
-    if (!(loaded[sound / 32] & BIT(sound % 32))) {
-        if (mmLoadEffect(nds_sounds[sound])) stop("out of memory", "loading a sound");
-        loaded[sound / 32] |= BIT(sound % 32);
-    }
+    if (!load(sound)) stop("out of memory", "loading a sound");
+    played_at[sound] = ++plays;
+    u32 ms = nds_sound_ms[sound];
+    u64 end = ms ? nds_micros() + (u64)ms * 1024000 / (rate ? rate : 1) + 100000 : ~0ull; // 0 for one that repeats
+    if (end > quiet_at[sound]) quiet_at[sound] = end;
     mm_sound_effect effect = {.id = nds_sounds[sound], .rate = rate, .volume = volume > 255 ? 255 : volume, .panning = pan > 255 ? 255 : pan};
-    return mmEffectEx(&effect);
+    return playing[sound] = mmEffectEx(&effect);
 }
 void nds_sound_stop(u32 handle) { if (handle) mmEffectCancel(handle); }
 
@@ -56,7 +91,7 @@ void nds_music(u32 music, u32 loop) {
     if (music >= nds_music_count) return;
     open_audio();
     nds_music_stop();
-    if (mmLoad(nds_musics[music])) stop("out of memory", "loading music");
+    while (mmLoad(nds_musics[music])) if (!drop_sound()) stop("out of memory", "loading music");
     mmStart(nds_musics[music], loop ? MM_PLAY_LOOP : MM_PLAY_ONCE);
     song = music;
 }

@@ -8,6 +8,12 @@ pub extern service Shim {
     fn touch() -> u32 = "nds_touch";
     fn sprite(screen: u32, slot: u32, image: u32, x: i32, y: i32, flags: u32, degrees: i32, scale: u32) = "nds_sprite";
     fn hide(screen: u32, slot: u32) = "nds_hide";
+    fn keep_image(screen: u32, image: u32) -> u32 = "nds_keep_image";
+    fn leave_image(screen: u32, image: u32) = "nds_leave_image";
+    fn keep_texture(texture: u32) -> u32 = "nds_keep_texture";
+    fn leave_texture(texture: u32) = "nds_leave_texture";
+    fn keep_sound(clip: u32) -> u32 = "nds_keep_sound";
+    fn leave_sound(clip: u32) = "nds_leave_sound";
     fn backdrop(screen: u32, rgb15: u32) = "nds_backdrop";
     fn fade(screen: u32, level: i32) = "nds_fade";
     fn print(screen: u32, row: u32, col: u32, text: [u8]) = "nds_print";
@@ -244,6 +250,22 @@ pub layer HardwareMachine: Clock, Machine needs { Shim } {
     }
 }
 
+pub layer HardwareMemory: Memory needs { Shim } {
+    fn keep_image(screen: Screen, image: Image) -> Option<Kept> {
+        if Shim.keep_image(screen.id(), image.id) != 0u32 { .Some(Kept { kind: screen.id(), id: image.id }) } else { .None }
+    }
+    fn keep_texture(texture: Texture) -> Option<Kept> {
+        if Shim.keep_texture(texture.id) != 0u32 { .Some(Kept { kind: 2u32, id: texture.id }) } else { .None }
+    }
+    fn keep_clip(clip: Clip) -> Option<Kept> {
+        if Shim.keep_sound(clip.id) != 0u32 { .Some(Kept { kind: 3u32, id: clip.id }) } else { .None }
+    }
+    fn give_back(move kept: Kept) {
+        let Kept { kind, id } = move kept
+        if kind == 2u32 { Shim.leave_texture(id) } else if kind == 3u32 { Shim.leave_sound(id) } else { Shim.leave_image(kind, id) }
+    }
+}
+
 pub layer HardwareCamera: Camera needs { Shim } {
     fn open(lens: Lens) -> bool { Shim.camera_open(bit(lens == .Inside, 1u32)) != 0u32 }
     fn shoot() -> bool { Shim.camera_shoot() != 0u32 }
@@ -289,5 +311,5 @@ pub layer HardwareNet: Net needs { Shim } {
 /// The console itself: `provide { nds.Console } { .. }` in `main`.
 pub layer Console = {
     Shim, HardwareVideo, HardwareLayer, HardwareCanvas, HardwareSurface, HardwareSpace, HardwareSound, HardwareStream,
-    HardwareMic, HardwareSave, HardwareFiles, HardwareMachine, HardwareCamera, HardwareNet
+    HardwareMic, HardwareSave, HardwareFiles, HardwareMachine, HardwareMemory, HardwareCamera, HardwareNet
 }
