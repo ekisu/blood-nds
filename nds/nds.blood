@@ -175,8 +175,8 @@ pub service Text {
     fn clear_on(screen: Screen);
 }
 
-/// 256x192 free pixels on the bottom screen, in the place of its layer 2. It cannot be used
-/// together with [[nds.Space]].
+/// 256x192 free pixels on the bottom screen, in the place of its layer 2. What is drawn stays, and
+/// shows whole at the next [[nds.Frame.next]]. It cannot be used together with [[nds.Space]].
 pub service Canvas {
     /// Show an empty canvas.
     fn open();

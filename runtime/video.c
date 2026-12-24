@@ -4,6 +4,7 @@
 //   A bottom sprites   E bottom layers and text   B canvas or 3D textures   F, G 3D palettes
 //   D top sprites      C top layers and text
 // In E and C: maps for three layers at 0, text map at 12K, layer tiles at 16K, font at 48K.
+#include <malloc.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -375,19 +376,14 @@ static void layer_frame(int s, int i) {
     }
 }
 
-void video_frame(void) {
-    oamUpdate(&oamMain);
-    oamUpdate(&oamSub);
-    turn++;
-    for (int s = 0; s < 2; s++)
-        for (int i = 0; i < SPRITES; i++) if (shown[s][i] >= 0) used_at[s][shown[s][i]] = turn;
-    for (int s = 0; s < 2; s++)
-        for (int i = 0; i < LAYERS; i++) layer_frame(s, i);
-}
-
 // ---- canvas: 256x192 pixels of 15-bit color on the bottom screen, in place of layer 2 ----
+//
+// Drawing goes to a copy in memory, which is also faster to write. Between two pictures of the
+// screen, the rows that changed go out, so it never shows half a drawing.
 
 static u16 *const canvas = (u16 *)0x06020000;
+static u16 *sheet;
+static u32 changed[6]; // one bit per row
 
 void nds_canvas(u32 on) {
     if (on == canvas_on) return;
@@ -400,25 +396,76 @@ void nds_canvas(u32 on) {
         REG_BG3PA = 256; REG_BG3PB = 0; REG_BG3PC = 0; REG_BG3PD = 256;
         REG_BG3X = 0; REG_BG3Y = 0;
         REG_DISPCNT |= DISPLAY_BG3_ACTIVE;
-    } else REG_DISPCNT &= ~DISPLAY_BG3_ACTIVE;
+    } else {
+        REG_DISPCNT &= ~DISPLAY_BG3_ACTIVE;
+        free(sheet);
+        sheet = NULL;
+        memset(changed, 0, sizeof(changed));
+    }
     canvas_on = on;
     set_main_mode();
 }
 
+// The copy in memory, to change these rows of it.
+u16 *canvas_rows(s32 y, s32 end) {
+    if (!sheet) { // nds.Surface opens the canvas too and never needs it
+        sheet = memalign(32, 256 * 192 * 2);
+        if (!sheet) stop("out of memory", "opening the canvas");
+        memset(sheet, 0, 256 * 192 * 2);
+    }
+    for (; y < end; y++) changed[y / 32] |= BIT(y % 32);
+    return sheet;
+}
+void canvas_frame(void) {
+    if (!sheet) return;
+    for (u32 y = 0; y < 192;) {
+        if (!changed[y / 32]) { y = (y | 31) + 1; continue; }
+        if (!(changed[y / 32] & BIT(y % 32))) { y++; continue; }
+        u32 from = y;
+        while (y < 192 && changed[y / 32] & BIT(y % 32)) y++;
+        DC_FlushRange(sheet + from * 256, (y - from) * 512);
+        dmaCopyWords(3, sheet + from * 256, canvas + from * 256, (y - from) * 512);
+    }
+    memset(changed, 0, sizeof(changed));
+}
+
 void nds_canvas_box(s32 x, s32 y, s32 w, s32 h, u32 rgb15) {
-    if (!canvas_on) return;
-    s32 right = x + w > 256 ? 256 : x + w, down = y + h > 192 ? 192 : y + h;
+    if (!canvas_on || w <= 0 || h <= 0 || x >= 256 || y >= 192) return;
+    s32 right = w > 256 - x ? 256 : x + w, down = h > 192 - y ? 192 : y + h;
     if (x < 0) x = 0;
     if (y < 0) y = 0;
-    for (; y < down; y++)
-        for (s32 i = x; i < right; i++) canvas[y * 256 + i] = rgb15 | BIT(15);
+    if (x >= right || y >= down) return;
+    u32 color = rgb15 | BIT(15), two = color | color << 16;
+    for (u16 *row = canvas_rows(y, down) + y * 256; y < down; y++, row += 256) {
+        u16 *to = row + x, *end = row + right;
+        if ((u32)to & 2) *to++ = color;
+        for (; to + 16 <= end; to += 16) {
+            u32 *w = (u32 *)to;
+            w[0] = two; w[1] = two; w[2] = two; w[3] = two; w[4] = two; w[5] = two; w[6] = two; w[7] = two;
+        }
+        while (to < end) *to++ = color;
+    }
 }
 
 void nds_canvas_line(s32 x, s32 y, s32 x1, s32 y1, u32 rgb15) {
     s32 dx = abs(x1 - x), dy = -abs(y1 - y), sx = x < x1 ? 1 : -1, sy = y < y1 ? 1 : -1, e = dx + dy;
     if (!canvas_on || dx > 4096 || -dy > 4096) return;
+    s32 top = y < y1 ? y : y1, end = (y < y1 ? y1 : y) + 1;
+    if (end <= 0 || top >= 192) return;
+    u16 *to = canvas_rows(top < 0 ? 0 : top, end > 192 ? 192 : end), color = rgb15 | BIT(15);
+    if ((u32)x < 256 && (u32)x1 < 256 && top >= 0 && end <= 192) { // all of it shows
+        u16 *last = to + y1 * 256 + x1;
+        s32 down = sy * 256;
+        for (to += y * 256 + x;;) {
+            *to = color;
+            if (to == last) return;
+            s32 twice = 2 * e;
+            if (twice >= dy) { e += dy; to += sx; }
+            if (twice <= dx) { e += dx; to += down; }
+        }
+    }
     while (1) {
-        if (x >= 0 && x < 256 && y >= 0 && y < 192) canvas[y * 256 + x] = rgb15 | BIT(15);
+        if ((u32)x < 256 && (u32)y < 192) to[y * 256 + x] = color;
         if (x == x1 && y == y1) break;
         s32 twice = 2 * e;
         if (twice >= dy) { e += dy; x += sx; }
@@ -427,9 +474,25 @@ void nds_canvas_line(s32 x, s32 y, s32 x1, s32 y1, u32 rgb15) {
 }
 
 void nds_canvas_pixels(s32 x, s32 y, s32 w, const u16 *pixels, u32 count) {
-    if (!canvas_on || w <= 0) return;
-    for (u32 i = 0; i < count; i++) {
-        s32 px = x + i % w, py = y + i / w;
-        if (px >= 0 && px < 256 && py >= 0 && py < 192) canvas[py * 256 + px] = pixels[i] | BIT(15);
+    if (!canvas_on || w <= 0 || x >= 256 || y >= 192) return;
+    for (; count && y < 192; y++) {
+        s32 n = count < (u32)w ? (s32)count : w, from = x < 0 ? -x : 0, end = n > 256 - x ? 256 - x : n;
+        if (y >= 0 && from < end) {
+            u16 *to = canvas_rows(y, y + 1) + y * 256 + x;
+            for (s32 i = from; i < end; i++) to[i] = pixels[i] | BIT(15);
+        }
+        pixels += n;
+        count -= n;
     }
+}
+
+void video_frame(void) {
+    oamUpdate(&oamMain);
+    oamUpdate(&oamSub);
+    canvas_frame(); // early, before the screen gets to the first row
+    turn++;
+    for (int s = 0; s < 2; s++)
+        for (int i = 0; i < SPRITES; i++) if (shown[s][i] >= 0) used_at[s][shown[s][i]] = turn;
+    for (int s = 0; s < 2; s++)
+        for (int i = 0; i < LAYERS; i++) layer_frame(s, i);
 }

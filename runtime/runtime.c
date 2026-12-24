@@ -70,6 +70,7 @@ void nds_shot(void) {
         free(lent);
         return nds_log((const u8 *)"no memory left for a shot", 25);
     }
+    canvas_frame();
     vramSetBankD(VRAM_D_LCD);
     dmaCopy(VRAM_D, lent, 128 * 1024);
     REG_DISPCAPCNT = DCAP_BANK(DCAP_BANK_VRAM_D) | DCAP_SIZE(DCAP_SIZE_256x192) | DCAP_MODE(DCAP_MODE_A) |
