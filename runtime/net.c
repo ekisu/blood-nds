@@ -20,6 +20,7 @@ u32 nds_net_problem(char *out, u32 room) {
     return n;
 }
 
+static void keep_name_servers(void);
 static bool online(void) { return Wifi_CheckInit() && Wifi_AssocStatus() == ASSOCSTATUS_ASSOCIATED && Wifi_GetIP(); }
 
 // Tries the networks saved in the console's settings until one works or time runs out.
@@ -27,7 +28,7 @@ u32 nds_net_connect(u32 seconds) {
     if (!Wifi_CheckInit() && !Wifi_InitDefault(INIT_ONLY | WIFI_ATTEMPT_DSI_MODE)) return 0;
     bool trying = false;
     for (u32 frames = seconds * 60; frames; frames--) {
-        if (online()) return 1;
+        if (online()) { keep_name_servers(); return 1; }
         if (!trying) { Wifi_AutoConnect(); trying = true; }
         else if (Wifi_AssocStatus() == ASSOCSTATUS_CANNOTCONNECT) {
             Wifi_DisconnectAP();
@@ -48,6 +49,23 @@ bool ready_to(int fd, short what, int ms) {
     return poll(&p, 1, ms) > 0;
 }
 
+// Routers with IPv6 announce a name server of their own every so often, and DSWifi's lwIP puts it
+// over the ones the network gave, where it does not answer: each new name then takes 7 seconds.
+// So keep the IPv4 servers and put them back before a lookup. lwIP's address type is not in the
+// SDK's headers: check this against lwip/ip_addr.h when BlocksDS changes.
+typedef struct { u32 address[4]; u8 type; } Server; // type 0 is IPv4, 6 is IPv6
+const Server *dns_getserver(u8 index);
+void dns_setserver(u8 index, const Server *server);
+
+static void keep_name_servers(void) {
+    static Server kept[2];
+    for (int i = 0; i < 2; i++) {
+        const Server *now = dns_getserver(i);
+        if (now->type == 0 && now->address[0]) kept[i] = *now;
+        else if (kept[i].address[0]) dns_setserver(i, &kept[i]);
+    }
+}
+
 // A TCP connection, through TLS when tls is set.
 typedef struct { int fd; Tls *tls; } Link;
 static const Link no_link = {.fd = -1};
@@ -59,6 +77,7 @@ static Link dial(const char *host, u32 port, bool secure) {
     snprintf(service, sizeof(service), "%lu", (unsigned long)port);
     struct addrinfo hint = {.ai_family = AF_INET, .ai_socktype = SOCK_STREAM}, *found;
     problem = "no such host";
+    keep_name_servers();
     if (getaddrinfo(host, service, &hint, &found) != 0) return no_link;
     Link l = {.fd = socket(AF_INET, SOCK_STREAM, 0)};
     bool there = l.fd >= 0 && connect(l.fd, found->ai_addr, found->ai_addrlen) == 0;

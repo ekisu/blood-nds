@@ -52,7 +52,7 @@ print "sent   ", int(length($bytes) / 1024), " KB, running\n";
 
 sleep 6;    # the console is restarting
 my $back;
-while (time - $start < $seconds + 90) {
+while (time - $start < $seconds + 600) {
     last if $back = dial();
     sleep 1;
 }

@@ -229,7 +229,7 @@ static const char *refusal(const Tls *t, int result) {
     return other;
 }
 
-Tls *tls_open(int fd, const char *host) {
+static Tls *handshake(int fd, const char *host) {
     // Without a date no certificate can be checked, and an unset clock says 2000.
     if (time(NULL) < 1767225600) { problem = "set the console's date and time"; return NULL; }
     if (!configure()) { problem = "TLS did not start: lower heap_kb"; return NULL; }
@@ -248,6 +248,14 @@ Tls *tls_open(int fd, const char *host) {
     mbedtls_ssl_free(&t->ssl);
     free(t);
     return NULL;
+}
+
+Tls *tls_open(int fd, const char *host) {
+    // The player waits for this, so a DSi does it at full speed.
+    bool dsi = isDSiMode(), fast = dsi && setCpuClock(true);
+    Tls *t = handshake(fd, host);
+    if (dsi) setCpuClock(fast);
+    return t;
 }
 
 bool tls_send(Tls *t, const u8 *data, u32 len) {

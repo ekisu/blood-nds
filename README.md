@@ -101,7 +101,7 @@ The build says what to change when a file does not fit these rules.
 With `https = true`, `nds.Net.get` and `post` take `https://` addresses and `nds.Net.open_secure` opens TCP through TLS 1.2 or 1.3. It adds about 510 KB to the ROM. When something fails, `nds.Net.problem` says why.
 
 - The console's date must be right, because certificates have dates. With the clock unset, every HTTPS call fails and says so.
-- Opening a connection keeps the game waiting for a few seconds: 2 to 5 in an emulated DS. Show a message first.
+- A request keeps the game waiting: 1 to 2.5 seconds on a DSi, 2 to 5 in an emulated DS. Show a message first.
 - Hosts are checked against Mozilla's trusted roots, as they were when you last updated blood-nds. There is no way to skip the check.
 - The console has no random number generator. The runtime makes keys from microphone noise, timing and a seed it keeps in `/_nds/blood-nds.seed`. That is fine for scores and public data. Do not trust it with payments or important passwords.
 
