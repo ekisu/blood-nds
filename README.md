@@ -238,6 +238,12 @@ A script plays the game: `blood-nds emu run 10 tests/start.txt`. Each line start
 240 shot               # save both screens as frame-240.png
 ```
 
+### On the internet: `emu live`
+
+`blood-nds emu live CARD` runs the game at a DS's own speed, with today's date, the internet and a copy of the folder CARD as its SD card. `emu live CARD 900` stops after 900 seconds. Standard input plays, one step to a line and without the frame: `A 10`, `touch 60 140 5`, `shot`. So a program can read what `nds.Log.line` writes and press keys in answer.
+
+The console finds an open network already in its settings, and this computer passes its connections on: 10.64.0.1 is the computer itself. DNS, TCP and HTTPS are the real ones. WPA2, the radio, its speed and what it loses are not there, and neither is the DSi's own Wi-Fi.
+
 ### Your tests as ARM code: `test --rom`
 
 `blood-nds test --rom` puts the `test` blocks themselves in a ROM and runs each on a DS of its own, several at a time. They get the DS's processor, memory and stack. `-k TEXT` picks those with TEXT in the name. Tests that use `?`, a `std.Tape` or `nds.Console.Emulated` are skipped, and it says so.
@@ -248,7 +254,7 @@ The emulator is [melonDS DS](https://github.com/JesseTG/melonds-ds). Its picture
 
 - **Speed.** It has no data cache, so a frame that fits here may not fit there. In `tests/suite`, 3D takes a third to a half less time than on a DSi, and canvas lines a quarter to a third more. Under `nds.Console.Emulated`, times mean nothing.
 - **Your own C.** Forgetting `DC_FlushRange` before a DMA works here and fails on a DS.
-- **What only a DSi has** (`dsi = true`), cameras, the microphone and Wi-Fi.
+- **What only a DSi has** (`dsi = true`), cameras, the microphone and the radio of the Wi-Fi.
 
 ## On a real DS
 
