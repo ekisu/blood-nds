@@ -21,7 +21,7 @@ color=$(magick "$tmp/shot.png" -crop 1x1+128+300 +repage -format '%[fx:r<0.1&&g>
 [ "$color" = 1 ] || { cp "$tmp/shot.png" build/failed.png; echo "self-test failed: see tests/selftest/build/failed.png" >&2; exit 1; }
 echo "== every feature on the DS"
 cd "$root/tests/suite"; "$tool" build
-"$root/tests/shot" build/suite.nds 30 "$tmp/shot.png"
+"$root/tests/shot" build/suite.nds 40 "$tmp/shot.png"
 # Green on the top screen: it reached the end and nothing failed.
 color=$(magick "$tmp/shot.png" -crop 1x1+128+100 +repage -format '%[fx:r<0.1&&g>0.5&&b<0.1]' info:)
 [ "$color" = 1 ] || { cp "$tmp/shot.png" build/failed.png; echo "suite failed: see tests/suite/build/failed.png" >&2; exit 1; }

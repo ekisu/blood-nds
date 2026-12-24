@@ -19,6 +19,7 @@ mygame/
   nds.toml        name, title in the DS menu, memory
   assets/         pictures, models, sounds and music: hero.png becomes assets.HERO
   game/           your code and tests
+  c/              optional C files of your own
   icon.bmp        optional menu icon, 32x32 with 16 colors
   flake.nix       pins the blood-nds version
 ```
@@ -132,6 +133,33 @@ nds_ui.run<State, Msg>(nds_ui.Look { area: .Both, fonts: [assets.FONT_BODY_12, a
 - `ui` works only when something changed. That costs a DSi 15 to 50 ms, so one to three frames, and a DS more. Do not change its state on every frame: draw what moves with `nds.Surface`.
 - Sizes are in pixels. Text is ASCII. Boxes, borders, round corners, see-through colors and wrapped text are drawn; images, shadows, gradients and blur are not.
 - The program gets a stack of 64 KB, and the log says how much of it was used.
+## Your own C
+
+For something `nds` does not have, or a loop that must be as fast as it gets, put `.c` files in `c/`. They can use [libnds](https://blocksds.skylyrac.net/docs/libnds/) with `#include <nds.h>`, and are compiled with the game for the main processor (ARM9). Blood declares what they have as a service:
+
+```c
+#include <nds.h>
+u32 mygame_sum(const u16 *numbers, u32 count) { // a list is a pointer and a count
+    u32 sum = 0;
+    while (count--) sum += *numbers++;
+    return sum;
+}
+```
+
+```blood
+pub extern service Fast { fn sum(numbers: [u16]) -> u32 = "mygame_sum"; }
+
+pub fn main() -> u8 {
+    provide { nds.Console, Fast } {
+        let sum = Fast.sum([1u16, 2u16])
+        nds.Text.print(0u32, 0u32, "$sum")
+    }
+    0u8
+}
+```
+
+`game/package.blood` lists the names: `ffi: Ffi { symbols: ["mygame_sum"] }`. Start them with your game's, so they do not clash with the console's. Blood does not check C: a wrong pointer can corrupt anything, and code that sets up video, sound or interrupts by itself can get in the way of `nds`.
+
 ## On a real DS
 
 `blood-nds send HOST:PORT [DIR]` builds the game and uploads it to an FTP server such as ftpd. Copying `build/NAME.nds` to the card works too.

@@ -13,6 +13,9 @@ priv layer Misses: Tally {
     fn missed() -> u32 { n.with_mutex<u32, u32>(|mut n: u32| { n }) }
 }
 
+/// The suite's own C, in `c/`.
+pub extern service Mix { fn mix(a: [u16], mut out: [u16]) -> u32 = "suite_mix"; }
+
 priv fn check(name: str, good: bool) needs { nds.Log, Tally } {
     nds.Log.line("${if good { "ok" } else { "FAIL" }} $name")
     if !good { Tally.miss() }
@@ -399,7 +402,10 @@ priv fn network() needs { nds.Game, nds.Device, Tally } {
 }
 
 pub fn main() -> u8 {
-    provide { nds.Console, Misses } {
+    provide { nds.Console, Misses, Mix } {
+        let mixed: [u16; 3] = [0u16; 3]
+        let sum = Mix.mix([1u16, 2u16, 3u16, 4u16], mut mixed)
+        check("own C", mixed[2] == 23129u16 && sum == 69388u32)
         flat()
         effects()
         album()

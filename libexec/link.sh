@@ -10,6 +10,7 @@ case $1 in
   game) inputs="$src/runtime.c $src/video.c $src/space.c $src/audio.c $src/device.c $src/net.c $src/ui.c gen/assets.c blood.o" icon=gen/icon.bmp banner=$(cat gen/banner.txt) ;;
   lab) inputs=$src/lab.c icon= banner="blood-nds lab" ;;
 esac
+if [ "$1" = game ]; then for f in ../c/*.c; do [ ! -f "$f" ] || inputs="$inputs $f"; done; fi # the game's own
 https=
 if [ "$1" = game ] && [ -n "${BLOOD_NDS_TLS:-}" ]; then
   printf '.section .rodata.nds_roots, "a"\n.balign 4\n.global nds_roots\nnds_roots:\n.incbin "%s/roots.bin"\n' "$BLOOD_NDS_TLS" > gen/roots.s
