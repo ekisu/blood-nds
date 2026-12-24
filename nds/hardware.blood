@@ -90,7 +90,7 @@ pub extern service Shim {
     fn net_close(connection: u32) = "nds_net_close";
     fn net_listen(port: u32) -> u32 = "nds_net_listen";
     fn net_accept() -> u32 = "nds_net_accept";
-    fn http(url: [u8], body: [u8], post: u32) -> u32 = "nds_http";
+    fn http(url: [u8], headers: [u8], body: [u8], post: u32) -> u32 = "nds_http";
     fn http_size() -> u32 = "nds_http_size";
     fn http_body(mut out: [u8]) -> u32 = "nds_http_body";
     fn log(text: [u8]) = "nds_log";
@@ -304,11 +304,12 @@ pub layer HardwareCamera: Camera needs { Shim } {
     fn close() { Shim.camera_close() }
 }
 
-priv fn reply(status: u32) -> Option<Reply> needs { Shim } {
+priv fn ask(url: str, headers: [Header], body: [u8], post: u32) -> Option<Reply> needs { Shim } {
+    let status = Shim.http(std.bytes.of_str(url), std.bytes.of_str(header_lines(headers)), body, post)
     if status == 0u32 { return .None }
-    let body: Vec<u8> = Vec.filled<u8>(Shim.http_size().to_u64(), 0u8)
-    let _ = Shim.http_body(mut body)
-    .Some(Reply { status, body })
+    let answer: Vec<u8> = Vec.filled<u8>(Shim.http_size().to_u64(), 0u8)
+    let _ = Shim.http_body(mut answer)
+    .Some(Reply { status, body: answer })
 }
 priv fn some_connection(c: u32) -> Option<u32> { if c == 0u32 { .None } else { .Some(c) } }
 
@@ -320,8 +321,10 @@ pub layer HardwareNet: Net needs { Shim } {
         let a = Shim.net_address()
         if a == 0u32 { "" } else { "${a >> 24u32}.${(a >> 16u32) & 255u32}.${(a >> 8u32) & 255u32}.${a & 255u32}" }
     }
-    fn get(url: str) -> Option<Reply> { reply(Shim.http(std.bytes.of_str(url), b"", 0u32)) }
-    fn post(url: str, body: [u8]) -> Option<Reply> { reply(Shim.http(std.bytes.of_str(url), body, 1u32)) }
+    fn get(url: str) -> Option<Reply> { ask(url, [], b"", 0u32) }
+    fn get_with(url: str, headers: [Header]) -> Option<Reply> { ask(url, headers, b"", 0u32) }
+    fn post(url: str, body: [u8]) -> Option<Reply> { ask(url, [], body, 1u32) }
+    fn post_with(url: str, headers: [Header], body: [u8]) -> Option<Reply> { ask(url, headers, body, 1u32) }
     fn problem() -> str {
         let room: [u8; 96] = [0u8; 96]
         let n = Shim.net_problem(mut room).to_u64()

@@ -206,12 +206,15 @@ static s32 promised(const char *head, const char *end) {
     return -1;
 }
 
+// headers are whole lines, each with its \r\n, or nothing when nds.Net refused them.
 // Returns the status, or 0 when there is no whole answer.
-u32 nds_http(const char *url, u32 url_len, const u8 *body, u32 body_len, u32 post) {
+u32 nds_http(const char *url, u32 url_len, const u8 *headers, u32 headers_len, const u8 *body, u32 body_len, u32 post) {
     char host[128], head[640];
     free(answer);
     answer = NULL;
     answer_len = body_at = 0;
+    problem = "a header has a line break, no name, or a name the console fills in";
+    if (!headers_len) return 0;
     problem = "not an http:// or https:// address of up to 400 bytes";
     if (url_len < 8 || url_len > 400) return 0;
     for (u32 i = 0; i < url_len; i++) if (url[i] <= ' ' || url[i] == 127) return 0; // a new line would add headers
@@ -225,16 +228,16 @@ u32 nds_http(const char *url, u32 url_len, const u8 *body, u32 body_len, u32 pos
     if (colon) for (const char *c = colon + 1; c < slash && *c >= '0' && *c <= '9'; c++) port = port * 10 + *c - '0';
     memcpy(host, at, host_len);
     host[host_len] = 0;
-    int n = snprintf(head, sizeof(head), "%s %.*s HTTP/1.0\r\nHost: %.*s\r\nUser-Agent: blood-nds\r\nConnection: close\r\n",
+    int n = snprintf(head, sizeof(head), "%s %.*s HTTP/1.0\r\nHost: %.*s\r\nConnection: close\r\n",
                      post ? "POST" : "GET", slash < end ? (int)(end - slash) : 1, slash < end ? slash : "/", (int)(slash - at), at);
     if (post) n += snprintf(head + n, sizeof(head) - n, "Content-Length: %lu\r\n", (unsigned long)body_len);
-    n += snprintf(head + n, sizeof(head) - n, "\r\n");
     Link l = dial(host, port, secure);
     if (l.fd < 0) return 0;
     u32 room = 0;
     int got = LINK_CUT;
     problem = "the connection broke";
-    bool ok = link_send(l, (const u8 *)head, n) && (!post || link_send(l, body, body_len));
+    bool ok = link_send(l, (const u8 *)head, n) && link_send(l, headers, headers_len) &&
+              link_send(l, (const u8 *)"\r\n", 2) && (!post || link_send(l, body, body_len));
     while (ok) {
         if (answer_len + 1 >= room) {
             room = room ? room * 2 : 8192;

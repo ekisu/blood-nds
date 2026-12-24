@@ -124,6 +124,17 @@ A `nds.Cut` picks one picture of a longer list, so tiles that are used often can
 
 `nds.toml` takes `name`, `title`, `author`, `entry`, `heap_kb` (up to 3072), `dsi`, `https` and `ui`. With `dsi = true` the game opens only on a DSi, runs at 134 MHz and may use up to 12288 KB. Without it the game runs on every model, and `nds.Machine.is_dsi` tells them apart.
 
+### HTTP headers
+
+`nds.Net.get` and `post` send only what HTTP needs and `User-Agent: blood-nds`. Many servers want to know what a posted body is; `get_with` and `post_with` take headers of your own:
+
+```blood
+let headers = [nds.Header { name: "Content-Type", value: "application/json" }, nds.Header { name: "User-Agent", value: "mygame/1.0" }]
+let answer = nds.Net.post_with("https://example.com/scores", headers, body)
+```
+
+A header with a line break, or with a name the console fills in (`Host`, `Connection`, `Content-Length`, `Transfer-Encoding`), is refused: the answer is `.None` and nothing is sent. In tests, `nds.FakeNetControl.headers` gives the headers of the last request.
+
 ### HTTPS
 
 With `https = true`, `nds.Net.get` and `post` take `https://` addresses and `nds.Net.open_secure` opens TCP through TLS 1.2 or 1.3. It adds about 510 KB to the ROM. When something fails, `nds.Net.problem` says why.

@@ -23,6 +23,8 @@ pub service FakeNetControl {
     fn serve(url: str, status: u32, body: [u8]);
     /// The bodies posted so far.
     fn posted() -> Vec<Vec<u8>>;
+    /// The header lines of the last request that went out, each ending in `\r\n`, without those the console fills in.
+    fn headers() -> str;
     /// Make `data` arrive on `connection`.
     fn arrive(connection: u32, data: [u8]);
     /// Everything sent on `connection`.
@@ -286,14 +288,22 @@ pub layer FakeCamera: Camera {
 }
 
 priv struct Wire { open: bool, waiting: Vec<u8>, sent: Vec<u8> }
-priv struct NetState { online: bool, pages: Map<str, Vec<u8>>, statuses: Map<str, u32>, posted: Vec<Vec<u8>>, wires: Vec<Wire> }
+priv struct NetState { online: bool, pages: Map<str, Vec<u8>>, statuses: Map<str, u32>, posted: Vec<Vec<u8>>, headers: str, refused: bool, wires: Vec<Wire> }
 
-priv fn fake_page(s: NetState, url: str) -> Option<Reply> {
-    if !s.online { return .None }
+priv fn fake_page(mut s: NetState, url: str, headers: [Header]) -> Option<Reply> {
+    let lines = header_lines(headers)
+    s.refused = lines.is_empty()
+    if s.refused || !s.online { return .None }
+    s.headers = lines
     match s.pages.get_cloned(url) {
         .Some(body) => .Some(Reply { status: s.statuses.get(url) ?? 200u32, body }),
         .None => .Some(Reply { status: 404u32, body: Vec.new() }),
     }
+}
+priv fn fake_post(mut s: NetState, url: str, headers: [Header], body: [u8]) -> Option<Reply> {
+    let answer = fake_page(mut s, url, headers)
+    if !s.refused { s.posted.push(body.to_vec()) }
+    answer
 }
 priv fn wire_at(s: NetState, connection: u32) -> Option<u64> {
     if connection >= 1u32 && connection.to_u64() <= s.wires.len() && s.wires[connection.to_u64() - 1].open { .Some(connection.to_u64() - 1) } else { .None }
@@ -307,7 +317,7 @@ priv fn fake_wire(mut s: NetState) -> Option<u32> {
 
 pub layer FakeNet: Net, FakeNetControl {
     let state: std.sync.Shared<std.sync.Mutex<NetState>> = std.sync.Shared.new_mutex<NetState>(NetState {
-        online: false, pages: Map.new(), statuses: Map.new(), posted: Vec.new(), wires: Vec.new()
+        online: false, pages: Map.new(), statuses: Map.new(), posted: Vec.new(), headers: "", refused: false, wires: Vec.new()
     })
     fn connect(seconds: u32) -> bool {
         let _ = seconds
@@ -317,13 +327,10 @@ pub layer FakeNet: Net, FakeNetControl {
     fn online() -> bool { state.with_mutex<NetState, bool>(|mut s: NetState| { s.online }) }
     fn leave() { state.with_mutex<NetState, ()>(|mut s: NetState| { s.online = false }) }
     fn address() -> str { state.with_mutex<NetState, str>(|mut s: NetState| { if s.online { "192.168.0.2" } else { "" } }) }
-    fn get(url: str) -> Option<Reply> { state.with_mutex<NetState, Option<Reply>>(|mut s: NetState| { fake_page(s, url) }) }
-    fn post(url: str, body: [u8]) -> Option<Reply> {
-        state.with_mutex<NetState, Option<Reply>>(|mut s: NetState| {
-            s.posted.push(body.to_vec())
-            fake_page(s, url)
-        })
-    }
+    fn get(url: str) -> Option<Reply> { state.with_mutex<NetState, Option<Reply>>(|mut s: NetState| { fake_page(mut s, url, []) }) }
+    fn get_with(url: str, headers: [Header]) -> Option<Reply> { state.with_mutex<NetState, Option<Reply>>(|mut s: NetState| { fake_page(mut s, url, headers) }) }
+    fn post(url: str, body: [u8]) -> Option<Reply> { state.with_mutex<NetState, Option<Reply>>(|mut s: NetState| { fake_post(mut s, url, [], body) }) }
+    fn post_with(url: str, headers: [Header], body: [u8]) -> Option<Reply> { state.with_mutex<NetState, Option<Reply>>(|mut s: NetState| { fake_post(mut s, url, headers, body) }) }
     fn open(host: str, port: u32) -> Option<u32> {
         let _ = (host.len(), port)
         state.with_mutex<NetState, Option<u32>>(|mut s: NetState| { fake_wire(mut s) })
@@ -332,7 +339,7 @@ pub layer FakeNet: Net, FakeNetControl {
         let _ = (host.len(), port)
         state.with_mutex<NetState, Option<u32>>(|mut s: NetState| { fake_wire(mut s) })
     }
-    fn problem() -> str { state.with_mutex<NetState, str>(|mut s: NetState| { if s.online { "" } else { "not connected to Wi-Fi" } }) }
+    fn problem() -> str { state.with_mutex<NetState, str>(|mut s: NetState| { if s.refused { "a header has a line break, no name, or a name the console fills in" } else if s.online { "" } else { "not connected to Wi-Fi" } }) }
     fn send(connection: u32, data: [u8]) -> bool {
         state.with_mutex<NetState, bool>(|mut s: NetState| {
             match wire_at(s, connection) {
@@ -361,6 +368,7 @@ pub layer FakeNet: Net, FakeNetControl {
         })
     }
     fn posted() -> Vec<Vec<u8>> { state.with_mutex<NetState, Vec<Vec<u8>>>(|mut s: NetState| { s.posted.clone() }) }
+    fn headers() -> str { state.with_mutex<NetState, str>(|mut s: NetState| { s.headers.clone() }) }
     fn arrive(connection: u32, data: [u8]) {
         state.with_mutex<NetState, ()>(|mut s: NetState| {
             match wire_at(s, connection) { .Some(i) => { for b in data { s.wires[i].waiting.push(b) } }, .None => {} }

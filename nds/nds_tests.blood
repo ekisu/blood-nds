@@ -224,6 +224,29 @@ test "the fake network serves pages and carries bytes" {
     }
 }
 
+test "requests carry headers of the game's choice, and nothing slips in between them" {
+    provide { FakeDevice } {
+        FakeNetControl.serve("http://pc/login", 200u32, b"in")
+        assert Net.connect(1u32)
+        assert Net.post("http://pc/login", b"a") is .Some(_) && FakeNetControl.headers() == "User-Agent: blood-nds\r\n"
+        let json = Header { name: "Content-Type", value: "application/json" }
+        assert Net.post_with("http://pc/login", [json.clone()], b"b") is .Some(_)
+        assert FakeNetControl.headers() == "Content-Type: application/json\r\nUser-Agent: blood-nds\r\n"
+        assert Net.get_with("http://pc/login", [Header { name: "user-agent", value: "Mine/1" }, Header { name: "X-Empty", value: "" }]) is .Some(_)
+        assert FakeNetControl.headers() == "user-agent: Mine/1\r\nX-Empty: \r\n"
+        for (name, value) in [
+            ("X", "a\r\nHost: b"), ("X", "a\n"), ("X", "\r"), ("X", "a\0"), ("X", "\x7f"), ("X\r\nY", "a"), ("X\n", "a"),
+            ("", "a"), ("X Y", "a"), ("X:", "a"), ("Xé", "a"), ("host", "a"), ("CONTENT-LENGTH", "9"), ("Connection", "keep-alive"), ("Transfer-Encoding", "chunked"),
+        ] {
+            assert Net.post_with("http://pc/login", [json.clone(), Header { name: name.clone(), value: value.clone() }], b"c") is .None
+            assert Net.problem().starts_with("a header has a line break")
+            assert Net.get_with("http://pc/login", [Header { name: name.clone(), value: value.clone() }]) is .None
+        }
+        assert FakeNetControl.posted() == [b"a".to_vec(), b"b".to_vec()] && FakeNetControl.headers().starts_with("user-agent")
+        assert Net.get("http://pc/login") is .Some(_) && Net.problem() == ""
+    }
+}
+
 test "the fake microphone and clock" {
     provide { FakeDevice } {
         assert Mic.start(8000u32)

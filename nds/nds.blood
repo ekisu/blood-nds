@@ -422,6 +422,29 @@ pub service Camera {
 
 /// An HTTP answer.
 pub struct Reply { pub status: u32, pub body: Vec<u8> }
+/// One line at the top of an HTTP request, such as `Content-Type` and `application/json`.
+pub struct Header { pub name: str, pub value: str }
+
+priv fn same_name(a: str, b: str) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if (a.byte(i) | 32u8) != (b.byte(i) | 32u8) { return false } }
+    true
+}
+/// `headers` as the lines of a request, with a `User-Agent` when they bring none. Empty when one is refused.
+priv fn header_lines(headers: [Header]) -> str {
+    let lines = ""
+    let named = false
+    for h in headers {
+        if h.name.is_empty() { return "" }
+        for i in 0..h.name.len() { let c = h.name.byte(i); if c <= 32u8 || c >= 127u8 || c == 58u8 { return "" } } // 58 is `:`
+        for i in 0..h.value.len() { let c = h.value.byte(i); if (c < 32u8 && c != 9u8) || c == 127u8 { return "" } }
+        for ours in ["Host", "Connection", "Content-Length", "Transfer-Encoding"] { if same_name(h.name, ours) { return "" } }
+        if same_name(h.name, "User-Agent") { named = true }
+        lines.push("${h.name}: ${h.value}\r\n")
+    }
+    if !named { lines.push("User-Agent: blood-nds\r\n") }
+    lines
+}
 
 /// The internet, through the networks saved in the console's settings. A DS joins open and WEP
 /// networks; a DSi also WPA2. HTTPS and [[nds.Net.open_secure]] need `https = true` in the game's
@@ -438,7 +461,15 @@ pub service Net {
     /// Fetch an `http://` or `https://` address. Waits for the whole answer; redirects are not
     /// followed. On `.None`, [[nds.Net.problem]] says why.
     fn get(url: str) -> Option<Reply>;
+    /// The same with headers of your own. A `User-Agent` replaces `blood-nds`. The answer is `.None`, and
+    /// nothing is sent, when one has a line break or another control character, or a name that is empty, has
+    /// spaces or a colon, or is one the console fills in: `Host`, `Connection`, `Content-Length` and
+    /// `Transfer-Encoding`.
+    fn get_with(url: str, headers: [Header]) -> Option<Reply>;
+    /// Send `body`. It goes without a `Content-Type`, which many servers want: see [[nds.Net.post_with]].
     fn post(url: str, body: [u8]) -> Option<Reply>;
+    /// The same with headers of your own, under the rules of [[nds.Net.get_with]].
+    fn post_with(url: str, headers: [Header], body: [u8]) -> Option<Reply>;
     /// Open a TCP connection. Up to 7 at once.
     fn open(host: str, port: u32) -> Option<u32>;
     /// The same through TLS, once the host has proved who it is.

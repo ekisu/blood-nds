@@ -459,6 +459,15 @@ priv fn network() needs { nds.Game, nds.Device, Tally } {
         .Some(r) => { check("http", r.status == 200u32 && r.body.len() > 100); nds.Log.line("body ${r.body.len()}") }
         .None => check("http", false),
     }
+    // This page answers with the headers it got.
+    match nds.Net.post_with("http://postman-echo.com/post", [nds.Header { name: "Content-Type", value: "application/json" }, nds.Header { name: "User-Agent", value: "suite/1" }], b"{\"a\":7}") {
+        .Some(r) => {
+            let said = std.text.from_utf8_lossy(r.body)
+            check("http headers", r.status == 200u32 && said.contains("application/json") && said.contains("suite/1") && !said.contains("blood-nds"))
+        }
+        .None => check("http headers", false),
+    }
+    check("http refuses a line break", nds.Net.get_with("http://example.com/", [nds.Header { name: "X", value: "a\r\nY: b" }]) is .None && nds.Net.problem().starts_with("a header"))
     check("http missing host", nds.Net.get("http://nothing.invalid/") is .None)
     secure()
     match nds.Net.open("example.com", 80u32) {
