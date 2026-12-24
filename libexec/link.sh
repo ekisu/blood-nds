@@ -4,7 +4,7 @@
 #   console  the runtime alone, for tests that run on a computer (runtime/console.c)
 set -e
 src=$BLOOD_NDS_RUNTIME
-bin=$WONDERFUL_TOOLCHAIN/toolchain/gcc-arm-none-eabi/bin
+gcc=$WONDERFUL_TOOLCHAIN/toolchain/gcc-arm-none-eabi/bin/arm-none-eabi-gcc
 sdk=$BLOCKSDS
 arm7=$sdk/sys/arm7/main_core/arm7_dswifi_maxmod.elf
 runtime="$src/runtime.c $src/video.c $src/space.c $src/audio.c $src/device.c $src/net.c $src/ui.c gen/assets.c"
@@ -27,9 +27,49 @@ dirs=
 if [ "$1" != lab ]; then for d in "${BLOOD_NDS_ASSETS:-../assets}/files" gen/rom; do [ ! -d "$d" ] || dirs="$dirs $d"; done; fi
 [ -z "$dirs" ] || pack="$pack -d$dirs"
 [ -f "$icon" ] || icon=$sdk/sys/icon.bmp
-# shellcheck disable=SC2086 # inputs, https and pack are lists
-"$bin/arm-none-eabi-gcc" -marm -mcpu=arm946e-s+nofp -std=gnu17 -O2 -Wall -ffunction-sections -fdata-sections \
-  -D__NDS__ -DARM9 -Igen -I"$src" -I"$sdk/libs/libnds/include" -I"$sdk/libs/dswifi/include" -I"$sdk/libs/maxmod/include" \
-  -specs="$sdk/sys/crts/$specs.specs" $https $inputs -L"$sdk/libs/libnds/lib" -L"$sdk/libs/dswifi/lib" -L"$sdk/libs/maxmod/lib" \
+flags="-marm -mcpu=arm946e-s+nofp -std=gnu17 -O2 -Wall -ffunction-sections -fdata-sections \
+  -D__NDS__ -DARM9 -Igen -I$src -I$sdk/libs/libnds/include -I$sdk/libs/dswifi/include -I$sdk/libs/maxmod/include \
+  -specs=$sdk/sys/crts/$specs.specs $https"
+
+# Most C is the same in every ROM, so its objects are kept, for all games. The key is everything that
+# decides one: the compiler, its options and the source with all it includes.
+cache=${XDG_CACHE_HOME:-$HOME/.cache}/blood-nds/objects
+mkdir -p "$cache" 2>/dev/null && [ -w "$cache" ] || cache=
+compiler=$("$gcc" --version; cat "$sdk/sys/crts/$specs.specs")
+# object SOURCE OUT
+object() {
+  key=
+  if [ -n "$cache" ]; then
+    # shellcheck disable=SC2086
+    "$gcc" $flags -E -P "$1" -o "$2.i" || return 1
+    # What .incbin brings is not in there.
+    grep -q incbin "$2.i" || key=$({ echo "$compiler $flags"; cat "$2.i"; } | sha256sum | cut -d' ' -f1)
+    rm "$2.i"
+    if [ -n "$key" ] && cp "$cache/$key.o" "$2" 2>/dev/null; then touch -c "$cache/$key.o"; return 0; fi
+  fi
+  # shellcheck disable=SC2086
+  "$gcc" $flags -c "$1" -o "$2" 2> "$2.said" || { cat "$2.said" >&2; return 1; }
+  # A warning should show in every build, so what has one is not kept.
+  if [ -s "$2.said" ]; then cat "$2.said" >&2
+  elif [ -n "$key" ]; then cp "$2" "$cache/$key.$$" && mv "$cache/$key.$$" "$cache/$key.o"; fi
+}
+rm -rf objects
+mkdir objects
+objects= waiting= n=0
+for f in $inputs; do
+  case $f in
+    *.c)
+      n=$((n + 1))
+      object "$f" "objects/$n.o" &
+      waiting="$waiting $!" objects="$objects objects/$n.o" ;;
+    *) objects="$objects $f" ;;
+  esac
+done
+for p in $waiting; do wait "$p" || failed=1; done
+[ -z "${failed:-}" ] || exit 1
+[ -z "$cache" ] || find "$cache" -type f -mtime +30 -delete 2>/dev/null || true
+
+# shellcheck disable=SC2086 # flags, objects and pack are lists
+"$gcc" $flags $objects -L"$sdk/libs/libnds/lib" -L"$sdk/libs/dswifi/lib" -L"$sdk/libs/maxmod/lib" \
   -Wl,--gc-sections -Wl,--start-group -ldswifi9 -lmm9 -lnds9 -lc -Wl,--end-group -o "$1.elf"
 "$sdk/tools/ndstool/ndstool" -c "$1.nds" -9 "$1.elf" -7 "$arm7" -b "$icon" "$banner" $pack > /dev/null
