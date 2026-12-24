@@ -17,6 +17,7 @@ static void keep_shot(int number);       // nds.Log.shot, and the frame is on th
 static const char *folder; // where the core keeps its files, such as the SD card
 static bool verbose;       // say what the core says
 static int frame;          // frames the console has run
+static bool live;          // today's date and the internet, through this computer
 
 // ---- the core's settings ----
 
@@ -31,6 +32,13 @@ static const char *const options[][2] = {
     {"melonds_start_time_absolute_month", "1"}, {"melonds_start_time_absolute_day", "1"},
     {"melonds_start_time_absolute_hour", "12"}, {"melonds_start_time_absolute_minute", "0"},
     {"melonds_start_time_absolute_second", "0"},
+};
+
+// Its Wi-Fi is an open network, already in the console's settings.
+static const char *const live_options[][2] = {
+    {"melonds_start_time_mode", "real"}, {"melonds_network_mode", "indirect"}, {"melonds_firmware_wfc_dns", "10.64.64.2"},
+    {"melonds_homebrew_sync_sdcard_to_host", "enabled"}, // or it does not read the folder of the card
+    {"melonds_mic_input", "noise"}, {"melonds_mic_input_active", "always"}, // HTTPS makes its keys from it
 };
 
 // ---- controls ----
@@ -73,6 +81,8 @@ static bool on_environment(unsigned what, void *data) {
         v->value = NULL;
         for (size_t i = 0; i < sizeof options / sizeof *options; i++)
             if (!strcmp(options[i][0], v->key)) v->value = options[i][1];
+        for (size_t i = 0; live && i < sizeof live_options / sizeof *live_options; i++)
+            if (!strcmp(live_options[i][0], v->key)) v->value = live_options[i][1];
         return v->value != NULL;
     }
     case 17: *(bool *)data = false; return true;

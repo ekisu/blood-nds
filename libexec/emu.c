@@ -1,4 +1,6 @@
 // nds-emu ROM OUTDIR SECONDS [TEST|-] [SCRIPT] : run a ROM as fast as this computer can, without a window.
+// nds-emu ROM OUTDIR SECONDS live CARD : run it at a real DS's pace, with today's date, the internet and a
+// copy of the folder CARD as its SD card. Standard input plays: the lines of a script without their FRAME.
 //
 // The game's log goes to standard output and its screens to OUTDIR. SECONDS is time on the console.
 // Exits 0 when the game returned 0 or was still showing frames at the end of SECONDS, 1 when it
@@ -6,7 +8,10 @@
 #define _GNU_SOURCE
 #include "emulator.h"
 
+#include <fcntl.h>
 #include <strings.h>
+#include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 #define RATE 59.8261
@@ -35,27 +40,34 @@ typedef struct { int from, to, x, y; uint32_t keys; bool shot; } Step;
 static Step steps[1024];
 static int step_count;
 
-// A script has one step per line: `FRAME KEY FRAMES`, `FRAME touch X Y FRAMES` or `FRAME shot`.
+// Read `KEY FRAMES`, `touch X Y FRAMES` or `shot`.
+static bool read_step(const char *line, Step *s) {
+    char what[16];
+    int at = 0, length = 0;
+    bool good = sscanf(line, "%15s %n", what, &at) == 1;
+    if (good && !strcasecmp(what, "shot")) s->shot = true;
+    else if (good && !strcasecmp(what, "touch"))
+        good = sscanf(line + at, "%d %d %d", &s->x, &s->y, &length) == 3 && s->x >= 0 && s->x < 256 && s->y >= 0 && s->y < 192;
+    else if (good) {
+        good = sscanf(line + at, "%d", &length) == 1;
+        for (int i = 0; i < 12; i++) if (!strcasecmp(what, key_names[i])) s->keys = 1u << i;
+        good = good && s->keys;
+    }
+    s->to = s->from + length;
+    return good;
+}
+
+// A script has one step per line, after the frame it starts in.
 static bool read_script(const char *path) {
     FILE *f = fopen(path, "r");
     if (!f) { fprintf(stderr, "nds-emu: cannot read %s\n", path); return false; }
-    char line[256], what[16];
+    char line[256];
     for (int n = 1; fgets(line, sizeof line, f); n++) {
         line[strcspn(line, "#\n")] = 0;
         Step s = {.x = -1};
-        int at = 0, length = 0;
+        int at = 0;
         if (line[strspn(line, " \t\r")] == 0) continue;
-        bool good = sscanf(line, "%d %15s %n", &s.from, what, &at) == 2 && step_count < 1024;
-        if (good && !strcasecmp(what, "shot")) s.shot = true;
-        else if (good && !strcasecmp(what, "touch"))
-            good = sscanf(line + at, "%d %d %d", &s.x, &s.y, &length) == 3 && s.x >= 0 && s.x < 256 && s.y >= 0 && s.y < 192;
-        else if (good) {
-            good = sscanf(line + at, "%d", &length) == 1;
-            for (int i = 0; i < 12; i++) if (!strcasecmp(what, key_names[i])) s.keys = 1u << i;
-            good = good && s.keys;
-        }
-        if (!good) { fprintf(stderr, "nds-emu: %s:%d: want FRAME KEY FRAMES, FRAME touch X Y FRAMES or FRAME shot\n", path, n); fclose(f); return false; }
-        s.to = s.from + length;
+        if (sscanf(line, "%d %n", &s.from, &at) != 1 || step_count == 1024 || !read_step(line + at, &s)) { fprintf(stderr, "nds-emu: %s:%d: want FRAME KEY FRAMES, FRAME touch X Y FRAMES or FRAME shot\n", path, n); fclose(f); return false; }
         steps[step_count++] = s;
     }
     fclose(f);
@@ -73,17 +85,76 @@ static void play_script(void) {
     }
 }
 
+// ---- live ----
+
+// Steps that start now, from standard input. Those that are over make room.
+static void hear_steps(void) {
+    static char line[256];
+    static size_t length;
+    char c;
+    while (read(0, &c, 1) == 1) {
+        if (c != '\n') { if (length < sizeof line - 1) line[length++] = c; continue; }
+        line[length] = 0;
+        length = 0;
+        if (line[strspn(line, " \t\r")] == 0) continue;
+        int kept = 0;
+        for (int i = 0; i < step_count; i++) if (steps[i].to > frame) steps[kept++] = steps[i];
+        step_count = kept;
+        Step s = {.x = -1, .from = frame};
+        if (step_count < 1024 && read_step(line, &s)) steps[step_count++] = s;
+        else fprintf(stderr, "nds-emu: want KEY FRAMES, touch X Y FRAMES or shot, not: %s\n", line);
+    }
+}
+
+// Wait until this frame's moment. A computer that fell behind does not run after the lost time.
+static void keep_pace(void) {
+    static struct timespec next;
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    double late = (now.tv_sec - next.tv_sec) + (now.tv_nsec - next.tv_nsec) / 1e9;
+    if (late > 0.25) next = now;
+    next.tv_nsec += (long)(1e9 / RATE);
+    if (next.tv_nsec >= 1000000000) { next.tv_nsec -= 1000000000; next.tv_sec++; }
+    clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &next, NULL);
+}
+
+// The core makes the SD card from this folder.
+static const char *card_from;
+static int copy_one(const char *path, const struct stat *s, int kind, struct FTW *at) {
+    (void)at;
+    char to[4096];
+    if (snprintf(to, sizeof to, "%s/melonDS DS/dldi_sd_card%s", folder, path + strlen(card_from)) >= (int)sizeof to) return 1;
+    if (kind == FTW_D) return mkdir(to, 0700);
+    if (kind != FTW_F) return 1;
+    int from = open(path, O_RDONLY), into = open(to, O_WRONLY | O_CREAT | O_EXCL, 0600);
+    off_t left = s->st_size;
+    while (from >= 0 && into >= 0 && left > 0) {
+        ssize_t n = copy_file_range(from, NULL, into, NULL, left, 0);
+        if (n <= 0) break;
+        left -= n;
+    }
+    close(from);
+    close(into);
+    return left != 0;
+}
+static bool copy_card(void) {
+    char path[1024];
+    snprintf(path, sizeof path, "%s/melonDS DS", folder);
+    return mkdir(path, 0700) == 0 && nftw(card_from, copy_one, 8, 0) == 0;
+}
+
 static int fail(const char *why) { fprintf(stderr, "nds-emu: %s\n", why); return 2; }
 
 int main(int argc, char **argv) {
-    if (argc < 4) return fail("usage: nds-emu ROM OUTDIR SECONDS [TEST|-] [SCRIPT]");
+    if (argc < 4) return fail("usage: nds-emu ROM OUTDIR SECONDS [TEST|-] [SCRIPT], or live CARD");
     out = argv[2];
     verbose = getenv("NDS_EMU_VERBOSE") != NULL;
     said = dup(1);
     if (!verbose && !freopen("/dev/null", "w", stdout)) return fail("no /dev/null");
     int limit = (int)(atof(argv[3]) * RATE);
-    bool testing = argc > 4 && strcmp(argv[4], "-");
-    if (argc > 5 && !read_script(argv[5])) return 2;
+    live = argc > 5 && !strcmp(argv[4], "live");
+    bool testing = argc > 4 && !live && strcmp(argv[4], "-");
+    if (argc > 5 && !live && !read_script(argv[5])) return 2;
     char path[1024];
     snprintf(path, sizeof path, "%s/out.log", out);
     log_file = fopen(path, "w");
@@ -92,6 +163,11 @@ int main(int argc, char **argv) {
     folder = mkdtemp(card);
     if (!folder) return fail("no temporary folder");
 
+    if (live) {
+        card_from = argv[5];
+        fcntl(0, F_SETFL, fcntl(0, F_GETFL) | O_NONBLOCK);
+        if (!copy_card()) { remove_folder(folder); return fail("cannot copy the folder of the SD card"); }
+    }
     const char *problem = console_on(NDS_EMU_CORE, argv[1]);
     if (problem) { remove_folder(folder); return fail(problem); }
     if (testing) box->test = atoi(argv[4]);
@@ -99,12 +175,16 @@ int main(int argc, char **argv) {
     uint32_t shown = 0;
     int last = 0;
     while (frame < limit && box->state == EMU_RUNNING) {
-        if (step_count) play_script();
+        if (live) { keep_pace(); hear_steps(); }
+        if (step_count || live) play_script();
         run_frame();
         answer();
         if (box->frames != shown) { shown = box->frames; last = frame; }
         for (int i = 0; i < step_count; i++)
-            if (steps[i].shot && steps[i].from == frame) save_as("frame", frame);
+            if (steps[i].shot && steps[i].from == frame) {
+                save_as("frame", frame);
+                if (live) dprintf(said, "saved frame-%d.png\n", frame);
+            }
         frame++;
     }
     int state = box->state, code = box->code;

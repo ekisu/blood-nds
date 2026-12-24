@@ -21,6 +21,9 @@ usage: blood-nds COMMAND
   emu run [SECONDS] [SCRIPT]
                           run the game on an emulated DS as fast as this computer can, without a
                           window; SCRIPT plays keys and stylus
+  emu live CARD [SECONDS]
+                          run it at a DS's own speed, with today's date, the internet and a copy of the
+                          folder CARD as its SD card; standard input plays: "A 10", "touch 60 140 5", "shot"
   run                     build and open it in melonDS or DeSmuME
   send HOST:PORT [DIR]    build and copy it to a DS running an FTP server
   lab install HOST:PORT   put the lab app on a DSi running an FTP server
@@ -178,19 +181,25 @@ need_ds_game() {
 }
 
 emu() {
-  local verb=${1:-} seconds=60 script=- out=build/emu status=0
+  local verb=${1:-} seconds=60 script=- card= out=build/emu status=0
   shift || true
-  [ "$verb" = run ] || die "usage: blood-nds emu run [SECONDS] [SCRIPT]"
+  case $verb in
+    run) ;;
+    live)
+      [ -d "${1:-}" ] || die "usage: blood-nds emu live CARD [SECONDS], where CARD is a folder"
+      card=$(realpath "$1"); shift ;;
+    *) die "usage: blood-nds emu run [SECONDS] [SCRIPT] | emu live CARD [SECONDS]" ;;
+  esac
   if [ $# -gt 0 ] && [[ $1 =~ ^[0-9]{1,5}$ ]]; then seconds=$1; shift; fi
-  if [ $# -gt 0 ]; then [ -f "$1" ] || die "no script at $1"; script=$(realpath "$1"); shift; fi
-  [ $# -eq 0 ] || die "usage: blood-nds emu run [SECONDS] [SCRIPT]"
+  if [ -z "$card" ] && [ $# -gt 0 ]; then [ -f "$1" ] || die "no script at $1"; script=$(realpath "$1"); shift; fi
+  [ $# -eq 0 ] || die "usage: blood-nds emu run [SECONDS] [SCRIPT] | emu live CARD [SECONDS]"
   enter_game
   need_emu
   need_ds_game
   emulated=1 name=$name-emu build
   rm -rf "$out"; mkdir -p "$out"
-  if [ "$script" = - ]; then set --; else set -- "$script"; fi
-  "$BLOOD_NDS_EMU/bin/nds-emu" "build/$name-emu.nds" "$out" "$seconds" - "$@" || status=$?
+  if [ -n "$card" ]; then set -- live "$card"; elif [ "$script" = - ]; then set --; else set -- - "$script"; fi
+  "$BLOOD_NDS_EMU/bin/nds-emu" "build/$name-emu.nds" "$out" "$seconds" "$@" || status=$?
   [ "$status" -gt 1 ] || echo "saved  $out"
   return "$status"
 }
