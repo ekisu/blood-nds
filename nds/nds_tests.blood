@@ -125,6 +125,88 @@ test "fake files come and go" {
     }
 }
 
+priv fn opens(path: str) -> bool needs { Files } {
+    match Files.open(path) { .Some(f) => { Files.close(move f); true }, .None => false }
+}
+
+test "a file stays open for reads anywhere in it" {
+    provide { FakeDevice } {
+        assert Files.write("/pack", b"0123456789")
+        let .Some(f) = Files.open("/pack") else { assert false; return }
+        let some: [u8; 4] = [0u8; 4]
+        assert Files.read_at(f, 7u32, mut some) == 3u32 && some[0..3].to_vec() == b"789".to_vec()
+        assert Files.read_at(f, 1u32, mut some) == 4u32 && some[0..4].to_vec() == b"1234".to_vec()
+        assert Files.read_at(f, 99u32, mut some) == 0u32
+        let two: [u16; 2] = [0u16; 2]
+        assert Files.read_pixels(f, 7u32, mut two) == 1u32 && two[0] == 14391u16
+        Files.close(move f)
+        assert !opens("/none")
+    }
+}
+
+test "eight files can be open, and closing one makes room" {
+    provide { FakeDevice } {
+        assert Files.write("/pack", b"x")
+        let all: Vec<Opened> = Vec.new_linear<Opened>()
+        for _ in 0..8 {
+            let .Some(f) = Files.open("/pack") else { break }
+            all.push_linear(move f)
+        }
+        assert all.len() == 8 && !opens("/pack")
+        all.drain_with { move f => Files.close(move f) }
+        assert opens("/pack")
+    }
+}
+
+test "pasting cuts, skips holes and stays inside both lists" {
+    provide { FakeDevice } {
+        // Two pictures of 2x2 side by side; the second has a hole.
+        let sheet: [u16; 8] = [32769u16, 32770u16, 32773u16, 0u16, 32771u16, 32772u16, 32775u16, 32776u16]
+        let to: [u16; 9] = [9u16; 9]
+        Pixels.paste(sheet, Cut { wide: 4i32, x: 2i32, w: 2i32, h: 2i32 }, mut to, 3i32, 1i32, 0i32)
+        assert to == [9u16, 32773u16, 9u16, 9u16, 32775u16, 32776u16, 9u16, 9u16, 9u16]
+        Pixels.paste(sheet, Cut { wide: 4i32, w: 2i32, h: 2i32 }, mut to, 3i32, -1i32, 2i32)
+        assert to == [9u16, 32773u16, 9u16, 9u16, 32775u16, 32776u16, 32770u16, 9u16, 9u16]
+        // The cut goes past the sheet, and the sizes are nonsense.
+        Pixels.paste(sheet, Cut { wide: 4i32, x: 3i32, y: 1i32, w: 2147483647i32, h: 2147483647i32 }, mut to, 3i32, 2i32, 0i32)
+        assert to[2] == 32776u16 && to[3] == 9u16
+        let same = to
+        for wide in [-1i32, 0i32, 3i32] { Pixels.paste(sheet, Cut { wide, x: -2147483647i32, w: 2i32, h: 2i32 }, mut to, wide, 0i32, 0i32) }
+        assert to == same
+        Canvas.paste(sheet, Cut { wide: 4i32, w: 4i32, h: 2i32 }, 0i32, 0i32) // closed
+        Canvas.open()
+        Canvas.paste(sheet, Cut { wide: 4i32, w: 4i32, h: 2i32 }, 254i32, 191i32)
+        assert FakeScreen.pixel(254i32, 191i32) == .Some(1u32) && FakeScreen.pixel(255i32, 191i32) == .Some(2u32)
+        assert Color { r: 1u32, g: 0u32, b: 0u32 }.solid() == 32769u16
+    }
+}
+
+test "inflate unpacks what zlib packed" {
+    let packed: [u8; 30] = [43u8, 201u8, 72u8, 85u8, 40u8, 44u8, 205u8, 76u8, 206u8, 86u8, 200u8, 203u8, 204u8, 203u8, 74u8, 212u8, 81u8, 40u8, 193u8, 38u8, 80u8, 156u8, 147u8, 95u8, 174u8, 144u8, 159u8, 151u8, 10u8, 0u8]
+    let out: [u8; 64] = [0u8; 64]
+    assert inflate(packed, mut out) == .Some(46)
+    assert out[0..46].to_vec() == b"the quick ninja, the quick ninja, the slow one".to_vec()
+    assert inflate(packed[0..29], mut out) is .None // stops early
+    assert inflate(packed, mut out[0..45]) is .None // no room
+    assert inflate(packed, mut out[0..46]) == .Some(46)
+    assert inflate(b"\x01\x03\x00\xfc\xffabcmore", mut out) == .Some(3) && out[0..3].to_vec() == b"abc".to_vec() // stored
+    assert inflate(b"\x01\x03\x00\xfc\xfeabc", mut out) is .None // damaged
+    assert inflate(b"", mut out) is .None
+}
+
+test "inflate never leaves its lists, whatever comes" (seed: u64) {
+    let x = seed.wrapping_mul(6364136223846793005u64).wrapping_add(1442695040888963407u64)
+    let out: [u8; 300] = [0u8; 300]
+    for _ in 0..200 {
+        let data: Vec<u8> = Vec.new()
+        for _ in 0..60 { x = x ^ (x << 13u64); x = x ^ (x >> 7u64); x = x ^ (x << 17u64); data.push((x >> 32u64).to_u8()) }
+        for kind in [0u8, 2u8, 4u8] { // each kind of block
+            data[0] = (data[0] & 248u8) | kind | 1u8
+            let _ = inflate(data, mut out)
+        }
+    }
+}
+
 test "the fake network serves pages and carries bytes" {
     provide { FakeDevice } {
         FakeNetControl.serve("http://pc/hi", 200u32, b"hello")

@@ -153,6 +153,76 @@ priv fn drawing() needs { nds.Game, nds.Canvas, nds.Clock, Tally } {
     nds.Text.clear_on(.Bottom)
 }
 
+/// What `packed/map.z` holds, which zlib packed: tile numbers of two bytes, as a map has them.
+priv fn map_bytes(count: u32) -> Vec<u8> {
+    let all: Vec<u8> = Vec.new()
+    let x = 1u32
+    while all.len() < count.to_u64() {
+        x = x.wrapping_mul(1103515245u32).wrapping_add(12345u32)
+        let run = 1u32 + (x >> 16u32) % 3u32
+        for _ in 0u32..run { all.push(((x >> 20u32) % 37u32).to_u8()); all.push(17u8) }
+    }
+    all[0..count.to_u64()].to_vec()
+}
+
+/// A view of 15 by 11 tiles in three layers, as a game with loaded pictures puts it together: tiles from
+/// a file into a list, and the list on the canvas.
+priv fn pictures() needs { nds.Game, nds.Device, nds.Canvas, nds.Pixels, Tally } {
+    let sheet: Vec<u16> = Vec.filled<u16>(32768, 0u16) // 128 tiles of 16x16, one after another
+    for tile in 0u32..128u32 { for y in 0u32..16u32 { for x in 0u32..16u32 {
+        let hole = tile >= 64u32 && (x * x + y * y + tile) % 3u32 == 0u32
+        sheet[(tile * 256u32 + y * 16u32 + x).to_u64()] = if hole { 0u16 } else { rgb(tile / 4u32, y * 2u32, x * 2u32).solid() }
+    } } }
+    nds.Canvas.open()
+    let view: Vec<u16> = Vec.filled<u16>(272 * 192, 0u16) // one more tile each way, to scroll
+    let start = nds.Clock.micros()
+    for layer in 0i32..3i32 { for y in 0i32..11i32 { for x in 0i32..15i32 {
+        let n = x * 7i32 + y * 13i32 + layer * 5i32
+        let tile = if layer == 0i32 { n % 4i32 } else { 64i32 + n % 64i32 }
+        nds.Pixels.paste(sheet, nds.Cut { wide: 16i32, y: tile * 16i32, w: 16i32, h: 16i32 }, mut view, 272i32, x * 16i32, y * 16i32)
+    } } }
+    let made = nds.Clock.micros()
+    nds.Canvas.paste(view, nds.Cut { wide: 272i32, w: 240i32, h: 176i32 }, 8i32, 8i32)
+    let shown = nds.Clock.micros()
+    nds.Canvas.paste(view, nds.Cut { wide: 272i32, x: 1i32, w: 240i32, h: 176i32 }, 8i32, 8i32)
+    let aside = nds.Clock.micros()
+    nds.Log.line("us 495 tiles into a list ${made - start}")
+    nds.Log.line("us the list on the canvas ${shown - made}")
+    nds.Log.line("us the same one pixel aside ${aside - shown}")
+    wait(3u32)
+    nds.Canvas.close()
+
+    let bytes: Vec<u8> = Vec.filled<u8>(200000, 0u8)
+    for i in 0u32..200000u32 { bytes[i.to_u64()] = (i / 512u32 + i).to_u8() }
+    if nds.Files.write("/blood-suite.bin", bytes) {
+        let tile: [u16; 256] = [0u16; 256]
+        let good = true
+        let start = nds.Clock.micros()
+        for i in 0u32..64u32 { good = good && nds.Files.read_part("/blood-suite.bin", i * 197u32 % 390u32 * 512u32, 512u32).len() == 512 }
+        let middle = nds.Clock.micros()
+        match nds.Files.open("/blood-suite.bin") {
+            .Some(f) => {
+                for i in 0u32..64u32 {
+                    let at = i * 197u32 % 390u32
+                    good = good && nds.Files.read_pixels(f, at * 512u32, mut tile) == 256u32 && tile[0].to_u8() == at.to_u8()
+                }
+                nds.Files.close(move f)
+            }
+            .None => { good = false }
+        }
+        nds.Log.line("us 64 tiles from a file ${middle - start}")
+        nds.Log.line("us 64 tiles from an open file ${nds.Clock.micros() - middle}")
+        check("a file stays open", good && nds.Files.remove("/blood-suite.bin"))
+    }
+
+    let packed = nds.Files.read("nitro:/packed/map.z") ?? Vec.new()
+    let out: Vec<u8> = Vec.filled<u8>(4096, 0u8)
+    let before = nds.Clock.micros()
+    let n = nds.inflate(packed, mut out) ?? 0u64
+    nds.Log.line("us to inflate 4 KB ${nds.Clock.micros() - before}")
+    check("inflate", n == 4096 && out == map_bytes(4096u32))
+}
+
 /// 6 pictures of 32 KB for 3D: together they do not fit in the 128 KB of textures.
 priv fn posters() needs { nds.Game, nds.Device, nds.Space, Tally } {
     let all: [nds.Texture; 6] = [assets.TEXTURE_POSTER_0, assets.TEXTURE_POSTER_1, assets.TEXTURE_POSTER_2, assets.TEXTURE_POSTER_3, assets.TEXTURE_POSTER_4, assets.TEXTURE_POSTER_5]
@@ -297,6 +367,11 @@ priv fn storage() needs { nds.Game, nds.Device, Tally } {
     check("date", t.year >= 2000u32 && t.month >= 1u32 && t.month <= 12u32 && t.day >= 1u32 && t.day <= 31u32)
     nds.Log.line("dsi ${nds.Machine.is_dsi()} battery ${nds.Machine.battery()}")
     check("file in the ROM", (nds.Files.read("nitro:/words/hello.txt") ?? Vec.new()) == b"from the ROM\n".to_vec())
+    let word: [u8; 3] = [0u8; 3]
+    match nds.Files.open("nitro:/words/hello.txt") {
+        .Some(f) => { check("open in the ROM", nds.Files.read_at(f, 9u32, mut word) == 3u32 && word[0..3].to_vec() == b"ROM".to_vec()); nds.Files.close(move f) }
+        .None => check("open in the ROM", false),
+    }
     check("list in the ROM", nds.Files.list("nitro:/words") == [nds.Entry { name: "hello.txt", folder: false }])
     let _ = nds.Files.make_folder("/blood-suite")
     if !nds.Files.write("/blood-suite/a.txt", b"hello ") {
@@ -411,6 +486,7 @@ pub fn main() -> u8 {
         album()
         drawing()
         storage()
+        pictures()
         noise()
         if nds.Machine.is_dsi() { cameras(); network() }
         posters()

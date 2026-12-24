@@ -11,6 +11,30 @@ test "a pixel has the color that was drawn" {
     }
 }
 
+test "pasted pictures show on the canvas, holes and edges too" {
+    provide { nds.Console.Emulated } {
+        let (back, red) = (rgb(0u32, 0u32, 20u32), rgb(31u32, 0u32, 0u32))
+        nds.Canvas.open()
+        nds.Canvas.fill(0i32, 0i32, 256i32, 192i32, back)
+        // 40,000 rows of 16: more than a call to the console carries. The picture is in the last ones.
+        let sheet: Vec<u16> = Vec.filled<u16>(640000, 0u16)
+        for i in 639744u64..640000u64 { if i % 16 != 5 { sheet[i] = red.solid() } }
+        let cut = nds.Cut { wide: 16i32, y: 39984i32, w: 16i32, h: 16i32 }
+        nds.Canvas.paste(sheet, cut, 100i32, 50i32)
+        nds.Canvas.paste(sheet, cut, 201i32, 50i32)
+        nds.Canvas.paste(sheet, cut, -8i32, -8i32)
+        nds.Canvas.paste(sheet, cut, 250i32, 186i32)
+        nds.Canvas.paste(sheet, cut, 256i32, 0i32)
+        nds.Canvas.paste(sheet, cut, 100i32, 2147483647i32)
+        let _ = nds.Frame.next()
+        for (x, y, color) in [(99u32, 50u32, back), (100u32, 50u32, red), (105u32, 60u32, back), (115u32, 65u32, red), (116u32, 65u32, back), (100u32, 66u32, back),
+            (201u32, 50u32, red), (206u32, 50u32, back), (216u32, 65u32, red), (217u32, 65u32, back),
+            (0u32, 0u32, red), (7u32, 7u32, red), (8u32, 7u32, back), (0u32, 8u32, back), (250u32, 186u32, red), (255u32, 191u32, back), (254u32, 191u32, red), (255u32, 0u32, back)] {
+            assert nds.Console.EmulatedControl.pixel(.Bottom, x, y) == color
+        }
+    }
+}
+
 test "every key arrives alone" {
     provide { nds.Console.Emulated } {
         for k in [nds.Key.A, nds.Key.B, nds.Key.Select, nds.Key.Start, nds.Key.Right, nds.Key.Left, nds.Key.Up, nds.Key.Down, nds.Key.R, nds.Key.L, nds.Key.X, nds.Key.Y] {
@@ -56,6 +80,7 @@ test "everything but the noise works from this computer" {
         album()
         drawing()
         storage()
+        pictures()
         posters()
         solid()
         assert Tally.missed() == 0u32

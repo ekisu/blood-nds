@@ -1,0 +1,221 @@
+/// Data packed with deflate, as in zip, gzip, PNG and many network protocols.
+namespace nds
+
+/// A code of up to this many bits is found with one look; longer ones are rare.
+priv const QUICK: u32 = 9u32
+priv const LONGEST: u32 = 15u32
+
+/// How to tell the symbols of a block apart.
+priv struct Codes {
+    /// For the next bits of the data, the symbol and the size of its code: `symbol << 4 | size`. 0 when
+    /// the code is longer or there is none.
+    quick: Vec<u16>
+    /// How many codes there are of each size.
+    count: [u32; 16]
+    /// The symbols in the order of their codes.
+    symbols: Vec<u16>
+}
+
+priv fn Codes.new() -> Codes { Codes { quick: Vec.filled<u16>(1u64 << QUICK.to_u64(), 0u16), count: [0u32; 16], symbols: Vec.filled<u16>(288, 0u16) } }
+
+/// Take the size of each symbol's code; 0 is a symbol that is not used. False when no such codes exist.
+@overflow(wrap)
+priv fn Codes.set(mut c: Codes, sizes: [u8], lengths: bool) -> bool {
+    for i in 0u32..16u32 { c.count[i.to_u64()] = 0u32 }
+    for i in 0u32..c.quick.len().to_u32() { c.quick[i.to_u64()] = 0u16 }
+    let most = 0u32
+    for s in sizes {
+        c.count[(s & 15u8).to_u64()] += 1u32
+        if s.to_u32() > most { most = s.to_u32() }
+    }
+    c.count[0] = 0u32
+    let starts: [u32; 16] = [0u32; 16] // where the symbols of each size start
+    let next: [u32; 16] = [0u32; 16] // the next code of each size
+    let left = 1i32
+    let code = 0u32
+    for size in 1u32..16u32 {
+        let n = c.count[size.to_u64()]
+        left = left * 2i32 - n.to_i32()
+        if left < 0i32 { return false } // more codes than there can be
+        next[size.to_u64()] = code
+        code = (code + n) * 2u32
+        if size < 15u32 { starts[size.to_u64() + 1] = starts[size.to_u64()] + n }
+    }
+    // Some may be missing only when there is no code at all, or a single one of one bit.
+    if left > 0i32 && (lengths || most > 1u32) { return false }
+    for symbol in 0u32..sizes.len().to_u32() {
+        let size = sizes[symbol.to_u64()].to_u32()
+        if size == 0u32 { continue }
+        c.symbols[starts[size.to_u64()].to_u64()] = symbol.to_u16()
+        starts[size.to_u64()] += 1u32
+        let code = next[size.to_u64()]
+        next[size.to_u64()] = code + 1u32
+        if size > QUICK { continue }
+        // Codes come from their highest bit on, and everything else from the lowest.
+        let at = 0u32
+        for _ in 0u32..size { at = (at << 1u32) | (code & 1u32); code = code >> 1u32 }
+        while at < 1u32 << QUICK {
+            c.quick[at.to_u64()] = ((symbol << 4u32) | size).to_u16()
+            at += 1u32 << size
+        }
+    }
+    true
+}
+
+/// The data as a row of bits, the lowest of each byte first.
+priv struct Bits {
+    /// The next byte to take.
+    at: u32
+    /// Bits taken and not used yet, and how many.
+    held: u32
+    n: u32
+    /// Bytes past the end of the data, which count as 0.
+    past: u32
+}
+
+/// Have at least 25 bits.
+@overflow(wrap) @inline(always)
+priv fn Bits.fill(mut b: Bits, data: [u8]) {
+    while b.n <= 24u32 {
+        if b.at < data.len().to_u32() { b.held |= data[b.at.to_u64()].to_u32() << b.n; b.at += 1u32 } else { b.past += 1u32 }
+        b.n += 8u32
+    }
+}
+/// Whether bits from past the end were used.
+@overflow(wrap) @inline(always)
+priv fn Bits.over(b: Bits) -> bool { b.past * 8u32 > b.n }
+/// The next `n` bits, up to 16.
+@overflow(wrap) @inline(always)
+priv fn Bits.take(mut b: Bits, n: u32) -> u32 {
+    let v = b.held & ((1u32 << n) - 1u32)
+    b.held = b.held >> n
+    b.n -= n
+    v
+}
+/// What a code that does not exist gives.
+priv const NONE: u32 = 65535u32
+@overflow(wrap) @inline(always)
+priv fn Bits.symbol(mut b: Bits, c: Codes) -> u32 {
+    let e = c.quick[(b.held & ((1u32 << QUICK) - 1u32)).to_u64()].to_u32()
+    if e == 0u32 { return b.long_symbol(c) }
+    let _ = b.take(e & 15u32)
+    e >> 4u32
+}
+@overflow(wrap) @inline(never)
+priv fn Bits.long_symbol(mut b: Bits, c: Codes) -> u32 {
+    let code = 0u32
+    let first = 0u32
+    let before = 0u32
+    for size in 1u32..LONGEST + 1u32 {
+        code = (code << 1u32) | b.take(1u32)
+        let n = c.count[size.to_u64()]
+        first = first << 1u32
+        if code - first < n { return c.symbols[(before + code - first).to_u64()].to_u32() }
+        before += n
+        first += n
+    }
+    NONE
+}
+
+/// Unpack raw deflate, without the header of a zlib or gzip file, into `out`, and return how many bytes
+/// it made. `.None` when the data is damaged, stops early or needs more room than `out` has. What
+/// comes after the end of the packed data is ignored. It is safe with data from anywhere.
+@overflow(wrap)
+pub fn inflate(data: [u8], mut out: [u8]) -> Option<u64> {
+    let b = Bits { at: 0u32, held: 0u32, n: 0u32, past: 0u32 }
+    let (texts, distances) = (Codes.new(), Codes.new())
+    let sizes: [u8; 320] = [0u8; 320]
+    let made = 0u32
+    let room = out.len().to_u32()
+    while true {
+        b.fill(data)
+        let last = b.take(1u32)
+        let kind = b.take(2u32)
+        if kind == 0u32 {
+            // As it is, from the next whole byte on.
+            let _ = b.take(b.n & 7u32)
+            b.fill(data)
+            let count = b.take(16u32)
+            b.fill(data)
+            if b.take(16u32) != count ^ 65535u32 || b.over() { return .None }
+            let from = b.at - (b.n / 8u32 - b.past)
+            if count > data.len().to_u32() - from || count > room - made { return .None }
+            for i in 0u32..count { out[(made + i).to_u64()] = data[(from + i).to_u64()] }
+            made += count
+            b = Bits { at: from + count, held: 0u32, n: 0u32, past: 0u32 }
+        } else {
+            if kind == 1u32 {
+                for i in 0u32..288u32 { sizes[i.to_u64()] = if i < 144u32 { 8u8 } else if i < 256u32 { 9u8 } else if i < 280u32 { 7u8 } else { 8u8 } }
+                let _ = texts.set(sizes[0..288], false)
+                for i in 0u64..32u64 { sizes[i] = 5u8 }
+                let _ = distances.set(sizes[0..32], false)
+            } else if kind == 3u32 || !read_codes(data, mut b, mut sizes, mut texts, mut distances) { return .None }
+            while true {
+                b.fill(data)
+                let s = b.symbol(texts)
+                if s < 256u32 {
+                    if made >= room { return .None }
+                    out[made.to_u64()] = s.to_u8()
+                    made += 1u32
+                    if b.past > 4u32 { return .None }
+                    continue
+                }
+                if s == 256u32 { break }
+                if s > 285u32 { return .None }
+                let length = 258u32
+                if s < 265u32 { length = s - 254u32 } else if s < 285u32 {
+                    let more = (s - 261u32) >> 2u32
+                    length = ((4u32 + ((s - 261u32) & 3u32)) << more) + 3u32 + b.take(more)
+                }
+                b.fill(data)
+                let d = b.symbol(distances)
+                if d > 29u32 { return .None }
+                let back = d + 1u32
+                if d > 3u32 {
+                    let more = (d >> 1u32) - 1u32
+                    b.fill(data)
+                    back = ((2u32 + (d & 1u32)) << more) + 1u32 + b.take(more)
+                }
+                if back > made || length > room - made || b.over() { return .None }
+                for i in made..made + length { out[i.to_u64()] = out[(i - back).to_u64()] }
+                made += length
+            }
+        }
+        if b.over() { return .None }
+        if last == 1u32 { return .Some(made.to_u64()) }
+    }
+    .None
+}
+
+/// The order those sizes come in.
+priv const ORDER: [u8; 19] = [16u8, 17u8, 18u8, 0u8, 8u8, 7u8, 9u8, 6u8, 10u8, 5u8, 11u8, 4u8, 12u8, 3u8, 13u8, 2u8, 14u8, 1u8, 15u8]
+/// The codes of a block that brings its own. Their sizes are packed with a third set of codes.
+@overflow(wrap)
+priv fn read_codes(data: [u8], mut b: Bits, mut sizes: [u8], mut texts: Codes, mut distances: Codes) -> bool {
+    b.fill(data)
+    let text_count = b.take(5u32) + 257u32
+    let distance_count = b.take(5u32) + 1u32
+    let size_count = b.take(4u32) + 4u32
+    if text_count > 286u32 || distance_count > 30u32 { return false }
+    for i in 0u64..19u64 { sizes[i] = 0u8 }
+    for i in 0u32..size_count {
+        b.fill(data)
+        sizes[ORDER[i.to_u64()].to_u64()] = b.take(3u32).to_u8()
+    }
+    if !texts.set(sizes[0..19], true) { return false }
+    let total = text_count + distance_count
+    let i = 0u32
+    while i < total {
+        b.fill(data)
+        let s = b.symbol(texts)
+        if s < 16u32 { sizes[i.to_u64()] = s.to_u8(); i += 1u32; continue }
+        if s > 18u32 || (s == 16u32 && i == 0u32) { return false }
+        let again = if s == 16u32 { sizes[i.to_u64() - 1] } else { 0u8 }
+        let n = if s == 16u32 { 3u32 + b.take(2u32) } else if s == 17u32 { 3u32 + b.take(3u32) } else { 11u32 + b.take(7u32) }
+        if n > total - i { return false }
+        for _ in 0u32..n { sizes[i.to_u64()] = again; i += 1u32 }
+    }
+    // Without a code for the end, the block never ends.
+    if sizes[256] == 0u8 || b.over() { return false }
+    texts.set(sizes[0..text_count.to_u64()], false) && distances.set(sizes[text_count.to_u64()..total.to_u64()], false)
+}

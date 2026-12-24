@@ -91,7 +91,7 @@ sync_packages() {
   done
   # What nds.Console.Emulated is made of.
   "$home/libexec/calls" pc "$home/nds/hardware.blood" > build/gen/calls-pc.inc
-  for f in "$home"/nds/*.[ch] "$home/runtime/emu.h" build/gen/calls-pc.inc; do
+  for f in "$home"/nds/*.[ch] "$home/runtime/emu.h" "$home/runtime/pixels.h" build/gen/calls-pc.inc; do
     p=.nds/nds/$(basename "$f"); p=${p/calls-pc/calls}
     cmp -s "$f" "$p" || cat "$f" > "$p"
   done

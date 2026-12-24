@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "pixels.h"
 #include "runtime.h"
 
 #define SPRITES 128
@@ -658,6 +659,18 @@ void nds_canvas_pixels(s32 x, s32 y, s32 w, const u16 *pixels, u32 count) {
         pixels += n;
         count -= n;
     }
+}
+
+// Rows of 16-bit pixels where those without bit 15 are holes, into the canvas or another list. This
+// is what a game does hundreds of times a frame, so it runs from the fast memory.
+ITCM_CODE void nds_paste(const u16 *from, u32 count, s32 wide, s32 cx, s32 cy, s32 w, s32 h, u16 *to, u32 to_count, s32 to_wide, s32 x, s32 y) {
+    Paste p;
+    if (paste_clip(&p, from, count, wide, cx, cy, w, h, to, to_count, to_wide, x, y)) paste_rows(&p);
+}
+void nds_canvas_paste(const u16 *from, u32 count, s32 wide, s32 cx, s32 cy, s32 w, s32 h, s32 x, s32 y) {
+    if (!canvas_on || h <= 0 || y >= 192 || (s64)y + h <= 0) return;
+    s32 end = h > 192 - y ? 192 : y + h;
+    nds_paste(from, count, wide, cx, cy, w, h, canvas_rows(y < 0 ? 0 : y, end), 256 * 192, 256, x, y);
 }
 
 void video_frame(void) {

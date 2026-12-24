@@ -1,5 +1,7 @@
 // Files on the card, the clock, the console itself and its cameras.
 #include <dirent.h>
+#include <fat.h>
+#include <fcntl.h>
 #include <filesystem.h>
 #include <stdlib.h>
 #include <string.h>
@@ -54,6 +56,41 @@ u32 nds_file_write(const char *path, u32 len, const u8 *data, u32 size, u32 appe
     bool ok = fwrite(data, 1, size, f) == size;
     return fclose(f) == 0 && ok;
 }
+
+// Files that stay open. Without a table of where its parts are, going back in a file on the card
+// means following them all from the first one.
+#define PARTS_ROOM 4096
+static int open_files[8]; // descriptors plus one, or 0
+u32 nds_file_open(const char *path, u32 len) {
+    u32 at = 0;
+    while (at < 8 && open_files[at]) at++;
+    const char *p = at < 8 ? path_of(path, len) : NULL;
+    int f = p ? open(p, O_RDONLY) : -1;
+    if (f < 0) return 0;
+    // Without memory for the table, reads are only slower. The files of the game are all in its ROM.
+    if (strncmp(p, "nitro:", 6)) fatInitLookupCache(f, PARTS_ROOM);
+    else nitroFSInitLookupCache(PARTS_ROOM);
+    open_files[at] = f + 1;
+    return at + 1;
+}
+u32 nds_file_at(u32 file, u32 from, u8 *out, u32 room) {
+    int f = file && file <= 8 ? open_files[file - 1] - 1 : -1;
+    if (f < 0 || from > 0x7FFFFFFF || lseek(f, from, SEEK_SET) != (off_t)from) return 0;
+    u32 n = 0;
+    while (n < room) {
+        ssize_t got = read(f, out + n, room - n);
+        if (got <= 0) break;
+        n += got;
+    }
+    return n;
+}
+u32 nds_file_pixels(u32 file, u32 from, u16 *out, u32 room) { return nds_file_at(file, from, (u8 *)out, room * 2) / 2; }
+void nds_file_close(u32 file) {
+    if (!file || file > 8 || !open_files[file - 1]) return;
+    close(open_files[file - 1] - 1);
+    open_files[file - 1] = 0;
+}
+
 u32 nds_file_remove(const char *path, u32 len) { const char *p = path_of(path, len); return p && remove(p) == 0; }
 u32 nds_file_folder(const char *path, u32 len) { const char *p = path_of(path, len); return p && mkdir(p, 0777) == 0; }
 

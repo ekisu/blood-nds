@@ -62,7 +62,8 @@ test "right moves the hero" {
 | `nds.Video` | 128 sprites per screen: turn, scale, flip, half see-through; background color, one for all or each row, and fades |
 | `nds.Layer` | Three scrolling tile layers per screen, of any size, with tiles you can change. They bend row by row, and the back one can turn and scale |
 | `nds.Text` | 32x24 text on each screen |
-| `nds.Canvas` | Free pixels, boxes and lines on the bottom screen |
+| `nds.Canvas` | Free pixels, boxes, lines and pasted pictures on the bottom screen |
+| `nds.Pixels` | Put pictures together in memory, with holes and cut at the edges |
 | `nds.Surface` | Boxes and smooth text over the bottom screen or both; draws only what changed |
 | `nds.Space` | 3D on the bottom screen: camera, lights, textured models, loose triangles |
 | `nds.Sound` | One square-wave tone at a time |
@@ -70,14 +71,14 @@ test "right moves the hero" {
 | `nds.Stream` | Sound your program computes |
 | `nds.Mic` | Loudness and samples from the microphone |
 | `nds.Save` | One save of up to 4 KB, as `NAME.sav` on the flashcard |
-| `nds.Files` | Files and folders on the SD card, and the game's own at `nitro:/` |
+| `nds.Files` | Files and folders on the SD card, and the game's own at `nitro:/`. One can stay open for quick reads anywhere in it |
 | `nds.Memory` | Load a picture, texture or sound ahead of time and keep it |
 | `nds.Clock`, `nds.Machine` | Date, microseconds, battery, user name, DSi speed |
 | `nds.Camera` | The DSi's two cameras, onto the canvas |
 | `nds.Net` | Wi-Fi with the console's saved networks: HTTP, HTTPS, TCP both ways |
 | `nds.Log` | Notes and screenshots for you while developing |
 
-`nds.Keyboard` is a ready-made stylus keyboard. `nds/nds.blood` documents every call, and `tests/suite` uses them all. `nds.Fake` covers the picture, sound, save and log in tests; put `nds.FakeDevice` inside or around it for the rest.
+`nds.Keyboard` is a ready-made stylus keyboard, and `nds.inflate` unpacks deflate, the compression of zip, PNG and many protocols. `nds/nds.blood` documents every call, and `tests/suite` uses them all. `nds.Fake` covers the picture, sound, save and log in tests; put `nds.FakeDevice` inside or around it for the rest.
 
 `examples/breakout` is a complete small game, and `examples/timer` an interface made with `ui`.
 
@@ -95,6 +96,29 @@ test "right moves the hero" {
 | `assets/files/...` | `nitro:/...` | Anything, read with `nds.Files` while the game runs |
 
 The build says what to change when a file does not fit these rules.
+
+### Pictures loaded while the game runs
+
+A game with more art than fits in memory, or made of files from elsewhere, keeps pictures in lists of 16-bit pixels: a `nds.Color.solid` for each point, and 0 for a hole. With tiles of 16x16, one after another in a file:
+
+```blood
+let .Some(file) = nds.Files.open("/tiles.bin") else { return }
+let tile: [u16; 256] = [0u16; 256]
+let _ = nds.Files.read_pixels(file, n * 512u32, mut tile)      // tile n, straight from the card
+nds.Canvas.paste(tile, nds.Cut { wide: 16i32, w: 16i32, h: 16i32 }, x, y)
+nds.Files.close(move file)
+```
+
+A `nds.Cut` picks one picture of a longer list, so tiles that are used often can wait in one sheet. To scroll, put them together with `nds.Pixels.paste` in a list bigger than the screen, and paste the part in view on the canvas. An emulated DS at 67 MHz takes:
+
+| | |
+| --- | --- |
+| 495 tiles of 16x16, a third of the pixels of most being holes, into a list | 14.5 ms |
+| 240x176 pixels of that list, on the canvas | 2.8 ms, or 7 when it moves by an odd number of pixels |
+| 64 tiles of 512 bytes from a card, with the file open | 7.8 ms, and 27 with `read_part` |
+| 4 KB out of `nds.inflate`, from 1.4 KB | 4.4 ms |
+
+`cd tests/suite && ../../bin/blood-nds emu run` measures them again. A DSi's processor is twice as fast and has a cache, but its card is a real one, so measure there what matters.
 
 ## Settings
 

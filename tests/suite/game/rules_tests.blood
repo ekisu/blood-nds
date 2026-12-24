@@ -46,6 +46,66 @@ priv fn rules_of_tiles() needs { nds.Layer } {
     assert nds.Layer.tile(.Bottom, 1u32, 3i32, 4i32) == 0u32
 }
 
+priv fn opens(path: str) -> bool needs { nds.Files } {
+    match nds.Files.open(path) { .Some(f) => { nds.Files.close(move f); true }, .None => false }
+}
+
+priv fn rules_of_open_files() needs { nds.Files } {
+    let data: Vec<u8> = Vec.new()
+    for i in 0u32..5000u32 { data.push((i * 7u32 % 251u32).to_u8()) }
+    assert nds.Files.write("/pack", data)
+    let .Some(f) = nds.Files.open("/pack") else { assert false; return }
+    let some: [u8; 700] = [0u8; 700]
+    for start in [4000u32, 1u32, 511u32, 0u32, 2049u32, 4300u32] {
+        assert nds.Files.read_at(f, start, mut some) == 700u32
+        assert some[0..700].to_vec() == data[start.to_u64()..start.to_u64() + 700].to_vec()
+    }
+    assert nds.Files.read_at(f, 4990u32, mut some) == 10u32 && some[9] == data[4999]
+    assert nds.Files.read_at(f, 5000u32, mut some) == 0u32 && nds.Files.read_at(f, 4000000000u32, mut some) == 0u32
+    let pixels: [u16; 3] = [0u16; 3]
+    assert nds.Files.read_pixels(f, 333u32, mut pixels) == 3u32
+    assert pixels[2] == data[337].to_u16() | (data[338].to_u16() << 8u16)
+    assert nds.Files.read_pixels(f, 4997u32, mut pixels) == 1u32
+    // This one takes a place, so seven more fit.
+    let more: Vec<nds.Opened> = Vec.new_linear<nds.Opened>()
+    for _ in 0..7 { let .Some(o) = nds.Files.open("/pack") else { break }; more.push_linear(move o) }
+    assert more.len() == 7 && !opens("/pack")
+    more.drain_with { move o => nds.Files.close(move o) }
+    assert nds.Files.read_at(f, 0u32, mut some) == 700u32
+    nds.Files.close(move f)
+    assert opens("/pack") && !opens("/none") && nds.Files.remove("/pack") && !opens("/pack")
+}
+
+/// The picture that pasting leaves in a list. The numbers are the same on every console.
+priv fn rules_of_pasting() needs { nds.Pixels } {
+    let sheet: Vec<u16> = Vec.new()
+    for i in 0u32..35u32 { sheet.push(if i % 3u32 == 0u32 { i.to_u16() } else { (32768u32 + i).to_u16() }) }
+    let to: Vec<u16> = Vec.filled<u16>(63, 9u16) // 9 wide, 7 tall
+    // Every place around the list, for boxes that also leave the sheet of 7 by 5. The slow way says what is right.
+    for y in -4i32..9i32 { for x in -6i32..11i32 { for from in -2i32..4i32 {
+        let cut = nds.Cut { wide: 7i32, x: from, y: from / 2i32, w: 6i32, h: 4i32 }
+        let want: Vec<u16> = to.clone()
+        for r in 0i32..4i32 { for c in 0i32..6i32 {
+            let (sx, sy, tx, ty) = (cut.x + c, cut.y + r, x + c, y + r)
+            if sx < 0i32 || sx >= 7i32 || sy < 0i32 || sy >= 5i32 || tx < 0i32 || tx >= 9i32 || ty < 0i32 || ty >= 7i32 { continue }
+            let p = sheet[(sy * 7i32 + sx).to_u64()]
+            if p >= 32768u16 { want[(ty * 9i32 + tx).to_u64()] = p }
+        } }
+        nds.Pixels.paste(sheet, cut, mut to, 9i32, x, y)
+        assert to == want
+        if x % 4i32 == 0i32 { for i in 0u64..63u64 { to[i] = 9u16 } }
+    } } }
+    let same = to.clone()
+    let far = 2147483647i32
+    for n in [0i32, -1i32, -far, far] {
+        nds.Pixels.paste(sheet, nds.Cut { wide: 7i32, w: n, h: if n > 0i32 { -n } else { n } }, mut to, 9i32, 0i32, 0i32)
+        nds.Pixels.paste(sheet, nds.Cut { wide: 7i32, x: n, y: n, w: far, h: far }, mut to, 9i32, n, 7i32)
+        nds.Pixels.paste(sheet, nds.Cut { wide: 7i32, w: far, h: far }, mut to, if n > 0i32 { 0i32 } else { n }, 0i32, 0i32)
+        nds.Pixels.paste([], nds.Cut { wide: 7i32, w: far, h: far }, mut to, 9i32, 0i32, 0i32)
+    }
+    assert to == same
+}
+
 test "the fake console keeps the rules" {
     provide { nds.Fake([FIRST]) } {
         provide { nds.FakeDevice } {
@@ -53,6 +113,8 @@ test "the fake console keeps the rules" {
             rules_of_input(first, nds.Frame.next())
             rules_of_saves()
             rules_of_files()
+            rules_of_open_files()
+            rules_of_pasting()
             rules_of_tiles()
         }
     }
@@ -66,6 +128,8 @@ test "an emulated DS keeps the rules" {
         rules_of_input(first, nds.Frame.next())
         rules_of_saves()
         rules_of_files()
+        rules_of_open_files()
+        rules_of_pasting()
         rules_of_tiles()
     }
 }

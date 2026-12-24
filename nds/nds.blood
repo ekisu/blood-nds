@@ -66,6 +66,14 @@ pub struct Color { pub r: u32, pub g: u32, pub b: u32 }
 
 /// The color as the hardware stores it.
 pub fn Color.bits(c: Color) -> u32 { (c.r & 31u32) | (c.g & 31u32) << 5u32 | (c.b & 31u32) << 10u32 }
+/// The color as a pixel that shows in [[nds.Canvas.paste]] and [[nds.Pixels.paste]]: its bits and the
+/// 16th, 32768. A pixel without that one is a hole.
+pub fn Color.solid(c: Color) -> u16 { (c.bits() | 32768u32).to_u16() }
+
+/// A box of a list of pixels, such as one picture of a sheet. The list has rows of `wide` pixels, from
+/// the top down.
+@derive(Copy, Eq)
+pub struct Cut { pub wide: i32, pub x: i32 = 0i32, pub y: i32 = 0i32, pub w: i32, pub h: i32 }
 
 // ---- what `assets/` becomes: the `assets` package has one constant per file ----
 
@@ -197,6 +205,18 @@ pub service Canvas {
     fn line(from: Point, to: Point, color: Color);
     /// Put rows of `w` pixels, each as [[nds.Color.bits]].
     fn pixels(x: i32, y: i32, w: i32, colors: [u16]);
+    /// Put a cut of `from` with its top left corner at `x`, `y`. Only pixels with the bit 32768 show, as
+    /// [[nds.Color.solid]] makes them. What is outside the canvas or the list is left out.
+    fn paste(from: [u16], cut: Cut, x: i32, y: i32);
+}
+
+/// Pictures made or loaded while the game runs, put together in a list of pixels of its own. Such a
+/// list can be bigger than the screen, and [[nds.Canvas.paste]] shows the part in view.
+pub service Pixels {
+    /// Put a cut of `from` in `to`, a list with rows of `wide` pixels, with its top left corner at `x`,
+    /// `y`. It works like [[nds.Canvas.paste]]: holes keep what `to` had, and nothing is written
+    /// outside it.
+    fn paste(from: [u16], cut: Cut, mut to: [u16], wide: i32, x: i32, y: i32);
 }
 
 /// Boxes and smooth text over a whole screen. Each frame, list what should be there and call
@@ -319,6 +339,10 @@ pub service Save {
 @derive(Eq)
 pub struct Entry { pub name: str, pub folder: bool }
 
+/// A file that stays open, from [[nds.Files.open]]. Forgetting to close it, or using it later, does not
+/// compile.
+pub linear struct Opened { priv id: u32 }
+
 /// Files on the SD card, by paths such as `/music/list.txt`, and the ones the game carries: what is
 /// in `assets/files` is read-only at `nitro:/`.
 pub service Files {
@@ -327,6 +351,14 @@ pub service Files {
     fn read(path: str) -> Option<Vec<u8>>;
     /// Up to `count` bytes from byte `start` on.
     fn read_part(path: str, start: u32, count: u32) -> Vec<u8>;
+    /// Keep a file open for many quick reads. Up to 8 at once; do not change or remove it meanwhile.
+    fn open(path: str) -> Option<Opened>;
+    /// Fill `out` from byte `start` on, and return how many bytes there were: fewer at the file's end.
+    fn read_at(file: Opened, start: u32, mut out: [u8]) -> u32;
+    /// The same for pixels and other 16-bit numbers, low byte first. `start` is still in bytes, and the
+    /// answer counts numbers.
+    fn read_pixels(file: Opened, start: u32, mut out: [u16]) -> u32;
+    fn close(move file: Opened);
     /// Whether the file now holds `data` and nothing else.
     fn write(path: str, data: [u8]) -> bool;
     fn append(path: str, data: [u8]) -> bool;

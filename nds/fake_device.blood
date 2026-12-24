@@ -37,6 +37,29 @@ priv fn canvas_put(mut s: CanvasState, x: i32, y: i32, value: u16) {
     }
 }
 
+/// The first and the last of `n` columns or rows that have a place in both lists, whose sizes are
+/// `from_n` and `to_n`.
+priv fn overlap(n: i32, from: i32, from_n: i64, to: i32, to_n: i64) -> (i64, i64) {
+    let first = std.num.max(0i64, std.num.max(0i64 - from.to_i64(), 0i64 - to.to_i64()))
+    let end = std.num.min(n.to_i64(), std.num.min(from_n - from.to_i64(), to_n - to.to_i64()))
+    (first, end)
+}
+priv fn fake_paste(from: [u16], cut: Cut, mut to: [u16], wide: i32, x: i32, y: i32) {
+    if cut.wide <= 0i32 || wide <= 0i32 { return }
+    let (left, right) = overlap(cut.w, cut.x, cut.wide.to_i64(), x, wide.to_i64())
+    let (top, end) = overlap(cut.h, cut.y, from.len().to_i64() / cut.wide.to_i64(), y, to.len().to_i64() / wide.to_i64())
+    for row in top..end {
+        for col in left..right {
+            let p = from[((cut.y.to_i64() + row) * cut.wide.to_i64() + cut.x.to_i64() + col).to_u64()]
+            if p >= 32768u16 { to[((y.to_i64() + row) * wide.to_i64() + x.to_i64() + col).to_u64()] = p }
+        }
+    }
+}
+
+pub layer FakePixels: Pixels {
+    fn paste(from: [u16], cut: Cut, mut to: [u16], wide: i32, x: i32, y: i32) { fake_paste(from, cut, mut to, wide, x, y) }
+}
+
 pub layer FakeCanvas: Canvas, Space, FakeScreen {
     let state: std.sync.Shared<std.sync.Mutex<CanvasState>> = std.sync.Shared.new_mutex<CanvasState>(CanvasState { cells: Vec.new(), things: 0 })
     fn open() { state.with_mutex<CanvasState, ()>(|mut s: CanvasState| { s.cells = Vec.filled<u16>(49152, 0u16) }) }
@@ -74,6 +97,9 @@ pub layer FakeCanvas: Canvas, Space, FakeScreen {
             }
         })
     }
+    fn paste(from: [u16], cut: Cut, x: i32, y: i32) {
+        state.with_mutex<CanvasState, ()>(|mut s: CanvasState| { fake_paste(from, cut, mut s.cells, SCREEN_W, x, y) })
+    }
     fn camera(eye: Vec3, target: Vec3, degrees: f32) { let _ = (eye, target, degrees) }
     fn light(n: u32, direction: Vec3, color: Color) { let _ = (n, direction, color) }
     fn model(t: Thing) {
@@ -84,17 +110,21 @@ pub layer FakeCanvas: Canvas, Space, FakeScreen {
     fn pixel(x: i32, y: i32) -> Option<u32> {
         state.with_mutex<CanvasState, Option<u32>>(|mut s: CanvasState| {
             if !s.cells.is_empty() && x >= 0i32 && x < SCREEN_W && y >= 0i32 && y < SCREEN_H {
-                .Some(s.cells[(y * SCREEN_W + x).to_u64()].to_u32())
+                .Some(s.cells[(y * SCREEN_W + x).to_u64()].to_u32() & 32767u32)
             } else { .None }
         })
     }
     fn things() -> u64 { state.with_mutex<CanvasState, u64>(|mut s: CanvasState| { s.things }) }
 }
 
-priv struct FilesState { files: Map<str, Vec<u8>>, folders: Vec<str> }
+priv struct FilesState { files: Map<str, Vec<u8>>, folders: Vec<str>, open: Vec<str> }
+
+/// How many files a console keeps open.
+priv const OPEN_FILES: u64 = 8
+priv fn open_path(s: FilesState, file: Opened) -> str { s.open[file.id.to_u64() - 1].clone() }
 
 pub layer FakeFiles: Files {
-    let state: std.sync.Shared<std.sync.Mutex<FilesState>> = std.sync.Shared.new_mutex<FilesState>(FilesState { files: Map.new(), folders: Vec.new() })
+    let state: std.sync.Shared<std.sync.Mutex<FilesState>> = std.sync.Shared.new_mutex<FilesState>(FilesState { files: Map.new(), folders: Vec.new(), open: Vec.filled<str>(OPEN_FILES, "") })
     fn size(path: str) -> Option<u64> {
         state.with_mutex<FilesState, Option<u64>>(|mut s: FilesState| { match s.files.get_cloned(path) { .Some(d) => .Some(d.len()), .None => .None } })
     }
@@ -112,6 +142,42 @@ pub layer FakeFiles: Files {
                 .None => Vec.new(),
             }
         })
+    }
+    fn open(path: str) -> Option<Opened> {
+        state.with_mutex<FilesState, Option<Opened>>(|mut s: FilesState| {
+            if !s.files.contains(path) { return .None }
+            for i in 0u64..OPEN_FILES {
+                if s.open[i].is_empty() { s.open[i] = path.clone(); return .Some(Opened { id: i.to_u32() + 1u32 }) }
+            }
+            .None
+        })
+    }
+    fn read_at(file: Opened, start: u32, mut out: [u8]) -> u32 {
+        state.with_mutex<FilesState, u32>(|mut s: FilesState| {
+            let .Some(d) = s.files.get_view(open_path(s, file)) else { return 0u32 }
+            let n = 0u32
+            while n.to_u64() < out.len() && start.to_u64() + n.to_u64() < d.len() {
+                out[n.to_u64()] = d[start.to_u64() + n.to_u64()]
+                n += 1u32
+            }
+            n
+        })
+    }
+    fn read_pixels(file: Opened, start: u32, mut out: [u16]) -> u32 {
+        state.with_mutex<FilesState, u32>(|mut s: FilesState| {
+            let .Some(d) = s.files.get_view(open_path(s, file)) else { return 0u32 }
+            let n = 0u64
+            while n < out.len() && start.to_u64() + n * 2 + 1 < d.len() {
+                let at = start.to_u64() + n * 2
+                out[n] = d[at].to_u16() | d[at + 1].to_u16() << 8u16
+                n += 1
+            }
+            n.to_u32()
+        })
+    }
+    fn close(move file: Opened) {
+        let Opened { id } = move file
+        state.with_mutex<FilesState, ()>(|mut s: FilesState| { s.open[id.to_u64() - 1] = "" })
     }
     fn write(path: str, data: [u8]) -> bool {
         state.with_mutex<FilesState, ()>(|mut s: FilesState| { s.files.insert(path.clone(), data.to_vec()) })
@@ -373,4 +439,4 @@ pub layer FakeMemory: Memory {
 }
 
 /// Everything beyond [[nds.Fake]].
-pub layer FakeDevice = { FakeCanvas, FakeSurface, FakeFiles, FakeMachine, FakeMemory, FakeStream, FakeMic, FakeCamera, FakeNet }
+pub layer FakeDevice = { FakeCanvas, FakePixels, FakeSurface, FakeFiles, FakeMachine, FakeMemory, FakeStream, FakeMic, FakeCamera, FakeNet }

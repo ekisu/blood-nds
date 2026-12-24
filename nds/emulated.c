@@ -4,6 +4,7 @@
 #if __has_include("calls.inc") // not in nds/ itself: a game's .nds/nds has what blood-nds generates
 #define _GNU_SOURCE
 #include "emulator.h"
+#include "pixels.h"
 
 #include <unistd.h>
 
@@ -67,6 +68,19 @@ static uint32_t room_for(size_t count, size_t each) { return count * each > size
 // They came back with the last frame.
 uint32_t nds_pressed(void) { return calls ? calls->pressed : 0; }
 uint32_t nds_touch(void) { return calls ? calls->touch : 0; }
+
+// Neither list leaves this computer.
+void nds_paste(const uint16_t *from, size_t count, int32_t wide, int32_t cx, int32_t cy, int32_t w, int32_t h,
+               uint16_t *to, size_t to_count, int32_t to_wide, int32_t x, int32_t y) {
+    Paste p;
+    if (paste_clip(&p, from, count, wide, cx, cy, w, h, to, to_count, to_wide, x, y)) paste_rows(&p);
+}
+// A sheet can be bigger than a call, so only the rows that show go to the console.
+void nds_canvas_paste(const uint16_t *from, size_t count, int32_t wide, int32_t cx, int32_t cy, int32_t w, int32_t h, int32_t x, int32_t y) {
+    Paste p;
+    if (paste_clip(&p, from, count, wide, cx, cy, w, h, NULL, 256 * 192, 256, x, y))
+        send_nds_canvas_paste(from + (size_t)(cy + p.y - y) * wide, (size_t)p.h * wide, wide, cx + p.x - x, 0, p.w, p.h, p.x, p.y);
+}
 
 uint32_t nds_emu_on(void) {
     static char path[1024], temporary[1024];
