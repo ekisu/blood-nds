@@ -23,6 +23,9 @@ pub struct Look {
     fonts: Vec<nds.Font> = []
     /// Text whose style has no color.
     ink: ui.Color = ui.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }
+    /// A button acts when the stylus lands on it, not when it leaves: for games of reflexes. There
+    /// is no dragging then, so no sliders or scrolling.
+    eager: bool = false
     /// Room for this many boxes, texts and buttons at once.
     room: u64 = 128
 }
@@ -227,6 +230,7 @@ pub struct Screen<Msg> {
     shell: Shell
     faces: Faces
     tall: i32
+    eager: bool
     last: Option<nds.Point> = Option.None
 }
 
@@ -238,7 +242,7 @@ pub fn open<Msg>(look: Look) -> Screen<Msg> needs { nds.Surface } {
         scene: ui.Scene.open<Msg>(look.room, nds.SCREEN_W.to_f32(), tall.to_f32())
         shell: Shell { faces: Faces { fonts: look.fonts.clone() }, ink: look.ink }
         faces: Faces { fonts: look.fonts.clone() }
-        tall
+        tall, eager: look.eager
     }
 }
 
@@ -256,7 +260,13 @@ pub fn Screen.frame<A, Msg: std.Clone + std.Storable>(
     on: |mut A, move Msg, move ui.Cmds<Msg>| -> ui.Cmds<Msg> from { s, on },
 ) needs { nds.Surface } {
     let low = (s.tall - nds.SCREEN_H).to_f32()
-    if input.touch is .Some(p) {
+    if s.eager {
+        if input.touch is .Some(p) && s.last is .None {
+            let (x, y) = (p.x.to_f32(), p.y.to_f32() + low)
+            s.scene.input_with(mut app, .Down { x, y }, draw, on)
+            s.scene.input_with(mut app, .Up { x, y }, draw, on)
+        }
+    } else if input.touch is .Some(p) {
         let (x, y) = (p.x.to_f32(), p.y.to_f32() + low)
         if s.last is .Some(q) { if q != p { s.scene.input_with(mut app, .Move { x, y }, draw, on) } }
         else { s.scene.input_with(mut app, .Down { x, y }, draw, on) }

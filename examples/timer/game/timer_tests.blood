@@ -24,6 +24,17 @@ test "touching +1m and Start runs the timer" {
     }
 }
 
+test "an eager button acts while still held" {
+    provide { nds.Fake([nds.Input {}, at(120i32, 40i32), at(121i32, 40i32)]) } {
+        provide { nds.FakeDevice } {
+            let s = State {}
+            let screen = nds_ui.open<Msg>(nds_ui.Look { area: LOOK, eager: true })
+            for _ in 0..3 { screen.frame(mut s, nds.Frame.next(), draw, on) }
+            assert s.seconds() == 60
+        }
+    }
+}
+
 test "the program runs until the Start key" {
     provide { nds.Fake([nds.Input {}, at(120i32, 40i32), nds.Input {}, nds.Input { pressed: nds.Key.A.bit() }, nds.Input {}, nds.Input { pressed: nds.Key.Start.bit() }]) } {
         provide { nds.FakeDevice } {
