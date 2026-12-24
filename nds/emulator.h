@@ -67,6 +67,7 @@ static void on_log(int level, const char *format, ...) {
     if (!line) return;
     line += 5;
     line[strcspn(line, "\n")] = 0;
+    for (char *c = line; *c; c++) if (*c == 1) *c = '%';
     game_said(line);
 }
 

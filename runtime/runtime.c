@@ -69,6 +69,7 @@ void nds_log(const u8 *text, u32 len) {
 #ifdef NDS_EMU
     static char marked[128]; // emulator.h tells the game's lines from the emulator's by the mark
     snprintf(marked, sizeof(marked), "nds> %s", line);
+    for (char *c = marked; *c; c++) if (*c == '%') *c = 1; // which means something to the emulator
     nocashMessage(marked);
 #else
     nocashWrite(line, len + 1);

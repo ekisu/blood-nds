@@ -42,4 +42,5 @@ echo "== self-test on the DS"; cd "$root/tests/selftest"; "$tool" test; "$tool" 
 echo "== a ROM in many parts on the card"; cd "$root/tests/parts"; "$tool" emu run 600
 echo "== every feature on the DS"; cd "$root/tests/suite"; "$tool" test; "$tool" emu run
 "$root/tests/suite/against-dsi" build/emu
+grep -qF "the log keeps 100% %s %n %r0%" build/emu/out.log || { echo "the log changed a percent sign" >&2; exit 1; }
 echo "all passed"

@@ -30,6 +30,7 @@ priv fn flat() needs { nds.Game, Tally } {
     nds.Layer.show(.Top, 0u32, assets.BACKGROUND_WORLD)
     nds.Layer.scroll(.Bottom, 1u32, 300i32, 12i32)
     let tile = nds.Layer.tile(.Bottom, 1u32, 0i32, 31i32)
+    nds.Log.line("the log keeps 100% %s %n %r0%")
     check("tile", tile != 0u32 && nds.Layer.tile(.Bottom, 1u32, 64i32, -1i32) == tile)
     for x in 40i32..44i32 { nds.Layer.set_tile(.Bottom, 1u32, x, 4i32, tile) }
     check("tile set", nds.Layer.tile(.Bottom, 1u32, 41i32, 4i32) == tile && nds.Layer.tile(.Top, 0u32, 41i32, 4i32) != tile)
