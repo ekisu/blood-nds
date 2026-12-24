@@ -55,6 +55,7 @@ static void lab_leave(void) {
     while (1) swiWaitForVBlank();
 }
 static void lab_vblank(void) {
+    video_vblank();
     if (++quiet > 60 * NDS_LAB_SECONDS) lab_leave();
 }
 #endif
@@ -213,6 +214,8 @@ int main(int argc, char **argv) {
     soundEnable();
 #ifdef NDS_LAB
     irqSet(IRQ_VBLANK, lab_vblank);
+#else
+    irqSet(IRQ_VBLANK, video_vblank);
 #endif
     int code = run_program(argc, argv);
     char how[32];

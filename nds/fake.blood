@@ -11,7 +11,7 @@ pub struct Drawn { pub image: Image, pub x: i32, pub y: i32 }
 
 /// A tile layer as the player sees it.
 @derive(Copy, Eq)
-pub struct Shown { pub picture: Background, pub x: i32, pub y: i32 }
+pub struct Shown { pub picture: Background, pub x: i32, pub y: i32, pub angle: i32 = 0i32, pub scale: u32 = 256u32 }
 
 /// What a test can ask the fake console.
 pub service FakeControl {
@@ -129,6 +129,7 @@ pub layer Fake(move script: Vec<Input>): Frame, Video, Layer, Text, Sound, Audio
     fn hide_on(screen: Screen, slot: u32) { state.with_mutex<FakeState, ()>(|mut s: FakeState| { fake_sprite(mut s, screen, slot, .None) }) }
     fn backdrop(color: Color) { let _ = color }
     fn backdrop_on(screen: Screen, color: Color) { let _ = (screen, color) }
+    fn backdrop_rows(screen: Screen, colors: [u16]) { let _ = (screen, colors) }
     fn fade(screen: Screen, level: i32) { let _ = (screen, level) }
 
     fn show(screen: Screen, layer: u32, picture: Background) {
@@ -143,10 +144,17 @@ pub layer Fake(move script: Vec<Input>): Frame, Video, Layer, Text, Sound, Audio
         state.with_mutex<FakeState, ()>(|mut s: FakeState| {
             if layer < LAYERS {
                 let at = layer_at(screen, layer)
-                match s.layers[at] { .Some(p) => { s.layers[at] = .Some(Shown { picture: p.picture, x, y }) }, .None => {} }
+                match s.layers[at] { .Some(p) => { s.layers[at] = .Some(Shown { picture: p.picture, x, y, angle: p.angle, scale: p.scale }) }, .None => {} }
             }
         })
     }
+    fn turn(screen: Screen, degrees: i32, scale: u32) {
+        state.with_mutex<FakeState, ()>(|mut s: FakeState| {
+            let at = layer_at(screen, 2u32)
+            match s.layers[at] { .Some(p) => { s.layers[at] = .Some(Shown { picture: p.picture, x: p.x, y: p.y, angle: degrees, scale }) }, .None => {} }
+        })
+    }
+    fn bend(screen: Screen, layer: u32, shifts: [i32]) { let _ = (screen, layer, shifts) }
     /// Only tiles the test set itself: a fake does not know the picture's.
     fn tile(screen: Screen, layer: u32, x: i32, y: i32) -> u32 {
         state.with_mutex<FakeState, u32>(|mut s: FakeState| {

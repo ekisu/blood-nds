@@ -15,12 +15,15 @@ pub extern service Shim {
     fn keep_sound(clip: u32) -> u32 = "nds_keep_sound";
     fn leave_sound(clip: u32) = "nds_leave_sound";
     fn backdrop(screen: u32, rgb15: u32) = "nds_backdrop";
+    fn backdrop_rows(screen: u32, colors: [u16]) = "nds_backdrop_rows";
     fn fade(screen: u32, level: i32) = "nds_fade";
     fn print(screen: u32, row: u32, col: u32, text: [u8]) = "nds_print";
     fn clear(screen: u32) = "nds_clear";
     fn layer_show(screen: u32, layer: u32, picture: u32) = "nds_layer_show";
     fn layer_hide(screen: u32, layer: u32) = "nds_layer_hide";
     fn layer_scroll(screen: u32, layer: u32, x: i32, y: i32) = "nds_layer_scroll";
+    fn layer_turn(screen: u32, degrees: i32, scale: u32) = "nds_layer_turn";
+    fn layer_bend(screen: u32, layer: u32, shifts: [i32]) = "nds_layer_bend";
     fn tile(screen: u32, layer: u32, x: i32, y: i32) -> u32 = "nds_tile";
     fn tile_set(screen: u32, layer: u32, x: i32, y: i32, tile: u32) = "nds_tile_set";
     fn canvas(on: u32) = "nds_canvas";
@@ -113,6 +116,7 @@ pub layer HardwareVideo: Frame, Video, Text, Log needs { Shim } {
     fn hide_on(screen: Screen, slot: u32) { Shim.hide(screen.id(), slot) }
     fn backdrop(color: Color) { Shim.backdrop(0u32, color.bits()) }
     fn backdrop_on(screen: Screen, color: Color) { Shim.backdrop(screen.id(), color.bits()) }
+    fn backdrop_rows(screen: Screen, colors: [u16]) { Shim.backdrop_rows(screen.id(), colors) }
     fn fade(screen: Screen, level: i32) { Shim.fade(screen.id(), level) }
     fn print(row: u32, col: u32, text: str) { Shim.print(1u32, row, col, std.bytes.of_str(text)) }
     fn print_on(screen: Screen, row: u32, col: u32, text: str) { Shim.print(screen.id(), row, col, std.bytes.of_str(text)) }
@@ -126,6 +130,8 @@ pub layer HardwareLayer: Layer needs { Shim } {
     fn show(screen: Screen, layer: u32, picture: Background) { Shim.layer_show(screen.id(), layer, picture.id) }
     fn remove(screen: Screen, layer: u32) { Shim.layer_hide(screen.id(), layer) }
     fn scroll(screen: Screen, layer: u32, x: i32, y: i32) { Shim.layer_scroll(screen.id(), layer, x, y) }
+    fn turn(screen: Screen, degrees: i32, scale: u32) { Shim.layer_turn(screen.id(), degrees, scale) }
+    fn bend(screen: Screen, layer: u32, shifts: [i32]) { Shim.layer_bend(screen.id(), layer, shifts) }
     fn tile(screen: Screen, layer: u32, x: i32, y: i32) -> u32 { Shim.tile(screen.id(), layer, x, y) }
     fn set_tile(screen: Screen, layer: u32, x: i32, y: i32, tile: u32) { Shim.tile_set(screen.id(), layer, x, y, tile) }
 }

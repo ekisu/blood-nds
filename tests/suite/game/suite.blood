@@ -56,6 +56,45 @@ priv fn flat() needs { nds.Game, Tally } {
     nds.Text.clear_on(.Bottom)
 }
 
+/// Layers that turn, bend and mix many colors, and a sky that changes from row to row.
+priv fn effects() needs { nds.Game, Tally } {
+    let sky: Vec<u16> = Vec.new()
+    for y in 0u32..192u32 { sky.push(rgb(y / 8u32, 4u32 + y / 12u32, 31u32 - y / 16u32).bits().to_u16()) }
+    nds.Video.backdrop_rows(.Bottom, sky)
+    nds.Video.backdrop_rows(.Top, sky)
+    nds.Layer.show(.Bottom, 0u32, assets.BACKGROUND_WORLD)
+    nds.Layer.show(.Bottom, 2u32, assets.BACKGROUND_SUNSET)
+    nds.Layer.show(.Top, 2u32, assets.BACKGROUND_SUNSET)
+    nds.Layer.remove(.Top, 0u32)
+    for frame in 0i32..40i32 {
+        let shifts: Vec<i32> = Vec.new()
+        for y in 0i32..192i32 { let w = (y + frame) % 32i32; shifts.push(if w < 16i32 { w - 8i32 } else { 24i32 - w }) }
+        nds.Layer.bend(.Bottom, 0u32, shifts)
+        nds.Layer.turn(.Bottom, 0i32, 256u32)
+        nds.Layer.turn(.Top, frame * 9i32, 128u32 + frame.to_u32() * 6u32)
+        wait(1u32)
+        if frame == 5i32 { nds.Log.shot() }
+        if frame == 20i32 { nds.Layer.remove(.Bottom, 0u32); nds.Layer.turn(.Bottom, 30i32, 200u32); wait(1u32); nds.Log.shot(); wait(60u32) }
+    }
+    nds.Layer.show(.Bottom, 2u32, assets.BACKGROUND_WHEEL)
+    nds.Layer.turn(.Bottom, 45i32, 256u32)
+    wait(2u32)
+    nds.Log.shot()
+    wait(60u32)
+    nds.Layer.turn(.Bottom, 0i32, 256u32)
+    nds.Layer.bend(.Bottom, 0u32, [])
+    wait(2u32)
+    nds.Log.shot()
+    wait(60u32)
+    nds.Layer.remove(.Bottom, 0u32)
+    nds.Layer.remove(.Bottom, 2u32)
+    nds.Layer.remove(.Top, 2u32)
+    nds.Layer.show(.Top, 0u32, assets.BACKGROUND_WORLD)
+    nds.Video.backdrop(rgb(2u32, 4u32, 12u32))
+    nds.Video.backdrop_on(.Top, rgb(8u32, 2u32, 8u32))
+    check("layer effects", true)
+}
+
 /// 18 pictures of 8 KB each: together they do not fit in a screen's 128 KB.
 priv fn page(i: u32) -> nds.Image {
     let all: [nds.Image; 18] = [assets.PAGE_00, assets.PAGE_01, assets.PAGE_02, assets.PAGE_03, assets.PAGE_04, assets.PAGE_05, assets.PAGE_06, assets.PAGE_07, assets.PAGE_08, assets.PAGE_09, assets.PAGE_10, assets.PAGE_11, assets.PAGE_12, assets.PAGE_13, assets.PAGE_14, assets.PAGE_15, assets.PAGE_16, assets.PAGE_17]
@@ -362,6 +401,7 @@ priv fn network() needs { nds.Game, nds.Device, Tally } {
 pub fn main() -> u8 {
     provide { nds.Console, Misses } {
         flat()
+        effects()
         album()
         drawing()
         storage()

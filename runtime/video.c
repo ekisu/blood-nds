@@ -3,6 +3,7 @@
 // Video memory, the same all the time so features do not fight over it:
 //   A bottom sprites   E bottom layers and text   B canvas or 3D textures   F, G 3D palettes
 //   D top sprites      C top layers and text
+// B also has the bottom screen's layer 2 when it turns or has many colors; the top's is in C at 64K.
 // In E and C: maps for three layers at 0, text map at 12K, layer tiles at 16K, font at 48K.
 #include <malloc.h>
 #include <stdlib.h>
@@ -31,7 +32,7 @@ bool space_on, canvas_on, lines_on;
 void set_main_mode(void) {
     u32 layers = REG_DISPCNT & (DISPLAY_BG1_ACTIVE | DISPLAY_BG2_ACTIVE | DISPLAY_BG3_ACTIVE);
     u32 sprites = REG_DISPCNT & (DISPLAY_SPR_ACTIVE | DISPLAY_SPR_1D | DISPLAY_SPR_1D_BMP | DISPLAY_SPR_1D_SIZE_256 | DISPLAY_SPR_1D_BMP_SIZE_256);
-    u32 mode = canvas_on ? (space_on ? MODE_3_3D : MODE_3_2D) : (space_on ? MODE_0_3D : MODE_0_2D);
+    u32 mode = canvas_on || layer_2_flat() ? (space_on ? MODE_3_3D : MODE_3_2D) : (space_on ? MODE_0_3D : MODE_0_2D);
     REG_DISPCNT = mode | layers | sprites | DISPLAY_BG0_ACTIVE;
 }
 
@@ -212,7 +213,6 @@ void nds_sprite(u32 screen, u32 slot, u32 image, s32 x, s32 y, u32 flags, s32 de
     if (!bmp && ghost) oamSetBlendMode(oams[screen], slot, SpriteMode_Blended);
 }
 
-void nds_backdrop(u32 screen, u32 rgb15) { (screen == BOTTOM ? BG_PALETTE : BG_PALETTE_SUB)[0] = rgb15; }
 void nds_fade(u32 screen, s32 level) { setBrightness(screen == BOTTOM ? 1 : 2, level < -16 ? -16 : level > 16 ? 16 : level); }
 
 // ---- text ----
@@ -261,9 +261,14 @@ typedef struct {
     u16 *map; // the game's own copy, once it changes a tile
     s32 x, y, tx, ty;
     u16 first_tile, first_palette;
-    bool dirty;
+    s8 *bent; // how far each row of the screen moves sideways
+    s16 angle;
+    u16 scale;
+    bool dirty, flat;
 } Layer;
 static Layer layers[2][LAYERS];
+bool layer_2_flat(void) { return layers[BOTTOM][2].flat; }
+static s32 wrap(s32 a, s32 n) { a %= n; return a < 0 ? a + n : a; }
 static u16 tiles_used[2] = {1, 1}, palettes_used[2]; // tile 0 is blank
 
 static bool place(int s, Layer *l) {
@@ -282,7 +287,7 @@ static bool place(int s, Layer *l) {
     tiles_used[s] += l->bg->tile_count;
     palettes_used[s] += l->bg->palette_count;
     u16 *gfx_base = s == BOTTOM ? BG_GFX : BG_GFX_SUB, *palette = s == BOTTOM ? BG_PALETTE : BG_PALETTE_SUB;
-    dmaCopyWords(3, l->bg->tiles, gfx_base + 0x2000 + l->first_tile * 16, l->bg->tile_count * 32);
+    if (l->bg->tile_count) dmaCopyWords(3, l->bg->tiles, gfx_base + 0x2000 + l->first_tile * 16, l->bg->tile_count * 32);
     for (u32 p = 0; p < l->bg->palette_count; p++)
         for (int c = 1; c < 15; c++) palette[(l->first_palette + p) * 16 + c] = l->bg->palettes[p * 16 + c]; // 0 and 15 are the backdrop and text
     return true;
@@ -290,16 +295,89 @@ static bool place(int s, Layer *l) {
 
 static vu32 *display(int s) { return s == BOTTOM ? &REG_DISPCNT : &REG_DISPCNT_SUB; }
 
+// ---- layer 2 as one 256x256 picture of 8-bit pixels: it can turn, and mix any of 224 colors ----
+
+static u16 *const flat_gfx[2] = {[BOTTOM] = (u16 *)0x06020000, [TOP] = (u16 *)0x06210000}; // B, and the free half of C
+
+// Shows layer 2 as tiles or as that picture, whichever it is now.
+static void set_layer_2(int s) {
+    bool flat = layers[s][2].flat;
+    if (s == BOTTOM) {
+        if (flat) {
+            if (space_on) stop("3D and layers that turn", "or have many colors share\n memory: use one of them");
+            vramSetBankB(VRAM_B_MAIN_BG_0x06020000);
+        }
+        set_main_mode();
+    } else REG_DISPCNT_SUB = (REG_DISPCNT_SUB & ~7) | (flat ? 3 : 0);
+    const NdsBackground *bg = layers[s][2].bg;
+    bool repeats = bg && 32 % bg->w == 0 && 32 % bg->h == 0;
+    (s == BOTTOM ? &REG_BG0CNT : &REG_BG0CNT_SUB)[3] = !flat
+        ? BG_64x32 | BG_COLOR_16 | BG_MAP_BASE(4) | BG_TILE_BASE(1) | BG_PRIORITY(3)
+        : BG_BMP8_256x256 | BG_BMP_BASE(s == BOTTOM ? 8 : 4) | (repeats ? BG_WRAP_ON : 0) | BG_PRIORITY(3);
+}
+static void flatten(int s) {
+    const Layer *l = &layers[s][2];
+    const NdsBackground *bg = l->bg;
+    const u16 *map = l->map ? l->map : bg->map;
+    bool repeats = 32 % bg->w == 0 && 32 % bg->h == 0;
+    for (u32 cell = 0; cell < 32 * 32; cell++) {
+        vu32 *to = (vu32 *)flat_gfx[s] + (cell >> 5) * 512 + (cell & 31) * 2;
+        u32 x = cell & 31, y = cell >> 5;
+        bool there = repeats || (x < bg->w && y < bg->h);
+        x %= bg->w;
+        y %= bg->h;
+        u32 t = there && map ? map[y * bg->w + x] : 0, n = t & 0x3FF, color = l->first_palette * 16 + (t >> 12) * 16;
+        for (u32 row = 0; row < 8; row++, to += 64) {
+            union { u8 at[8]; u32 word[2]; } px = {0};
+            if (there && bg->pixels) {
+                const u8 *from = bg->pixels + (y * 8 + row) * bg->w * 8 + x * 8;
+                for (int i = 0; i < 8; i++) px.at[i] = from[i] ? from[i] + color : 0;
+            } else if (n) {
+                u32 line = bg->tiles[(n - 1) * 8 + (t & BIT(11) ? 7 - row : row)];
+                for (int i = 0; i < 8; i++, line >>= 4) if (line & 15) px.at[t & BIT(10) ? 7 - i : i] = color + (line & 15);
+            }
+            to[0] = px.word[0];
+            to[1] = px.word[1];
+        }
+    }
+}
+// Around the middle of the screen; `scale` is 256 for the real size.
+void nds_layer_turn(u32 s, s32 degrees, u32 scale) {
+    if (s > 1 || !layers[s][2].bg) return;
+    Layer *l = &layers[s][2];
+    l->angle = degrees % 360;
+    l->scale = scale < 16 ? 16 : scale > 4096 ? 4096 : scale;
+    bool flat = l->bg->pixels || l->angle || l->scale != 256;
+    if (flat == l->flat) return;
+    if (flat && (l->bg->w > 32 || l->bg->h > 32)) stop("a layer that turns", "takes a picture of up to\n 256x256");
+    l->flat = l->dirty = flat;
+    if (!flat) l->dirty = true;
+    set_layer_2(s);
+}
+static void flat_frame(int s) {
+    Layer *l = &layers[s][2];
+    if (l->dirty) flatten(s);
+    l->dirty = false;
+    s32 angle = degreesToAngle(l->angle), c = cosLerp(angle) * 16 / l->scale, d = sinLerp(angle) * 16 / l->scale;
+    s32 x = (wrap(l->x, l->bg->w * 8) + 128) * 256 - c * 128 - d * 96, y = (wrap(l->y, l->bg->h * 8) + 96) * 256 + d * 128 - c * 96;
+    if (s == BOTTOM) { REG_BG3PA = c; REG_BG3PB = d; REG_BG3PC = -d; REG_BG3PD = c; REG_BG3X = x; REG_BG3Y = y; }
+    else { REG_BG3PA_SUB = c; REG_BG3PB_SUB = d; REG_BG3PC_SUB = -d; REG_BG3PD_SUB = c; REG_BG3X_SUB = x; REG_BG3Y_SUB = y; }
+}
+
 void nds_layer_hide(u32 s, u32 layer) {
     if (s > 1 || layer >= LAYERS) return;
     Layer *l = &layers[s][layer];
     free(l->map);
+    free(l->bent);
+    bool flat = l->flat;
     memset(l, 0, sizeof(*l));
+    if (flat) set_layer_2(s);
     if (!(s == BOTTOM && layer == 2 && canvas_on)) *display(s) &= ~(DISPLAY_BG1_ACTIVE << layer);
 }
 
 void nds_layer_show(u32 s, u32 layer, u32 background) {
     if (s > 1 || layer >= LAYERS || background >= nds_background_count) return;
+    if (nds_backgrounds[background].pixels && layer != 2) stop("a picture with many colors", "goes on layer 2 only");
     if (s == BOTTOM && layer == 2 && canvas_on) stop("layer 2 is under the canvas", "");
     nds_layer_hide(s, layer);
     Layer *l = &layers[s][layer];
@@ -316,8 +394,10 @@ void nds_layer_show(u32 s, u32 layer, u32 background) {
             }
     }
     l->dirty = true;
-    vu16 *control = s == BOTTOM ? &REG_BG0CNT : &REG_BG0CNT_SUB;
-    control[layer + 1] = BG_64x32 | BG_COLOR_16 | BG_MAP_BASE(layer * 2) | BG_TILE_BASE(1) | BG_PRIORITY(layer + 1);
+    l->scale = 256;
+    l->flat = l->bg->pixels != NULL;
+    if (layer == 2) set_layer_2(s);
+    else (s == BOTTOM ? &REG_BG0CNT : &REG_BG0CNT_SUB)[layer + 1] = BG_64x32 | BG_COLOR_16 | BG_MAP_BASE(layer * 2) | BG_TILE_BASE(1) | BG_PRIORITY(layer + 1);
     *display(s) |= DISPLAY_BG1_ACTIVE << layer;
 }
 
@@ -327,12 +407,11 @@ void nds_layer_scroll(u32 s, u32 layer, s32 x, s32 y) {
     layers[s][layer].y = y;
 }
 
-static s32 wrap(s32 a, s32 n) { a %= n; return a < 0 ? a + n : a; }
-
 // 0 is an empty tile; other values only mean something to nds_tile_set.
 u32 nds_tile(u32 s, u32 layer, s32 x, s32 y) {
     if (s > 1 || layer >= LAYERS || !layers[s][layer].bg) return 0;
     const Layer *l = &layers[s][layer];
+    if (l->bg->pixels) return 0;
     return (l->map ? l->map : l->bg->map)[wrap(y, l->bg->h) * l->bg->w + wrap(x, l->bg->w)];
 }
 void nds_tile_set(u32 s, u32 layer, s32 x, s32 y, u32 tile) {
@@ -352,10 +431,11 @@ void nds_tile_set(u32 s, u32 layer, s32 x, s32 y, u32 tile) {
 static void layer_frame(int s, int i) {
     Layer *l = &layers[s][i];
     if (!l->bg) return;
+    if (l->flat) return flat_frame(s);
     bg_scroll *offset = s == BOTTOM ? BG_OFFSET : BG_OFFSET_SUB;
     offset[i + 1].x = l->x & 511;
     offset[i + 1].y = l->y & 255;
-    s32 tx = l->x >> 3, ty = l->y >> 3;
+    s32 tx = (l->x >> 3) - (l->bent ? 15 : 0), ty = l->y >> 3, wide = l->bent ? 64 : 33;
     if (!l->dirty && tx == l->tx && ty == l->ty) return;
     l->tx = tx;
     l->ty = ty;
@@ -366,7 +446,7 @@ static void layer_frame(int s, int i) {
     for (s32 y = 0; y < 25; y++) {
         const u16 *row = map + my * w;
         s32 mx = left;
-        for (s32 x = tx; x < tx + 33; x++) {
+        for (s32 x = tx; x < tx + wide; x++) {
             u32 t = row[mx];
             if (t & 0x3FF) t = (t & 0xC00) | (((t & 0x3FF) - 1 + l->first_tile) & 0x3FF) | ((t >> 12) + l->first_palette) << 12;
             to[(x & 32 ? 0x400 : 0) + ((ty + y) & 31) * 32 + (x & 31)] = t;
@@ -376,6 +456,100 @@ static void layer_frame(int s, int i) {
     }
 }
 
+// ---- effects that change from one row of the screen to the next ----
+
+// Where the four layers of each row are, which a DMA channel per screen hands over between rows.
+typedef struct { bg_scroll layer[4]; } Row;
+static Row *rows[2][2]; // one to fill while the other shows
+static const Row *showing[2];
+static u32 filling[2];
+static u16 backdrops[2][192], next_backdrops[2][192];
+static bool backdrop_rows[2], backdrop_changed[2];
+
+static void start_rows(int s) {
+    int channel = 1 + s;
+    REG_DMA_CR(channel) = 0;
+    if (!showing[s]) return;
+    bg_scroll *offset = s == BOTTOM ? BG_OFFSET : BG_OFFSET_SUB;
+    for (int i = 0; i < 4; i++) offset[i] = showing[s][0].layer[i];
+    REG_DMA_SRC(channel) = (u32)&showing[s][1];
+    REG_DMA_DEST(channel) = (u32)offset;
+    REG_DMA_CR(channel) = DMA_ENABLE | DMA_REPEAT | DMA_32_BIT | DMA_START_HBL | DMA_DST_RESET | 4;
+}
+void video_vblank(void) { start_rows(TOP); start_rows(BOTTOM); }
+
+static void rows_frame(int s) {
+    bool bends = false;
+    for (int i = 0; i < LAYERS; i++) bends |= layers[s][i].bent != NULL;
+    const Row *next = NULL;
+    if (bends) {
+        filling[s] ^= 1;
+        Row **room = &rows[s][filling[s]];
+        if (!*room) *room = memalign(32, 193 * sizeof(Row));
+        if (!*room) stop("out of memory", "bending a layer");
+        memset((*room)[0].layer, 0, 193 * sizeof(Row));
+        for (int i = 0; i < LAYERS; i++) {
+            const Layer *l = &layers[s][i];
+            for (int y = 0; y < 193; y++) (*room)[y].layer[i + 1] = (bg_scroll){(l->x + (l->bent ? l->bent[y < 192 ? y : 191] : 0)) & 511, l->y & 255};
+        }
+        DC_FlushRange(*room, 193 * sizeof(Row));
+        next = *room;
+    }
+    if (next || showing[s]) {
+        int old = enterCriticalSection();
+        showing[s] = next;
+        if (REG_VCOUNT >= 192 && REG_VCOUNT < 260) start_rows(s); // if not, the next vertical blank does it
+        leaveCriticalSection(old);
+    }
+    lines_on = showing[0] || showing[1];
+    if (backdrop_changed[s]) memcpy(backdrops[s], next_backdrops[s], sizeof(backdrops[s]));
+    backdrop_changed[s] = false;
+}
+// Each row of the screen moves sideways on its own. None makes the layer straight.
+void nds_layer_bend(u32 s, u32 layer, const s32 *shifts, u32 count) {
+    if (s > 1 || layer >= LAYERS || !layers[s][layer].bg) return;
+    Layer *l = &layers[s][layer];
+    if (!count) {
+        l->dirty |= l->bent != NULL;
+        free(l->bent);
+        l->bent = NULL;
+        return;
+    }
+    if (!l->bent) {
+        l->bent = malloc(192);
+        if (!l->bent) stop("out of memory", "bending a layer");
+        l->dirty = true;
+    }
+    for (u32 y = 0; y < 192; y++) {
+        s32 by = y < count ? shifts[y] : 0;
+        l->bent[y] = by < -120 ? -120 : by > 120 ? 120 : by;
+    }
+}
+
+static void between_rows(void) {
+    u32 y = REG_VCOUNT + 1;
+    if (y == 263) y = 0;
+    if (y >= 192) return;
+    if (backdrop_rows[BOTTOM]) BG_PALETTE[0] = backdrops[BOTTOM][y];
+    if (backdrop_rows[TOP]) BG_PALETTE_SUB[0] = backdrops[TOP][y];
+}
+void nds_backdrop_rows(u32 s, const u16 *colors, u32 count) {
+    if (s > 1) return;
+    backdrop_rows[s] = count > 0;
+    if (count) {
+        for (u32 y = 0; y < 192; y++) next_backdrops[s][y] = colors[y < count ? y : count - 1];
+        backdrop_changed[s] = true;
+    }
+    if (backdrop_rows[0] || backdrop_rows[1]) {
+        irqSet(IRQ_HBLANK, between_rows);
+        irqEnable(IRQ_HBLANK);
+    } else irqDisable(IRQ_HBLANK);
+}
+void nds_backdrop(u32 s, u32 rgb15) {
+    if (s > 1) return;
+    nds_backdrop_rows(s, NULL, 0);
+    (s == BOTTOM ? BG_PALETTE : BG_PALETTE_SUB)[0] = rgb15;
+}
 // ---- canvas: 256x192 pixels of 15-bit color on the bottom screen, in place of layer 2 ----
 //
 // Drawing goes to a copy in memory, which is also faster to write. Between two pictures of the
@@ -495,4 +669,6 @@ void video_frame(void) {
         for (int i = 0; i < SPRITES; i++) if (shown[s][i] >= 0) used_at[s][shown[s][i]] = turn;
     for (int s = 0; s < 2; s++)
         for (int i = 0; i < LAYERS; i++) layer_frame(s, i);
+    rows_frame(TOP);
+    rows_frame(BOTTOM);
 }

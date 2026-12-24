@@ -58,8 +58,8 @@ test "right moves the hero" {
 | Service | What it does |
 | --- | --- |
 | `nds.Frame` | Wait for the next frame, read keys and stylus |
-| `nds.Video` | 128 sprites per screen: turn, scale, flip, half see-through; background color and fades |
-| `nds.Layer` | Three scrolling tile layers per screen, of any size, with tiles you can change |
+| `nds.Video` | 128 sprites per screen: turn, scale, flip, half see-through; background color, one for all or each row, and fades |
+| `nds.Layer` | Three scrolling tile layers per screen, of any size, with tiles you can change. They bend row by row, and the back one can turn and scale |
 | `nds.Text` | 32x24 text on each screen |
 | `nds.Canvas` | Free pixels, boxes and lines on the bottom screen |
 | `nds.Surface` | Boxes and smooth text over the bottom screen or both; draws only what changed |
@@ -70,6 +70,7 @@ test "right moves the hero" {
 | `nds.Mic` | Loudness and samples from the microphone |
 | `nds.Save` | One save of up to 4 KB, as `NAME.sav` on the flashcard |
 | `nds.Files` | Files and folders on the SD card, and the game's own at `nitro:/` |
+| `nds.Memory` | Load a picture, texture or sound ahead of time and keep it |
 | `nds.Clock`, `nds.Machine` | Date, microseconds, battery, user name, DSi speed |
 | `nds.Camera` | The DSi's two cameras, onto the canvas |
 | `nds.Net` | Wi-Fi with the console's saved networks: HTTP, HTTPS, TCP both ways |
@@ -84,7 +85,7 @@ test "right moves the hero" {
 | File | Becomes | Rules |
 | --- | --- | --- |
 | `assets/hero.png` | `assets.HERO` | A sprite size, 8x8 to 64x64. Up to 15 colors takes a quarter of the memory |
-| `assets/backgrounds/sky.png` | `assets.BACKGROUND_SKY` | Sides are multiples of 8; up to 14 colors in each 8x8 tile |
+| `assets/backgrounds/sky.png` | `assets.BACKGROUND_SKY` | Sides are multiples of 8; up to 14 colors in each 8x8 tile. One of up to 256x256 can have 224 colors anywhere, for layer 2 |
 | `assets/textures/wood.png` | `assets.TEXTURE_WOOD` | Sides are 8, 16, 32, 64, 128 or 256 |
 | `assets/fonts/title_16_28.ttf` | `assets.FONT_TITLE_16`, `assets.FONT_TITLE_28` | TTF or OTF; the name ends with the sizes in pixels, 6 to 96. ASCII only |
 | `assets/models/ship.obj` | `assets.MODEL_SHIP` | Up to 2,048 triangles |
@@ -158,6 +159,7 @@ The lab has no password. Anyone on your network can read and write `/lab` on the
 - Each screen holds 128 KB of the sprites that show at one time and 1,023 distinct background tiles. Pictures that do not show make room by themselves, and so do 3D textures (128 KB in one picture) and sounds that are over. `nds.Memory` loads one ahead of time and keeps it.
 - Sounds and music over 256 KB in total stay in the ROM and are read when they first play, which can take longer than a frame. Use `nds.Memory.keep_clip` before the action starts.
 - The canvas, or a surface over both screens, cannot be used together with 3D, and 3D takes the place of the bottom screen's text.
+- On the bottom screen, 3D cannot be used together with a layer that is turned or has many colors.
 - 3D textures share 128 KB. A pixel takes 2 bits with up to 3 colors, 4 with 15, 8 with 255 and 16 with more.
 - No local multiplayer between consoles, and no slot-2 accessories such as the Rumble Pak.
 - A DS joins only open and WEP networks. A DSi also joins WPA2.

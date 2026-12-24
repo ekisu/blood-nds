@@ -12,7 +12,7 @@
 // ---- generated from assets/ by libexec/assets ----
 
 typedef struct { u16 w, h; s16 palette; const void *pixels; } NdsImage; // palette -1: 16-bit pixels
-typedef struct { u16 w, h, tile_count, palette_count; const u32 *tiles; const u16 *palettes, *map; } NdsBackground;
+typedef struct { u16 w, h, tile_count, palette_count; const u32 *tiles; const u16 *palettes, *map; const u8 *pixels; } NdsBackground; // tiles and a map, or pixels when it has too many colors for that
 typedef struct { u16 w, h; const u16 *pixels, *colors; u32 count; } NdsTexture; // a palette of 4, 16 or 256, or none and 16-bit pixels
 typedef struct { u32 tall; const u8 *pixels, *wide; const u32 *at; } NdsFont; // ASCII 32 to 126; 2 bits a pixel, rows start on a byte
 typedef struct { u32 scale; const u32 *list; } NdsModel; // graphics commands, after how many words they take
@@ -46,6 +46,8 @@ void ui_console_font(const u8 **gfx, u32 *bpp, u32 *first, u32 *count);
 void nds_canvas(u32 on);
 u16 *canvas_rows(s32 y, s32 end);
 void canvas_frame(void);
+void video_vblank(void);
+bool layer_2_flat(void);
 extern bool space_on, canvas_on, mic_on, lines_on;
 void nds_log(const u8 *text, u32 len);
 extern void (*space_frame)(void), (*tone_frame)(void), (*ui_frame)(void), (*net_frame)(void);

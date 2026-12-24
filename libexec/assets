@@ -102,22 +102,34 @@ push @c, "const u32 nds_image_count = $id, nds_sprite_palette_count = " . ($used
     "const u16 nds_sprite_palettes[] = {\n" . table(16, '0x%04X', $used ? palette_rows(@palettes[0 .. $used - 1]) : (0) x 16) . "};\n";
 
 # ---- backgrounds: distinct 8x8 tiles, their palettes and a map ----
+# A picture tiles cannot show: a byte per pixel, in rows of 14 colors so it shares the palette with tiles.
+sub rich {
+    my ($path, $w, $h, $px, $why) = @_;
+    my %n;
+    $n{$_}++ for grep { $_ } @$px;
+    my @colors = sort { $n{$b} <=> $n{$a} || $a <=> $b } keys %n;
+    $w <= 256 && $h <= 256 or fail("$path: $why. Past that, a picture can have up to 224 colors in 256x256. Try: magick $path +dither -colors 64 $path");
+    @colors <= 224 or fail("$path has " . @colors . " colors: $why. Past that, up to 224 fit in all; try: magick $path -colors 200 $path");
+    my (%at, @pals);
+    for (0 .. $#colors) { my ($p, $c) = (int($_ / 14), $_ % 14 + 1); $at{$colors[$_]} = $p * 16 + $c; $pals[$p]{$colors[$_]} = $c }
+    ([map { $_ ? $at{$_} : 0 } @$px], \@pals);
+}
 ($id, @rows) = (0);
 for my $path (files("$src/backgrounds", 'png')) {
     my ($w, $h, $px) = picture($path);
     $w % 8 == 0 && $h % 8 == 0 or fail("$path is ${w}x$h; both sides must be multiples of 8");
-    my (@cells, @pals, %known, @tiles, @map);
+    my (@cells, @pals, %known, @tiles, @map, $why);
     for (my $ty = 0; $ty < $h; $ty += 8) { for (my $tx = 0; $tx < $w; $tx += 8) {
         my @t = map { my $y = $_; @$px[($ty + $y) * $w + $tx .. ($ty + $y) * $w + $tx + 7] } 0 .. 7;
         my @colors = distinct(@t);
-        @colors <= 14 or fail("$path: the 8x8 tile at $tx,$ty has " . @colors . " colors and 14 fit; try: magick $path +dither -colors 14 $path");
+        $why //= "the 8x8 tile at $tx,$ty has " . @colors . " and 14 fit in a tile" if @colors > 14;
         push @cells, [\@t, \@colors];
     } }
-    for (sort { @{$cells[$b][1]} <=> @{$cells[$a][1]} || $a <=> $b } 0 .. $#cells) {
+    for ($why ? () : sort { @{$cells[$b][1]} <=> @{$cells[$a][1]} || $a <=> $b } 0 .. $#cells) {
         next unless @{$cells[$_][1]};
-        $cells[$_][2] = fit(\@pals, 14, @{$cells[$_][1]}) // fail("$path: its colors need more than 16 palettes of 14; try fewer: magick $path +dither -colors 64 $path");
+        $cells[$_][2] = fit(\@pals, 14, @{$cells[$_][1]}) // do { $why = "its tiles need more than 16 palettes of 14"; last };
     }
-    for (@cells) {
+    for ($why ? () : @cells) {
         my ($t, $colors, $p) = @$_;
         if (!@$colors) { push @map, 0; next }
         my @i = map { $_ ? $pals[$p]{$_} : 0 } @$t;
@@ -132,12 +144,18 @@ for my $path (files("$src/backgrounds", 'png')) {
         }
         push @map, $hit | $p << 12;
     }
+    $why //= "it has " . @tiles / 8 . " different 8x8 tiles and a screen holds 1023" if @tiles / 8 > 1023;
+    my $pixels;
+    if ($why) {
+        ($pixels, my $pals) = rich($path, $w, $h, $px, $why);
+        (@pals, @tiles, @map) = @$pals;
+    }
     my ($count, $np, $mw, $mh) = (@tiles / 8, used(@pals), $w / 8, $h / 8);
-    $count < 1024 or fail("$path has $count different 8x8 tiles and a screen holds 1023");
     names($path, 'BACKGROUND_', 'Background', "id: ${id}u32, w: ${w}i32, h: ${h}i32");
     push @c, "static const u32 tiles_$id\[] = {\n" . table(8, '0x%08X', @tiles ? @tiles : 0) . "};\nstatic const u16 colors_$id\[] = {\n"
-        . table(16, '0x%04X', $np ? palette_rows(@pals[0 .. $np - 1]) : 0) . "}, map_$id\[] = {\n" . table(16, '0x%04X', @map) . "};\n";
-    push @rows, "    {$mw, $mh, $count, $np, tiles_$id, colors_$id, map_$id}, // " . name($path);
+        . table(16, '0x%04X', $np ? palette_rows(@pals[0 .. $np - 1]) : 0) . "};\n"
+        . ($pixels ? "static const u8 pixels_$id\[] = {\n" . table(32, '%d', @$pixels) : "static const u16 map_$id\[] = {\n" . table(16, '0x%04X', @map)) . "};\n";
+    push @rows, "    {$mw, $mh, $count, $np, tiles_$id, colors_$id, " . ($pixels ? "0, pixels_$id" : "map_$id") . "}, // " . name($path);
     $id++;
 }
 push @c, "const u32 nds_background_count = $id;\nconst NdsBackground nds_backgrounds[] = {", @rows, "    {0}};\n";
