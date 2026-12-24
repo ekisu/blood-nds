@@ -36,7 +36,7 @@ bool card_ready(void) {
 
 // ---- emulator ----
 
-// In a build for `blood-nds emu`, the game and libexec/emu.c talk through this box. It is read and
+// In a build for the emulator, the program and nds/emulator.h talk through this box. It is read and
 // written past the cache, because the emulator writes to memory directly.
 #ifdef NDS_EMU
 static EmuBox emu_box __attribute__((aligned(32), used)) = {.magic = EMU_MAGIC};
@@ -53,10 +53,7 @@ u32 nds_emu_pixel(u32 screen, u32 x, u32 y) {
     show_frame();
     return emu_ask(EMU_PIXEL, screen, x, y);
 }
-#else
-u32 nds_emu_test(void) { return 0; }
-void nds_emu_hold(u32 keys, u32 touch) { stop("nds.Emulator works only in blood-nds test --rom", ""); }
-u32 nds_emu_pixel(u32 screen, u32 x, u32 y) { stop("nds.Emulator works only in blood-nds test --rom", ""); }
+void emu_calls_at(void *where) { box->calls = (u32)where; }
 #endif
 
 // ---- log and lab ----
@@ -70,7 +67,7 @@ void nds_log(const u8 *text, u32 len) {
     line[len] = '\n';
     line[len + 1] = 0;
 #ifdef NDS_EMU
-    static char marked[128]; // emu.c tells the game's lines from the emulator's by the mark
+    static char marked[128]; // emulator.h tells the game's lines from the emulator's by the mark
     snprintf(marked, sizeof(marked), "nds> %s", line);
     nocashMessage(marked);
 #else

@@ -6,8 +6,7 @@ Make Nintendo DS games in [Blood](https://blood-lang.org). Your game is plain Bl
 nix run github:ekisu/blood-nds -- new mygame
 cd mygame
 nix develop           # Blood 0.0.21, LLVM, blood-nds and an emulator
-blood-nds test        # on your computer
-blood-nds test --rom  # on an emulated DS
+blood-nds test
 blood-nds run
 ```
 
@@ -77,7 +76,6 @@ test "right moves the hero" {
 | `nds.Camera` | The DSi's two cameras, onto the canvas |
 | `nds.Net` | Wi-Fi with the console's saved networks: HTTP, HTTPS, TCP both ways |
 | `nds.Log` | Notes and screenshots for you while developing |
-| `nds.Emulator` | In `test --rom`: hold keys and read the screen |
 
 `nds.Keyboard` is a ready-made stylus keyboard. `nds/nds.blood` documents every call, and `tests/suite` uses them all. `nds.Fake` covers the picture, sound, save and log in tests; put `nds.FakeDevice` inside or around it for the rest.
 
@@ -164,9 +162,40 @@ pub fn main() -> u8 {
 
 ## On an emulated DS
 
-`blood-nds emu run` builds the game and runs it on an emulated DS without a window, as fast as your computer can: often 8 to 12 times faster than the console. It prints what `nds.Log.line` wrote, saves `out.log`, each `nds.Log.shot` and the last screen in `build/emu/`, and exits with 1 if the game crashed, hung or returned anything but 0. It stops after 60 seconds of the console's time; `emu run 10` stops after 10.
+`blood-nds` has a DS without a window, which runs as fast as your computer can: often 8 to 12 times faster than the console. There are three ways to use it.
 
-A script plays the game. Each line starts with the frame it happens in, and there are about 60 a second:
+### In a test: `nds.Console.Emulated`
+
+It is the same console as `nds.Console`, for a test. Your code runs on your computer, so the test sees its variables, and a DS does what it asks, so the test also sees the screen:
+
+```blood
+test "right moves the hero on the screen of a DS" {
+    provide { nds.Console.Emulated } {
+        let s = State.new()
+        nds.Console.EmulatedControl.hold(nds.Input { held: nds.Key.Right.bit() })
+        for _ in 0..30 { frame(mut s) }
+        assert s.x == 180i32
+        let sky = nds.Color { r: 0u32, g: 0u32, b: 0u32 }
+        assert nds.Console.EmulatedControl.pixel(.Bottom, 188u32, 96u32) != sky
+    }
+}
+```
+
+| | `nds.Fake` | `nds.Console.Emulated` |
+| --- | --- | --- |
+| Answers | What the game asked for: "the hero is at 122, 88" | What the player sees |
+| Misses | A hero behind a layer, or with a transparent picture | How fast a real DS is |
+| Costs | Nothing | A fraction of a second for each test |
+
+Use the fake for the rules of the game, and this one for a few tests of what shows. `hold` keeps keys and the stylus down until the next `hold`. Each `provide` turns on a new console with an empty SD card, at noon of January 1st, 2026. `nds.Log.shot` saves both screens in `build/shots/`.
+
+Run these with `blood-nds test`. It builds a ROM with the runtime and your assets, and again only when they change; plain `blood test` cannot do that. Services of your own C are not on this console.
+
+### The whole game: `emu run`
+
+`blood-nds emu run` builds the game and runs it. It prints what `nds.Log.line` wrote, saves `out.log`, each `nds.Log.shot` and the last screen in `build/emu/`, and exits with 1 if the game crashed, hung or returned anything but 0. It stops after 60 seconds of the console's time; `emu run 10` stops after 10.
+
+A script plays the game: `blood-nds emu run 10 tests/start.txt`. Each line starts with the frame it happens in, and there are about 60 a second:
 
 ```
 120 touch 60 140 5     # x and y on the bottom screen, and for how many frames
@@ -174,32 +203,18 @@ A script plays the game. Each line starts with the frame it happens in, and ther
 240 shot               # save both screens as frame-240.png
 ```
 
-```sh
-blood-nds emu run 10 tests/start.txt
-```
+### Your tests as ARM code: `test --rom`
 
-`blood-nds test --rom` puts the tests in a ROM and runs each on a DS of its own, several at a time. `-k TEXT` picks those with TEXT in the name. There are two kinds:
+`blood-nds test --rom` puts the `test` blocks themselves in a ROM and runs each on a DS of its own, several at a time. They get the DS's processor, memory and stack. `-k TEXT` picks those with TEXT in the name. Tests that use `?`, a `std.Tape` or `nds.Console.Emulated` are skipped, and it says so.
 
-- The `test` blocks that `blood-nds test` runs on your computer, now as ARM code with the DS's memory and stack. Those that use `?` or a `std.Tape` are skipped, and it says so.
-- Functions in `game/*_rom.blood`, on the real console instead of `nds.Fake`. `nds.Emulator` holds keys and the stylus, and reads the screen:
-
-```blood
-pub fn right_moves_the_hero() needs { nds.Game, nds.Emulator } {
-    let s = State.new()
-    nds.Emulator.hold(nds.Input { held: nds.Key.Right.bit() })
-    for _ in 0..30 { frame(mut s) }
-    let sky = nds.Color { r: 0u32, g: 0u32, b: 0u32 }
-    assert nds.Emulator.pixel(.Bottom, 188u32, 96u32) != sky
-}
-```
-
-Every run starts the same: an empty SD card, and noon of January 1st, 2026. That makes runs repeat, and it also means HTTPS can refuse certificates that are newer than that date.
+### What it cannot tell
 
 The emulator is [melonDS DS](https://github.com/JesseTG/melonds-ds). Its pictures are the DSi's, but keep these for a real console:
 
-- **Speed.** It has no data cache, so a frame that fits here may not fit there. In `tests/suite`, 3D takes a third to a half less time than on a DSi, and canvas lines a quarter to a third more.
+- **Speed.** It has no data cache, so a frame that fits here may not fit there. In `tests/suite`, 3D takes a third to a half less time than on a DSi, and canvas lines a quarter to a third more. Under `nds.Console.Emulated`, times mean nothing.
 - **Your own C.** Forgetting `DC_FlushRange` before a DMA works here and fails on a DS.
-- **DSi games** (`dsi = true`), cameras, the microphone and Wi-Fi.
+- **What only a DSi has** (`dsi = true`), cameras, the microphone and Wi-Fi.
+
 ## On a real DS
 
 `blood-nds send HOST:PORT [DIR]` builds the game and uploads it to an FTP server such as ftpd. Copying `build/NAME.nds` to the card works too.
@@ -244,7 +259,7 @@ The rewrite edits text the compiler prints, so blood-nds accepts one Blood versi
 
 ## Tests
 
-`nix develop .#dev --command tests/run` tests the `nds` package, the examples and a new game, on this computer and in ROMs. `tests/selftest` does the same text, 64-bit, float and heap work on both and compares the results. `tests/suite` then uses every service, and `tests/suite/against-dsi` compares its pictures and times with those a real DSi left in `tests/suite/dsi`. For what an emulator lacks, such as Wi-Fi, cameras and the microphone, run it on a DSi: `cd tests/suite && ../../bin/blood-nds lab run HOST`. It plays sounds and listens for them, so leave the volume up.
+`nix develop .#dev --command tests/run` tests the `nds` package, the examples and a new game, on this computer and in ROMs. `tests/selftest` does the same text, 64-bit, float and heap work on both and compares the results. `tests/suite` then uses every service, checks that `nds.Fake` and `nds.Console.Emulated` keep the same rules, and `tests/suite/against-dsi` compares its pictures and times with those a real DSi left in `tests/suite/dsi`. For what an emulator lacks, such as Wi-Fi, cameras and the microphone, run it on a DSi: `cd tests/suite && ../../bin/blood-nds lab run HOST`. It plays sounds and listens for them, so leave the volume up.
 
 ## License
 

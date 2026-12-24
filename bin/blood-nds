@@ -14,8 +14,9 @@ usage: blood-nds COMMAND
   new DIR [--from URL]    start a game; URL is another blood-nds flake to use
   sync                    refresh .nds/ (the nds and assets packages) for the editor
   check                   type-check the game
-  test [ARGS]             run the game's tests on this computer
-  test --rom [-k TEXT]    run them on an emulated DS, with those in *_rom.blood on the real console
+  test [ARGS]             run the game's tests on this computer, with an emulated DS for those on
+                          nds.Console.Emulated
+  test --rom [-k TEXT]    run the tests themselves on an emulated DS, as ARM code
   build                   make build/NAME.nds
   emu run [SECONDS] [SCRIPT]
                           run the game on an emulated DS as fast as this computer can, without a
@@ -87,6 +88,12 @@ sync_packages() {
       case $f in *_tests.blood) continue ;; esac
       cmp -s "$f" ".nds/$p/$(basename "$f")" || cat "$f" > ".nds/$p/$(basename "$f")"
     done
+  done
+  # What nds.Console.Emulated is made of.
+  "$home/libexec/calls" pc "$home/nds/hardware.blood" > build/gen/calls-pc.inc
+  for f in "$home"/nds/*.[ch] "$home/runtime/emu.h" build/gen/calls-pc.inc; do
+    p=.nds/nds/$(basename "$f"); p=${p/calls-pc/calls}
+    cmp -s "$f" "$p" || cat "$f" > "$p"
   done
   "$home/libexec/assets" assets .nds/assets build/gen
 }
@@ -165,11 +172,13 @@ build_lab() {
 
 need_emu() {
   [ -x "${BLOOD_NDS_EMU:-}/bin/nds-emu" ] || die "BLOOD_NDS_EMU must point to this flake's emulator package (nix develop does)"
+}
+need_ds_game() {
   [ -z "$dsi" ] || die "the emulator is a DS, and this game has dsi = true: use blood-nds lab run"
 }
 
 emu() {
-  local verb=${1:-} seconds=60 script=- out=build/emu status=0 p
+  local verb=${1:-} seconds=60 script=- out=build/emu status=0
   shift || true
   [ "$verb" = run ] || die "usage: blood-nds emu run [SECONDS] [SCRIPT]"
   if [ $# -gt 0 ] && [[ $1 =~ ^[0-9]{1,5}$ ]]; then seconds=$1; shift; fi
@@ -177,15 +186,47 @@ emu() {
   [ $# -eq 0 ] || die "usage: blood-nds emu run [SECONDS] [SCRIPT]"
   enter_game
   need_emu
+  need_ds_game
   emulated=1 name=$name-emu build
-  tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
   rm -rf "$out"; mkdir -p "$out"
   if [ "$script" = - ]; then set --; else set -- "$script"; fi
-  "$BLOOD_NDS_EMU/bin/nds-emu" "build/$name-emu.nds" "$tmp" "$seconds" - "$@" || status=$?
-  [ ! -f "$tmp/out.log" ] || cp "$tmp/out.log" "$out/"
-  for p in "$tmp"/*.ppm; do [ ! -f "$p" ] || magick "$p" "$out/$(basename "$p" .ppm).png"; done
+  "$BLOOD_NDS_EMU/bin/nds-emu" "build/$name-emu.nds" "$out" "$seconds" - "$@" || status=$?
   [ "$status" -gt 1 ] || echo "saved  $out"
   return "$status"
+}
+
+# The game's tests on this computer. Those on nds.Console.Emulated need a ROM with the runtime and
+# the assets, but not the game, so it changes only when they do.
+test_here() {
+  need_blood
+  sync_packages
+  if grep -rqsF 'nds.Console.Emulated' --include='*.blood' --exclude-dir=.nds --exclude-dir=build --exclude-dir=.blood .; then
+    need_emu
+    build_console
+    rm -rf build/shots; mkdir -p build/shots
+    cards=$(mktemp -d); trap 'rm -rf "$cards"' EXIT
+    export BLOOD_NDS_CARDS=$cards BLOOD_NDS_EMU BLOOD_NDS_CONSOLE=$PWD/build/console/console.nds BLOOD_NDS_SHOTS=$PWD/build/shots
+  fi
+  blood test "$@"
+}
+build_console() {
+  need_blocksds
+  local out=build/console sum
+  sum=$({
+    echo "$BLOCKSDS $https"
+    find build/gen "$home/runtime" "$home/libexec/link.sh" "$home/libexec/calls" "$home/nds/hardware.blood" \
+      $([ ! -d assets/files ] || echo assets/files) -type f \
+      ! -name config.h ! -name functions.h ! -name banner.txt ! -name icon.bmp ! -name roots.s -print0 | sort -z | xargs -0 sha256sum
+  } | sha256sum)
+  [ ! -f "$out/console.nds" ] || [ "$(cat "$out/sum" 2>/dev/null)" != "$sum" ] || return 0
+  rm -rf "$out"; mkdir -p "$out"
+  cp -r build/gen "$out/gen"
+  "$home/libexec/calls" ds "$home/nds/hardware.blood" > "$out/gen/calls.inc"
+  printf '#define NDS_HEAP_KB 64\n#define NDS_SAVE_NAME "test"\n#define NDS_DSI false\n#define NDS_EMU\n' > "$out/gen/config.h"
+  echo 'static const struct { u32 id; const char *name; } nds_functions[] = {{0, 0}};' > "$out/gen/functions.h"
+  echo "link   the console for tests"
+  (cd "$out" && BLOOD_NDS_DSI= BLOOD_NDS_TLS=${https:+$BLOOD_NDS_TLS} BLOOD_NDS_ASSETS=../../assets BLOOD_NDS_RUNTIME=$home/runtime sh "$home/libexec/link.sh" console)
+  echo "$sum" > "$out/sum"
 }
 
 # The game's tests as a ROM, one emulator for each.
@@ -194,6 +235,7 @@ test_rom() {
   if [ "${1:-}" = -k ] && [ $# -eq 2 ]; then only=("$2"); shift 2; fi
   [ $# -eq 0 ] || die "usage: blood-nds test --rom [-k TEXT]"
   need_emu
+  need_ds_game
   "$home/libexec/romtests" make "$entry" "$out"
   (cd "$out" && emulated=1 name=tests build)
   "$home/libexec/romtests" run "$BLOOD_NDS_EMU/bin/nds-emu" "$out/build/tests.nds" "$out" "${only[@]}"
@@ -231,7 +273,7 @@ case ${1:-help} in
   test)
     shift; enter_game
     if [ "${1:-}" = --rom ]; then shift; test_rom "$@"; exit; fi
-    need_blood; sync_packages; blood test "$@" ;;
+    test_here "$@" ;;
   build) enter_game; build ;;
   run)
     enter_game; build

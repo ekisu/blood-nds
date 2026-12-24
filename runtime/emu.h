@@ -1,4 +1,4 @@
-// What a game built for `blood-nds emu` and libexec/emu.c say to each other, through main memory.
+// What a ROM built for the emulator and nds/emulator.h say to each other, through main memory.
 #pragma once
 #include <stdint.h>
 
@@ -12,4 +12,14 @@ typedef struct {
     uint32_t ask, a, b, c, answer; // ask goes back to 0 once it is done
     uint32_t state, code; // how the program ended
     uint32_t frames;     // shown by the game so far
+    uint32_t calls;      // where a console ROM has its CallBox, once it is ready
 } EmuBox;
+
+// The calls of a test on the computer (nds/emulated.c), for a console ROM (console.c) to do.
+#define CALL_WORDS 65536
+typedef struct {
+    uint32_t go, words;   // go is back to 0 when all of them are done
+    uint64_t answer;      // of the last one
+    uint32_t pressed, touch;
+    uint32_t queue[CALL_WORDS], out[CALL_WORDS]; // calls with what they take, and a list they fill
+} CallBox;

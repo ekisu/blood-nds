@@ -12,11 +12,22 @@ echo "== timer, with ui"; cd "$root/examples/timer"; "$tool" test; "$tool" test 
 color=$(magick build/emu/end.png -crop 1x1+30+330 +repage -format '%[fx:r<0.3&&g>0.5&&b<0.5]' info:)
 [ "$color" = 1 ] || { echo "timer failed: see examples/timer/build/emu/end.png" >&2; exit 1; }
 echo "== new game"; "$tool" new "$tmp/fresh" --from "path:$root"; cd "$tmp/fresh"; "$tool" test; "$tool" test --rom; "$tool" build
-echo "== a ROM test that fails"
-printf 'namespace game\n\npub fn wrong() needs { nds.Game, nds.Emulator } { assert nds.Emulator.pixel(.Top, 0u32, 0u32) == nds.Color { r: 1u32, g: 2u32, b: 3u32 } }\n' > game/wrong_rom.blood
-if "$tool" test --rom -k wrong > "$tmp/said"; then echo "it passed" >&2; exit 1; fi
-grep -q "assertion failed in game.wrong" "$tmp/said" || { cat "$tmp/said" >&2; exit 1; }
+echo "== tests that must fail"
+cat > game/wrong_tests.blood <<'END'
+namespace game
+
+test "wrong color" { provide { nds.Console.Emulated } { assert nds.Console.EmulatedControl.pixel(.Top, 0u32, 0u32) == nds.Color { r: 1u32, g: 2u32, b: 3u32 } } }
+test "wrong sum" { let s = State.new(); assert s.x == 1i32 }
+END
+must_fail() { # WHAT IT SAYS, THEN THE COMMAND
+  local says=$1; shift
+  if "$@" > "$tmp/said" 2>&1; then echo "it passed: $*" >&2; exit 1; fi
+  grep -q "$says" "$tmp/said" || { cat "$tmp/said" >&2; exit 1; }
+}
+must_fail "wrong_tests.blood:3" "$tool" test -k "wrong color"
+must_fail "assertion failed in game" "$tool" test --rom -k "wrong sum"
+must_fail "run this test with .blood-nds test" blood test -k "wrong color"
 echo "== self-test on the DS"; cd "$root/tests/selftest"; "$tool" test; "$tool" test --rom
-echo "== every feature on the DS"; cd "$root/tests/suite"; "$tool" test --rom; "$tool" emu run
+echo "== every feature on the DS"; cd "$root/tests/suite"; "$tool" test; "$tool" emu run
 "$root/tests/suite/against-dsi" build/emu
 echo "all passed"

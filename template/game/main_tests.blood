@@ -1,5 +1,16 @@
 namespace game
 
+test "right moves the hero on the screen of a DS" {
+    provide { nds.Console.Emulated } {
+        let s = State.new()
+        nds.Console.EmulatedControl.hold(nds.Input { held: nds.Key.Right.bit() })
+        for _ in 0..30 { frame(mut s) }
+        assert s.x == 180i32
+        let sky = nds.Color { r: 0u32, g: 0u32, b: 0u32 }
+        assert nds.Console.EmulatedControl.pixel(.Bottom, 188u32, 96u32) != sky
+    }
+}
+
 test "the hero follows the stylus and stays on screen" {
     let touch: nds.Input = nds.Input { touch: .Some(nds.Point { x: 255i32, y: 50i32 }) }
     provide { nds.Fake([touch]) } {
