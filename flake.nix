@@ -34,6 +34,7 @@
         };
 
         blocksds = pkgs.callPackage ./nix/blocksds.nix { };
+        mbedtls = pkgs.callPackage ./nix/mbedtls.nix { inherit blocksds; };
 
         blood-nds = pkgs.stdenvNoCC.mkDerivation {
           name = "blood-nds";
@@ -47,6 +48,7 @@
               --set BLOOD_NDS_HOME $out/share/blood-nds \
               --set-default BLOCKSDS ${blocksds.variables.BLOCKSDS} \
               --set-default WONDERFUL_TOOLCHAIN ${blocksds.variables.WONDERFUL_TOOLCHAIN} \
+              --set-default BLOOD_NDS_TLS ${mbedtls} \
               --prefix PATH : ${pkgs.lib.makeBinPath [ blood pkgs.llvmPackages_21.llvm pkgs.imagemagick pkgs.perl pkgs.curl pkgs.git ]}
           '';
         };
@@ -66,6 +68,7 @@
           packages = [ pkgs.llvmPackages_21.llvm pkgs.imagemagick pkgs.perl pkgs.xvfb ];
           BLOOD_CC = "${pkgs.clang}/bin/clang";
           inherit (self.packages.${system}.blocksds.variables) BLOCKSDS WONDERFUL_TOOLCHAIN;
+          BLOOD_NDS_TLS = self.packages.${system}.mbedtls;
         };
       });
     };

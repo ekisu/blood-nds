@@ -71,7 +71,7 @@ test "right moves the hero" {
 | `nds.Files` | Files and folders on the SD card, and the game's own at `nitro:/` |
 | `nds.Clock`, `nds.Machine` | Date, microseconds, battery, user name, DSi speed |
 | `nds.Camera` | The DSi's two cameras, onto the canvas |
-| `nds.Net` | Wi-Fi with the console's saved networks: HTTP, TCP both ways |
+| `nds.Net` | Wi-Fi with the console's saved networks: HTTP, HTTPS, TCP both ways |
 | `nds.Log` | Notes and screenshots for you while developing |
 
 `nds.Keyboard` is a ready-made stylus keyboard. `nds/nds.blood` documents every call, and `tests/suite` uses them all. `nds.Fake` covers the picture, sound, save and log in tests; put `nds.FakeDevice` inside or around it for the rest.
@@ -94,7 +94,16 @@ The build says what to change when a file does not fit these rules.
 
 ## Settings
 
-`nds.toml` takes `name`, `title`, `author`, `entry`, `heap_kb` (up to 3072) and `dsi`. With `dsi = true` the game opens only on a DSi, runs at 134 MHz and may use up to 12288 KB. Without it the game runs on every model, and `nds.Machine.is_dsi` tells them apart.
+`nds.toml` takes `name`, `title`, `author`, `entry`, `heap_kb` (up to 3072), `dsi` and `https`. With `dsi = true` the game opens only on a DSi, runs at 134 MHz and may use up to 12288 KB. Without it the game runs on every model, and `nds.Machine.is_dsi` tells them apart.
+
+### HTTPS
+
+With `https = true`, `nds.Net.get` and `post` take `https://` addresses and `nds.Net.open_secure` opens TCP through TLS 1.2 or 1.3. It adds about 510 KB to the ROM. When something fails, `nds.Net.problem` says why.
+
+- The console's date must be right, because certificates have dates. With the clock unset, every HTTPS call fails and says so.
+- Opening a connection keeps the game waiting for a few seconds: 2 to 5 in an emulated DS. Show a message first.
+- Hosts are checked against Mozilla's trusted roots, as they were when you last updated blood-nds. There is no way to skip the check.
+- The console has no random number generator. The runtime makes keys from microphone noise, timing and a seed it keeps in `/_nds/blood-nds.seed`. That is fine for scores and public data. Do not trust it with payments or important passwords.
 
 ## On a real DS
 
@@ -121,7 +130,7 @@ The lab has no password. Anyone on your network can read and write `/lab` on the
 - Each screen holds 128 KB of sprites and 1,023 distinct background tiles.
 - The canvas and 3D cannot be used together, and 3D takes the place of the bottom screen's text.
 - 3D textures share 128 KB, at 2 bytes per pixel.
-- No HTTPS, no local multiplayer between consoles, and no slot-2 accessories such as the Rumble Pak.
+- No local multiplayer between consoles, and no slot-2 accessories such as the Rumble Pak.
 - A DS joins only open and WEP networks. A DSi also joins WPA2.
 - The stack has 16 KB, so avoid deep recursion. Data in `Vec` and `str` lives in the heap (`heap_kb`).
 - The DS has no floating point unit. Use integers, like the 1/256 pixels in `examples/breakout/game/rules.blood`.
@@ -140,4 +149,4 @@ The rewrite edits text the compiler prints, so blood-nds accepts one Blood versi
 
 ## License
 
-[MIT](LICENSE). ROMs also contain parts of [BlocksDS](https://blocksds.skylyrac.net/docs/guides/licenses/), under their own licenses.
+[MIT](LICENSE). ROMs also contain parts of [BlocksDS](https://blocksds.skylyrac.net/docs/guides/licenses/), under their own licenses, and with `https = true` parts of [Mbed TLS](https://github.com/Mbed-TLS/mbedtls) (Apache 2.0).

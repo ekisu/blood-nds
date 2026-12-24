@@ -122,12 +122,14 @@ static void mic_heard(void *data, int bytes) {
     mic_written = at;
     mic_peak = high > low ? (high - low) / 2 : 0; // half the swing: silence is not centered on zero
 }
+bool mic_on;
 u32 nds_mic_start(u32 rate) {
+    mic_on = true;
     mic_written = mic_taken = mic_peak = 0;
     DC_FlushRange(mic_buffer, sizeof(mic_buffer));
     return soundMicRecord(mic_buffer, sizeof(mic_buffer), MicFormat_12Bit, rate < 1000 ? 1000 : rate > 16000 ? 16000 : rate, mic_heard) != 0;
 }
-void nds_mic_stop(void) { soundMicOff(); }
+void nds_mic_stop(void) { soundMicOff(); mic_on = false; }
 u32 nds_mic_level(void) { return mic_peak; }
 // The samples since the last call, oldest first; what did not fit in the ring is lost.
 u32 nds_mic_read(s16 *out, u32 room) {

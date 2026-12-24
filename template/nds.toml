@@ -6,3 +6,5 @@ author = ""
 entry = "game.main"
 # Memory for the game's own data, in steps of 64. The DS has 4096 KB in total.
 heap_kb = 2048
+# Let nds.Net use https:// addresses. It makes the ROM bigger.
+https = false

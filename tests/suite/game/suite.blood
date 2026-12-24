@@ -223,6 +223,43 @@ priv fn cameras() needs { nds.Game, nds.Canvas, nds.Camera, Tally } {
     nds.Canvas.close()
 }
 
+priv fn fetch(url: str) -> u32 needs { nds.Game, nds.Device } {
+    let start = nds.Clock.micros()
+    let status = match nds.Net.get(url) { .Some(r) => r.status, .None => 0u32 }
+    nds.Log.line("us ${nds.Clock.micros() - start} $url $status ${nds.Net.problem()}")
+    status
+}
+priv fn refuses(url: str, why: str) needs { nds.Game, nds.Device, Tally } {
+    check("refuses $url", fetch(url) == 0u32 && nds.Net.problem().starts_with(why))
+}
+
+priv fn secure() needs { nds.Game, nds.Device, Tally } {
+    if nds.Clock.now().year < 2026u32 {
+        refuses("https://example.com/", "set the console's date")
+        return
+    }
+    for url in ["https://example.com/", "https://www.google.com/robots.txt", "https://api.github.com/zen", "https://blood-lang.org/", "https://tls-v1-2.badssl.com:1012/"] {
+        check(url, fetch(url) >= 200u32)
+    }
+    refuses("https://expired.badssl.com/", "certificate expired")
+    refuses("https://wrong.host.badssl.com/", "certificate is for another host")
+    refuses("https://self-signed.badssl.com/", "certificate not trusted")
+    refuses("https://untrusted-root.badssl.com/", "certificate not trusted")
+    match nds.Net.open_secure("example.com", 443u32) {
+        .Some(c) => {
+            let _ = nds.Net.send(c, b"HEAD / HTTP/1.0\r\nHost: example.com\r\n\r\n")
+            let got = 0u64
+            for _ in 0u32..600u32 {
+                match nds.Net.receive(c) { .Some(part) => { got += part.len() }, .None => { break } }
+                let _ = nds.Frame.next()
+            }
+            nds.Net.close(c)
+            check("tcp through tls", got > 12)
+        }
+        .None => check("tcp through tls", false),
+    }
+}
+
 priv fn network() needs { nds.Game, nds.Device, Tally } {
     let start = nds.Clock.micros()
     let on = nds.Net.connect(50u32)
@@ -234,6 +271,7 @@ priv fn network() needs { nds.Game, nds.Device, Tally } {
         .None => check("http", false),
     }
     check("http missing host", nds.Net.get("http://nothing.invalid/") is .None)
+    secure()
     match nds.Net.open("example.com", 80u32) {
         .Some(c) => {
             let _ = nds.Net.send(c, b"HEAD / HTTP/1.0\r\nHost: example.com\r\n\r\n")

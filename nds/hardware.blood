@@ -62,7 +62,8 @@ pub extern service Shim {
     fn net_online() -> u32 = "nds_net_online";
     fn net_leave() = "nds_net_leave";
     fn net_address() -> u32 = "nds_net_address";
-    fn net_open(host: [u8], port: u32) -> u32 = "nds_net_open";
+    fn net_problem(mut out: [u8]) -> u32 = "nds_net_problem";
+    fn net_open(host: [u8], port: u32, secure: u32) -> u32 = "nds_net_open";
     fn net_send(connection: u32, data: [u8]) -> u32 = "nds_net_send";
     fn net_receive(connection: u32, mut out: [u8]) -> i32 = "nds_net_receive";
     fn net_close(connection: u32) = "nds_net_close";
@@ -251,7 +252,13 @@ pub layer HardwareNet: Net needs { Shim } {
     }
     fn get(url: str) -> Option<Reply> { reply(Shim.http(std.bytes.of_str(url), b"", 0u32)) }
     fn post(url: str, body: [u8]) -> Option<Reply> { reply(Shim.http(std.bytes.of_str(url), body, 1u32)) }
-    fn open(host: str, port: u32) -> Option<u32> { some_connection(Shim.net_open(std.bytes.of_str(host), port)) }
+    fn problem() -> str {
+        let room: [u8; 96] = [0u8; 96]
+        let n = Shim.net_problem(mut room).to_u64()
+        std.text.from_utf8_lossy(room[0..n])
+    }
+    fn open(host: str, port: u32) -> Option<u32> { some_connection(Shim.net_open(std.bytes.of_str(host), port, 0u32)) }
+    fn open_secure(host: str, port: u32) -> Option<u32> { some_connection(Shim.net_open(std.bytes.of_str(host), port, 1u32)) }
     fn send(connection: u32, data: [u8]) -> bool { Shim.net_send(connection, data) != 0u32 }
     fn receive(connection: u32) -> Option<Vec<u8>> {
         let room: [u8; 2048] = [0u8; 2048]

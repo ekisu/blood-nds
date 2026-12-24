@@ -128,7 +128,7 @@ test "fake files come and go" {
 test "the fake network serves pages and carries bytes" {
     provide { FakeDevice } {
         FakeNetControl.serve("http://pc/hi", 200u32, b"hello")
-        assert Net.get("http://pc/hi") is .None
+        assert Net.get("http://pc/hi") is .None && Net.problem() == "not connected to Wi-Fi"
         assert Net.connect(1u32)
         let .Some(page) = Net.get("http://pc/hi") else { assert false; return }
         assert page.status == 200u32 && page.body == b"hello".to_vec()

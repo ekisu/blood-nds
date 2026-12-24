@@ -10,13 +10,19 @@ case $1 in
   game) inputs="$src/runtime.c $src/video.c $src/space.c $src/audio.c $src/device.c $src/net.c gen/assets.c blood.o" icon=gen/icon.bmp banner=$(cat gen/banner.txt) ;;
   lab) inputs=$src/lab.c icon= banner="blood-nds lab" ;;
 esac
+https=
+if [ "$1" = game ] && [ -n "${BLOOD_NDS_TLS:-}" ]; then
+  printf '.section .rodata.nds_roots, "a"\n.balign 4\n.global nds_roots\nnds_roots:\n.incbin "%s/roots.bin"\n' "$BLOOD_NDS_TLS" > gen/roots.s
+  inputs="$inputs $src/tls.c gen/roots.s $BLOOD_NDS_TLS/lib/libmbedtls.a"
+  https="-DNDS_HTTPS -I$BLOOD_NDS_TLS/include -DMBEDTLS_USER_CONFIG_FILE=\"mbedtls_nds.h\""
+fi
 specs=ds_arm9 pack=
 if [ -n "${BLOOD_NDS_DSI:-}" ]; then specs=dsi_arm9 pack="-uc 3"; fi # 15 MB of memory, and only a DSi opens it
 [ "$1" != game ] || [ ! -d ../assets/files ] || pack="$pack -d ../assets/files"
 [ -f "$icon" ] || icon=$sdk/sys/icon.bmp
-# shellcheck disable=SC2086 # inputs and pack are lists
+# shellcheck disable=SC2086 # inputs, https and pack are lists
 "$bin/arm-none-eabi-gcc" -marm -mcpu=arm946e-s+nofp -std=gnu17 -O2 -Wall -ffunction-sections -fdata-sections \
   -D__NDS__ -DARM9 -Igen -I"$src" -I"$sdk/libs/libnds/include" -I"$sdk/libs/dswifi/include" -I"$sdk/libs/maxmod/include" \
-  -specs="$sdk/sys/crts/$specs.specs" $inputs -L"$sdk/libs/libnds/lib" -L"$sdk/libs/dswifi/lib" -L"$sdk/libs/maxmod/lib" \
+  -specs="$sdk/sys/crts/$specs.specs" $https $inputs -L"$sdk/libs/libnds/lib" -L"$sdk/libs/dswifi/lib" -L"$sdk/libs/maxmod/lib" \
   -Wl,--gc-sections -Wl,--start-group -ldswifi9 -lmm9 -lnds9 -lc -Wl,--end-group -o "$1.elf"
 "$sdk/tools/ndstool/ndstool" -c "$1.nds" -9 "$1.elf" -7 "$arm7" -b "$icon" "$banner" $pack > /dev/null

@@ -1,4 +1,4 @@
-// Wi-Fi: the console's saved networks, TCP connections and plain HTTP.
+// Wi-Fi: the console's saved networks, TCP connections and HTTP. tls.c adds HTTPS.
 #include <dswifi9.h>
 #include <errno.h>
 #include <netdb.h>
@@ -10,7 +10,15 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
-#include "runtime.h"
+#include "net.h"
+
+const char *problem = "";
+u32 nds_net_problem(char *out, u32 room) {
+    u32 n = strlen(problem);
+    if (n > room) n = room;
+    memcpy(out, problem, n);
+    return n;
+}
 
 static bool online(void) { return Wifi_CheckInit() && Wifi_AssocStatus() == ASSOCSTATUS_ASSOCIATED && Wifi_GetIP(); }
 
@@ -35,27 +43,48 @@ u32 nds_net_online(void) { return online(); }
 void nds_net_leave(void) { if (Wifi_CheckInit()) Wifi_DisconnectAP(); }
 u32 nds_net_address(void) { return online() ? ntohl(Wifi_GetIP()) : 0; }
 
-static bool ready_to(int fd, short what, int ms) {
+bool ready_to(int fd, short what, int ms) {
     struct pollfd p = {.fd = fd, .events = what};
     return poll(&p, 1, ms) > 0;
 }
 
-static int dial(const char *host, u32 port) {
+// A TCP connection, through TLS when tls is set.
+typedef struct { int fd; Tls *tls; } Link;
+static const Link no_link = {.fd = -1};
+
+static Link dial(const char *host, u32 port, bool secure) {
     char service[8];
-    if (!online()) return -1;
+    problem = "not connected to Wi-Fi";
+    if (!online()) return no_link;
     snprintf(service, sizeof(service), "%lu", (unsigned long)port);
     struct addrinfo hint = {.ai_family = AF_INET, .ai_socktype = SOCK_STREAM}, *found;
-    if (getaddrinfo(host, service, &hint, &found) != 0) return -1;
-    int fd = socket(AF_INET, SOCK_STREAM, 0);
-    if (fd >= 0 && connect(fd, found->ai_addr, found->ai_addrlen) != 0) { close(fd); fd = -1; }
+    problem = "no such host";
+    if (getaddrinfo(host, service, &hint, &found) != 0) return no_link;
+    Link l = {.fd = socket(AF_INET, SOCK_STREAM, 0)};
+    bool there = l.fd >= 0 && connect(l.fd, found->ai_addr, found->ai_addrlen) == 0;
     freeaddrinfo(found);
-    return fd;
+    problem = there ? "" : "the host does not answer";
+    if (there && secure) {
+#ifdef NDS_HTTPS
+        l.tls = tls_open(l.fd, host);
+        there = l.tls != NULL;
+#else
+        problem = "HTTPS needs https = true in nds.toml";
+        there = false;
+#endif
+    }
+    if (there) return l;
+    if (l.fd >= 0) close(l.fd);
+    return no_link;
 }
 
-static bool send_all(int fd, const u8 *data, u32 len) {
+static bool link_send(Link l, const u8 *data, u32 len) {
+#ifdef NDS_HTTPS
+    if (l.tls) return tls_send(l.tls, data, len);
+#endif
     while (len) {
-        if (!ready_to(fd, POLLOUT, 10000)) return false;
-        int n = send(fd, data, len, 0);
+        if (!ready_to(l.fd, POLLOUT, 10000)) return false;
+        int n = send(l.fd, data, len, 0);
         if (n <= 0) return false;
         data += n;
         len -= n;
@@ -63,44 +92,59 @@ static bool send_all(int fd, const u8 *data, u32 len) {
     }
     return true;
 }
+// The bytes read, or a LINK_ value.
+static int link_receive(Link l, u8 *out, u32 room) {
+#ifdef NDS_HTTPS
+    if (l.tls) return tls_receive(l.tls, out, room);
+#endif
+    if (!ready_to(l.fd, POLLIN, 0)) return LINK_EMPTY;
+    int n = recv(l.fd, out, room, 0);
+    return n > 0 ? n : n == 0 ? LINK_ENDED : LINK_CUT;
+}
+static void link_close(Link l) {
+#ifdef NDS_HTTPS
+    if (l.tls) tls_close(l.tls);
+#endif
+    shutdown(l.fd, SHUT_RDWR);
+    close(l.fd);
+}
 
 // ---- connections: small numbers, 0 is none ----
 
 #define CONNECTIONS 8
-static int sockets[CONNECTIONS + 1]; // the socket plus one, 0 when free
+static struct { bool used; Link link; } links[CONNECTIONS + 1];
 static int listener = -1;
 
-static u32 keep(int fd) {
-    if (fd < 0) return 0;
+static u32 keep(Link l) {
+    if (l.fd < 0) return 0;
     for (u32 i = 1; i <= CONNECTIONS; i++)
-        if (!sockets[i]) { sockets[i] = fd + 1; return i; }
-    close(fd);
+        if (!links[i].used) { links[i].used = true; links[i].link = l; return i; }
+    link_close(l);
+    problem = "too many connections";
     return 0;
 }
-static int socket_of(u32 c) { return c >= 1 && c <= CONNECTIONS ? sockets[c] - 1 : -1; }
+static Link link_of(u32 c) { return c >= 1 && c <= CONNECTIONS && links[c].used ? links[c].link : no_link; }
 
-u32 nds_net_open(const char *host, u32 len, u32 port) {
+u32 nds_net_open(const char *host, u32 len, u32 port, u32 secure) {
     char name[128];
+    problem = "the host's name is too long";
     if (len >= sizeof(name)) return 0;
     memcpy(name, host, len);
     name[len] = 0;
-    return keep(dial(name, port));
+    return keep(dial(name, port, secure));
 }
-u32 nds_net_send(u32 c, const u8 *data, u32 len) { int fd = socket_of(c); return fd >= 0 && send_all(fd, data, len); }
+u32 nds_net_send(u32 c, const u8 *data, u32 len) { Link l = link_of(c); return l.fd >= 0 && link_send(l, data, len); }
 // Bytes read, 0 when nothing has arrived, -1 when the other side closed.
 s32 nds_net_receive(u32 c, u8 *out, u32 room) {
-    int fd = socket_of(c);
-    if (fd < 0) return -1;
-    if (!ready_to(fd, POLLIN, 0)) return 0;
-    int n = recv(fd, out, room, 0);
-    return n > 0 ? n : -1;
+    Link l = link_of(c);
+    int n = l.fd < 0 ? LINK_ENDED : link_receive(l, out, room);
+    return n < 0 ? -1 : n;
 }
 void nds_net_close(u32 c) {
-    int fd = socket_of(c);
-    if (fd < 0) return;
-    shutdown(fd, SHUT_RDWR);
-    close(fd);
-    sockets[c] = 0;
+    Link l = link_of(c);
+    if (l.fd < 0) return;
+    link_close(l);
+    links[c].used = false;
 }
 u32 nds_net_listen(u32 port) {
     if (listener >= 0) close(listener);
@@ -114,7 +158,7 @@ u32 nds_net_listen(u32 port) {
 }
 u32 nds_net_accept(void) {
     if (listener < 0 || !ready_to(listener, POLLIN, 0)) return 0;
-    return keep(accept(listener, NULL, NULL));
+    return keep((Link){.fd = accept(listener, NULL, NULL)});
 }
 
 // ---- HTTP/1.0, so the answer is never chunked ----
@@ -122,17 +166,28 @@ u32 nds_net_accept(void) {
 static u8 *answer;
 static u32 answer_len, body_at;
 
-// body_len -1 is a GET. Returns the status, or 0 when there is no answer.
+// The Content-Length header of the answer, or -1.
+static s32 promised(const char *head, const char *end) {
+    while ((head = memchr(head, '\n', end - head)) && ++head < end)
+        if (!strncasecmp(head, "Content-Length:", 15)) return atoi(head + 15);
+    return -1;
+}
+
+// Returns the status, or 0 when there is no whole answer.
 u32 nds_http(const char *url, u32 url_len, const u8 *body, u32 body_len, u32 post) {
     char host[128], head[640];
     free(answer);
     answer = NULL;
     answer_len = body_at = 0;
-    if (url_len < 8 || url_len > 400 || strncasecmp(url, "http://", 7)) return 0;
-    const char *at = url + 7, *end = url + url_len, *slash = memchr(at, '/', end - at);
+    problem = "not an http:// or https:// address of up to 400 bytes";
+    if (url_len < 8 || url_len > 400) return 0;
+    for (u32 i = 0; i < url_len; i++) if (url[i] <= ' ' || url[i] == 127) return 0; // a new line would add headers
+    bool secure = !strncasecmp(url, "https://", 8);
+    if (!secure && strncasecmp(url, "http://", 7)) return 0;
+    const char *at = url + 7 + secure, *end = url + url_len, *slash = memchr(at, '/', end - at);
     if (!slash) slash = end;
     const char *colon = memchr(at, ':', slash - at);
-    u32 host_len = (colon ? colon : slash) - at, port = colon ? 0 : 80;
+    u32 host_len = (colon ? colon : slash) - at, port = colon ? 0 : secure ? 443 : 80;
     if (host_len == 0 || host_len >= sizeof(host)) return 0;
     if (colon) for (const char *c = colon + 1; c < slash && *c >= '0' && *c <= '9'; c++) port = port * 10 + *c - '0';
     memcpy(host, at, host_len);
@@ -141,30 +196,38 @@ u32 nds_http(const char *url, u32 url_len, const u8 *body, u32 body_len, u32 pos
                      post ? "POST" : "GET", slash < end ? (int)(end - slash) : 1, slash < end ? slash : "/", (int)(slash - at), at);
     if (post) n += snprintf(head + n, sizeof(head) - n, "Content-Length: %lu\r\n", (unsigned long)body_len);
     n += snprintf(head + n, sizeof(head) - n, "\r\n");
-    int fd = dial(host, port);
-    if (fd < 0) return 0;
+    Link l = dial(host, port, secure);
+    if (l.fd < 0) return 0;
     u32 room = 0;
-    bool ok = send_all(fd, (const u8 *)head, n) && (!post || send_all(fd, body, body_len));
+    int got = LINK_CUT;
+    problem = "the connection broke";
+    bool ok = link_send(l, (const u8 *)head, n) && (!post || link_send(l, body, body_len));
     while (ok) {
         if (answer_len + 1 >= room) {
             room = room ? room * 2 : 8192;
             u8 *more = realloc(answer, room);
-            if (!more) { ok = false; break; }
+            if (!more) { problem = "out of memory: the answer is too long"; ok = false; break; }
             answer = more;
         }
-        if (!ready_to(fd, POLLIN, 15000)) { ok = false; break; }
-        int got = recv(fd, answer + answer_len, room - answer_len - 1, 0);
-        if (got == 0) break;
-        if (got < 0) { ok = answer_len > 0; break; }
+        got = link_receive(l, answer + answer_len, room - answer_len - 1);
+        if (got == LINK_EMPTY) {
+            if (!ready_to(l.fd, POLLIN, 15000)) { problem = "no answer in time"; ok = false; }
+            continue;
+        }
+        if (got < 0) break;
         answer_len += got;
         alive();
     }
-    close(fd);
+    link_close(l);
     if (!ok || !answer) return 0;
     answer[answer_len] = 0;
     char *blank = strstr((char *)answer, "\r\n\r\n");
     unsigned status = 0;
-    if (!blank || sscanf((char *)answer, "HTTP/%*s %u", &status) != 1) return 0;
+    if (!blank || sscanf((char *)answer, "HTTP/%*s %u", &status) != 1) { problem = "the answer is not HTTP"; return 0; }
+    // A connection that breaks may have lost the end, unless the answer said how long it is.
+    s32 want = promised((char *)answer, blank + 2);
+    if (want >= 0 ? answer_len - (blank + 4 - (char *)answer) < (u32)want : got == LINK_CUT) { problem = "the answer was cut short"; return 0; }
+    problem = "";
     body_at = blank + 4 - (char *)answer;
     return status;
 }

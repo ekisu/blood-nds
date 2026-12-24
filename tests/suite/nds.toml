@@ -2,3 +2,4 @@ name = "suite"
 title = "blood-nds suite"
 entry = "suite.main"
 heap_kb = 2048
+https = true

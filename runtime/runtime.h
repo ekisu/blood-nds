@@ -37,5 +37,6 @@ void video_frame(void);
 void text_put(int screen, u32 row, u32 col, const char *text, u32 len);
 void crash_screen(void);
 void set_main_mode(void);
-extern bool space_on, canvas_on;
+extern bool space_on, canvas_on, mic_on;
+void nds_log(const u8 *text, u32 len);
 extern void (*space_frame)(void), (*tone_frame)(void);

@@ -45,6 +45,12 @@ enter_game() {
     false) most=3072 dsi= ;;
     *) die "nds.toml: dsi is true or false" ;;
   esac
+  https=$(setting https false)
+  case $https in
+    true) ;;
+    false) https= ;;
+    *) die "nds.toml: https is true or false" ;;
+  esac
   heap=$(setting heap_kb 2048)
   [[ $name =~ ^[a-z0-9_-]{1,24}$ ]] || die "nds.toml: name takes 1 to 24 of a-z 0-9 _ -"
   [[ $heap =~ ^[0-9]+$ ]] && ((heap % 64 == 0 && heap >= 64 && heap <= most)) ||
@@ -79,6 +85,8 @@ build() {
   need_blood
   need_blocksds
   sync_packages
+  [ -z "$https" ] || [ -f "${BLOOD_NDS_TLS:-}/roots.bin" ] ||
+    die "https = true needs Mbed TLS: point BLOOD_NDS_TLS to this flake's mbedtls package (nix develop does)"
   rm -rf build/ir
   echo "blood  $entry"
   BLOOD_CPU=-mno-simd128 blood build "$entry" --target wasm32-unknown-unknown --emit ir -o build/ir > build/blood.log 2>&1 ||
@@ -91,7 +99,7 @@ build() {
   rm -f build/gen/icon.bmp
   [ ! -f icon.bmp ] || cp icon.bmp build/gen/icon.bmp
   echo "link   blocksds"
-  (cd build && BLOOD_NDS_DSI=$dsi BLOOD_NDS_RUNTIME=$home/runtime sh "$home/libexec/link.sh" game)
+  (cd build && BLOOD_NDS_DSI=$dsi BLOOD_NDS_TLS=${https:+$BLOOD_NDS_TLS} BLOOD_NDS_RUNTIME=$home/runtime sh "$home/libexec/link.sh" game)
   mv build/game.nds "build/$name.nds"
   echo "ok     build/$name.nds ($(($(stat -c %s "build/$name.nds") / 1024)) KB)"
 }
