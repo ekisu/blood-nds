@@ -17,6 +17,7 @@ static void keep_shot(int number);       // nds.Log.shot, and the frame is on th
 static const char *folder; // where the core keeps its files, such as the SD card
 static bool verbose;       // say what the core says
 static int frame;          // frames the console has run
+static bool cut, news;     // whether the internet is cut off, and the core has yet to hear of it
 static bool live;          // today's date and the internet, through this computer
 
 // ---- the core's settings ----
@@ -84,9 +85,10 @@ static bool on_environment(unsigned what, void *data) {
             if (!strcmp(options[i][0], v->key)) v->value = options[i][1];
         for (size_t i = 0; live && i < sizeof live_options / sizeof *live_options; i++)
             if (!strcmp(live_options[i][0], v->key)) v->value = live_options[i][1];
+        if (cut && !strcmp(v->key, "melonds_network_mode")) v->value = "disabled";
         return v->value != NULL;
     }
-    case 17: *(bool *)data = false; return true;
+    case 17: *(bool *)data = news; news = false; return true;
     case 27: *(void **)data = (void *)on_log; return true;
     case 52: *(unsigned *)data = 0; return true;
     case 11: case 16: case 18: case 32: case 37: return true;

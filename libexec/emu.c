@@ -97,12 +97,13 @@ static void hear_steps(void) {
         line[length] = 0;
         length = 0;
         if (line[strspn(line, " \t\r")] == 0) continue;
+        if (!strcmp(line, "net off") || !strcmp(line, "net on")) { cut = line[5] == 'f'; news = true; continue; }
         int kept = 0;
         for (int i = 0; i < step_count; i++) if (steps[i].to > frame) steps[kept++] = steps[i];
         step_count = kept;
         Step s = {.x = -1, .from = frame};
         if (step_count < 1024 && read_step(line, &s)) steps[step_count++] = s;
-        else fprintf(stderr, "nds-emu: want KEY FRAMES, touch X Y FRAMES or shot, not: %s\n", line);
+        else fprintf(stderr, "nds-emu: want KEY FRAMES, touch X Y FRAMES, shot, net off or net on, not: %s\n", line);
     }
 }
 
