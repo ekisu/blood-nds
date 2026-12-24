@@ -1,0 +1,35 @@
+namespace timer
+
+const SECOND: u64 = 60
+const MOST: u64 = 99 * 60 + 59
+
+@derive(Copy, Eq)
+pub enum Msg { Add { seconds: u64 }, Toggle, Clear }
+
+/// The time left, in frames.
+@derive(Copy)
+pub struct State { pub left: u64 = 0, pub running: bool = false }
+
+pub fn State.seconds(s: State) -> u64 { (s.left + SECOND - 1) / SECOND }
+
+pub fn change(mut s: State, msg: Msg) {
+    match msg {
+        .Add { seconds } => s.left = std.num.min<u64>(s.left + seconds * SECOND, MOST * SECOND)
+        .Toggle => s.running = !s.running && s.left > 0
+        .Clear => s = State {}
+    }
+}
+
+pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> { change(mut s, msg); move cmds }
+
+/// Asks for a new picture only when the time shown changes: once a second.
+pub fn tick(mut s: State, move input: nds.Input) -> nds_ui.Next {
+    if input.presses(.Start) { return .Stop }
+    let before = s
+    if input.presses(.A) { change(mut s, .Toggle) }
+    if s.running {
+        s.left -= 1
+        if s.left == 0 { s.running = false }
+    }
+    if s.seconds() != before.seconds() || s.running != before.running { .Redraw } else { .Same }
+}

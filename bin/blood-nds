@@ -51,6 +51,12 @@ enter_game() {
     false) https= ;;
     *) die "nds.toml: https is true or false" ;;
   esac
+  ui=$(setting ui false)
+  case $ui in
+    true) ;;
+    false) ui= ;;
+    *) die "nds.toml: ui is true or false" ;;
+  esac
   heap=$(setting heap_kb 2048)
   [[ $name =~ ^[a-z0-9_-]{1,24}$ ]] || die "nds.toml: name takes 1 to 24 of a-z 0-9 _ -"
   [[ $heap =~ ^[0-9]+$ ]] && ((heap % 64 == 0 && heap >= 64 && heap <= most)) ||
@@ -65,13 +71,16 @@ need_blood() {
     die "found blood $v, need $BLOOD_VERSION: the ARM step depends on that compiler's exact output (BLOOD_NDS_ANY_VERSION=1 tries anyway)"
 }
 
-# The nds package always comes from this tool, so the Blood API and the C runtime cannot drift apart.
+# The DS packages always come from this tool, so the Blood API and the C runtime cannot drift apart.
 sync_packages() {
-  mkdir -p .nds/nds build/gen
-  local f
-  for f in "$home"/nds/*.blood; do
-    case $f in *_tests.blood) continue ;; esac
-    cmp -s "$f" ".nds/nds/$(basename "$f")" || cat "$f" > ".nds/nds/$(basename "$f")"
+  mkdir -p build/gen
+  local p f
+  for p in nds ${ui:+nds_ui}; do
+    mkdir -p ".nds/$p"
+    for f in "$home/$p"/*.blood; do
+      case $f in *_tests.blood) continue ;; esac
+      cmp -s "$f" ".nds/$p/$(basename "$f")" || cat "$f" > ".nds/$p/$(basename "$f")"
+    done
   done
   "$home/libexec/assets" assets .nds/assets build/gen
 }
@@ -94,6 +103,7 @@ build() {
   echo "llvm   armv5te"
   "$home/libexec/lower" build/ir build/blood.o build/gen/functions.h
   printf '#define NDS_HEAP_KB %s\n#define NDS_SAVE_NAME "%s"\n#define NDS_DSI %s\n' "$heap" "$name" "${dsi:-false}" > build/gen/config.h
+  [ -z "$ui" ] || echo '#define NDS_STACK_KB 64' >> build/gen/config.h
   [ -z "${lab_seconds:-}" ] || printf '#define NDS_LAB\n#define NDS_LAB_SECONDS %s\n' "$lab_seconds" >> build/gen/config.h
   printf '%s' "$title${author:+;$author}" > build/gen/banner.txt
   rm -f build/gen/icon.bmp

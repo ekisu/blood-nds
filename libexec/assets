@@ -3,6 +3,7 @@
 #   *.png              sprites       HERO
 #   backgrounds/*.png  tile layers   BACKGROUND_HILLS
 #   textures/*.png     3D textures   TEXTURE_WOOD
+#   fonts/*.{ttf,otf}  fonts         FONT_TITLE_28, from title_28.ttf
 #   models/*.obj       3D models     MODEL_SHIP
 #   sounds/*.wav       effects       SOUND_JUMP
 #   music/*.{mod,xm,s3m,it}          MUSIC_THEME
@@ -151,6 +152,59 @@ for my $path (files("$src/textures", 'png')) {
     $id++;
 }
 push @c, "const u32 nds_texture_count = $id;\nconst NdsTexture nds_textures[] = {", @rows, "    {0}};\n";
+
+# ---- fonts: ASCII 32 to 126, 2 bits a pixel, each row starting on a byte ----
+($id, @rows) = (0);
+for my $path (files("$src/fonts", 'ttf|otf')) {
+    my ($face, $sizes) = name($path) =~ /^(.*?)((?:_\d+)+)$/ or fail("$path: end the name with its sizes in pixels, as in title_16_28.ttf");
+    for my $size (grep { length } split /_/, $sizes) {
+        $size >= 6 && $size <= 96 or fail("$path: a font size goes from 6 to 96");
+        my @glyphs = ('n n', map { my $c = chr; $c eq '%' ? '%%' : $c eq '\\' ? '\\\\' : $c eq '@' ? '\\@' : $c } 33 .. 126);
+        my @draw = ('magick', '-background', 'black', '-fill', 'white', '-font', $path, '-pointsize', $size, map({ "label:$_" } @glyphs, 'nn'), '-depth', '8');
+        open my $p, '-|', @draw, '-format', '%w %h\n', 'info:-' or fail("$path: $!");
+        my @boxes = map { [split] } <$p>;
+        close $p && @boxes == 96 or fail("$path: not a font ImageMagick can read");
+        open $p, '-|', @draw, 'gray:-' or fail("$path: $!");
+        binmode $p;
+        my $raw = do { local $/; <$p> };
+        close $p;
+        my ($at, @cells) = (0);
+        for (@boxes) { my ($w, $h) = @$_; push @cells, [$w, $h, substr $raw, $at, $w * $h]; $at += $w * $h }
+        my $gap = $cells[0][0] - $cells[95][0]; # a space is what it adds between two letters
+        $gap = 1 if $gap < 1;
+        $cells[0] = [$gap, $cells[1][1], "\0" x ($gap * $cells[1][1])];
+        # Keep only the rows some letter uses.
+        my ($top, $bottom, $base) = (999, 0, 0);
+        for my $c (1 .. 94) {
+            my ($w, $h, $gray) = @{$cells[$c]};
+            $w < 256 or fail("$path: size $size is too wide");
+            for my $y (0 .. $h - 1) {
+                next unless substr($gray, $y * $w, $w) =~ /[\x40-\xFF]/;
+                $top = $y if $y < $top;
+                $bottom = $y + 1 if $y + 1 > $bottom;
+                $base = $y + 1 if $c == ord('H') - 32;
+            }
+        }
+        $top < $bottom or fail("$path: size $size draws nothing");
+        my (@data, @at, @wide);
+        for (@cells[0 .. 94]) {
+            my ($w, $h, $gray) = @$_;
+            push @at, scalar @data;
+            push @wide, $w;
+            for my $y ($top .. $bottom - 1) {
+                my @row = $y < $h ? map { int($_ / 64) } unpack 'C*', substr $gray, $y * $w, $w : (0) x $w;
+                for (my $x = 0; $x < $w; $x += 4) { my $v = 0; for my $k (0 .. 3) { $v |= ($row[$x + $k] // 0) << 2 * $k } push @data, $v }
+            }
+        }
+        my $tall = $bottom - $top;
+        (my $file = $path) =~ s{^\Q$src\E/}{};
+        $blood .= "\n/// assets/$file at $size pixels\npub const FONT_" . uc("${face}_$size") . ": nds.Font = nds.Font {\n    id: ${id}u32, tall: ${tall}i32, base: " . ($base - $top) . "i32\n    wide: [" . join(', ', map { "${_}u8" } @wide) . "]\n}\n";
+        push @c, "static const u8 font_$id\[] = {\n" . table(32, '%d', @data) . "}, font_wide_$id\[] = {" . join(',', @wide) . "};\nstatic const u32 font_at_$id\[] = {" . join(',', @at) . "};\n";
+        push @rows, "    {$tall, font_$id, font_wide_$id, font_at_$id}, // ${face}_$size";
+        $id++;
+    }
+}
+push @c, "const u32 nds_font_count = $id;\nconst NdsFont nds_fonts[] = {", @rows, "    {0}};\n";
 
 # ---- models: triangles that fit the hardware's -8 to 8, with the scale that brings them back ----
 ($id, @rows) = (0);

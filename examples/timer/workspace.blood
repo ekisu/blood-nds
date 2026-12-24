@@ -1,0 +1,5 @@
+/// `.nds/` is made by blood-nds: the DS packages and one constant per file in assets/.
+Workspace {
+    members: ["game", ".nds/nds", ".nds/nds_ui", ".nds/assets"]
+    toolchain: "0.0.21"
+}

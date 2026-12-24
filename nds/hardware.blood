@@ -18,6 +18,12 @@ pub extern service Shim {
     fn tile(screen: u32, layer: u32, x: i32, y: i32) -> u32 = "nds_tile";
     fn tile_set(screen: u32, layer: u32, x: i32, y: i32, tile: u32) = "nds_tile_set";
     fn canvas(on: u32) = "nds_canvas";
+    fn ui_open(low: u32) = "nds_ui_open";
+    fn ui_clip(x: i32, y: i32, w: i32, h: i32) = "nds_ui_clip";
+    fn ui_box(x: i32, y: i32, w: i32, h: i32, radius: i32, rgb15: u32, alpha: u32) = "nds_ui_box";
+    fn ui_text(x: i32, y: i32, rgb15: u32, alpha: u32, text: [u8]) = "nds_ui_text";
+    fn ui_words(font: u32, x: i32, y: i32, rgb15: u32, alpha: u32, text: [u8]) = "nds_ui_words";
+    fn ui_show() -> u32 = "nds_ui_show";
     fn canvas_box(x: i32, y: i32, w: i32, h: i32, rgb15: u32) = "nds_canvas_box";
     fn canvas_line(x: i32, y: i32, x1: i32, y1: i32, rgb15: u32) = "nds_canvas_line";
     fn canvas_pixels(x: i32, y: i32, w: i32, colors: [u16]) = "nds_canvas_pixels";
@@ -124,6 +130,16 @@ pub layer HardwareCanvas: Canvas needs { Shim } {
     fn fill(x: i32, y: i32, w: i32, h: i32, color: Color) { Shim.canvas_box(x, y, w, h, color.bits()) }
     fn line(from: Point, to: Point, color: Color) { Shim.canvas_line(from.x, from.y, to.x, to.y, color.bits()) }
     fn pixels(x: i32, y: i32, w: i32, colors: [u16]) { Shim.canvas_pixels(x, y, w, colors) }
+}
+
+pub layer HardwareSurface: Surface needs { Shim } {
+    fn open() { Shim.ui_open(0u32) }
+    fn open_low() { Shim.ui_open(1u32) }
+    fn clip(x: i32, y: i32, w: i32, h: i32) { Shim.ui_clip(x, y, w, h) }
+    fn box(x: i32, y: i32, w: i32, h: i32, radius: i32, color: Color, alpha: u32) { Shim.ui_box(x, y, w, h, radius, color.bits(), alpha) }
+    fn text(x: i32, y: i32, color: Color, alpha: u32, text: str) { Shim.ui_text(x, y, color.bits(), alpha, std.bytes.of_str(text)) }
+    fn words(font: Font, x: i32, y: i32, color: Color, alpha: u32, text: str) { Shim.ui_words(font.id, x, y, color.bits(), alpha, std.bytes.of_str(text)) }
+    fn show() -> u32 { Shim.ui_show() }
 }
 
 pub layer HardwareSpace: Space needs { Shim } {
@@ -272,6 +288,6 @@ pub layer HardwareNet: Net needs { Shim } {
 
 /// The console itself: `provide { nds.Console } { .. }` in `main`.
 pub layer Console = {
-    Shim, HardwareVideo, HardwareLayer, HardwareCanvas, HardwareSpace, HardwareSound, HardwareStream, HardwareMic,
-    HardwareSave, HardwareFiles, HardwareMachine, HardwareCamera, HardwareNet
+    Shim, HardwareVideo, HardwareLayer, HardwareCanvas, HardwareSurface, HardwareSpace, HardwareSound, HardwareStream,
+    HardwareMic, HardwareSave, HardwareFiles, HardwareMachine, HardwareCamera, HardwareNet
 }

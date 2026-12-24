@@ -7,6 +7,11 @@ tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 
 echo "== nds package"; (cd "$root/nds" && blood test)
 echo "== breakout"; (cd "$root/examples/breakout" && "$tool" test && "$tool" build)
+echo "== timer, with ui"; (cd "$root/examples/timer" && "$tool" test && "$tool" build)
+"$root/tests/shot" "$root/examples/timer/build/timer.nds" 8 "$tmp/timer.png"
+# Its Start button is green.
+color=$(magick "$tmp/timer.png" -crop 1x1+30+330 +repage -format '%[fx:r<0.3&&g>0.5&&b<0.5]' info:)
+[ "$color" = 1 ] || { cp "$tmp/timer.png" "$root/examples/timer/build/failed.png"; echo "timer failed: see examples/timer/build/failed.png" >&2; exit 1; }
 echo "== new game"; "$tool" new "$tmp/fresh" --from "path:$root" && (cd "$tmp/fresh" && "$tool" test && "$tool" build)
 echo "== self-test on the DS"
 cd "$root/tests/selftest"; "$tool" test; "$tool" build

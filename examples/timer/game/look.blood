@@ -1,0 +1,36 @@
+namespace timer
+
+fn two(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
+pub fn clock(s: State) -> str { "${two(s.seconds() / 60)}:${two(s.seconds() % 60)}" }
+
+fn hex(rgb: u32) -> ui.Color { ui.Color.from_rgb(rgb, 1.0) }
+
+pub fn draw(s: State, mut v: ui.View<Msg>) {
+    let top = v.style(ui.Style { bg: .Some(hex(if s.running { 0x14453Au32 } else { 0x1B1D2Au32 })) })
+    let low = v.style(ui.Style { bg: .Some(hex(0x10111Au32)), pad: ui.Insets.all(12.0) })
+    let huge = v.style(ui.Style { font: nds_ui.font(2u8) })
+    let soft = v.style(ui.Style { color: .Some(hex(0x9AA3B8u32)) })
+    let add = v.style(ui.Style { font: nds_ui.font(1u8), bg: .Some(hex(0x2A2E42u32)), pressed_bg: .Some(hex(0x4A5070u32)), radius: 10.0 })
+    let go = v.style(ui.Style {
+        font: nds_ui.font(1u8), bg: .Some(hex(if s.running { 0xB8433Au32 } else { 0x2E9E6Bu32 })), pressed_bg: .Some(hex(0xE8E8E8u32)), radius: 10.0
+    })
+    v.col("root", ui.Box { h: .Fill }) { mut v =>
+        v.col("top", ui.Box { h: .Fixed { pt: 192.0 }, align: .Center, style: top }) { mut v =>
+            v.spacer("above", .Fill, .Fill)
+            v.text("clock", clock(s), huge)
+            v.text("help", if s.running { "running" } else if s.left > 0 { "press A or Start" } else { "add some time" }, soft)
+            v.spacer("under", .Fill, .Fill)
+        }
+        v.col("low", ui.Box { h: .Fixed { pt: 192.0 }, gap: 12.0, style: low }) { mut v =>
+            v.row("times", ui.Box { gap: 12.0 }) { mut v =>
+                v.button_box("ten", "+10s", .Fixed { pt: 69.0 }, .Fixed { pt: 78.0 }, add, .Add { seconds: 10 })
+                v.button_box("one", "+1m", .Fixed { pt: 69.0 }, .Fixed { pt: 78.0 }, add, .Add { seconds: 60 })
+                v.button_box("five", "+5m", .Fixed { pt: 70.0 }, .Fixed { pt: 78.0 }, add, .Add { seconds: 300 })
+            }
+            v.row("run", ui.Box { gap: 12.0 }) { mut v =>
+                v.button_box("go", if s.running { "Stop" } else { "Start" }, .Fixed { pt: 150.0 }, .Fixed { pt: 78.0 }, go, .Toggle)
+                v.button_box("clear", "Clear", .Fixed { pt: 70.0 }, .Fixed { pt: 78.0 }, add, .Clear)
+            }
+        }
+    }
+}

@@ -62,6 +62,7 @@ test "right moves the hero" {
 | `nds.Layer` | Three scrolling tile layers per screen, of any size, with tiles you can change |
 | `nds.Text` | 32x24 text on each screen |
 | `nds.Canvas` | Free pixels, boxes and lines on the bottom screen |
+| `nds.Surface` | Boxes and smooth text over the bottom screen or both; draws only what changed |
 | `nds.Space` | 3D on the bottom screen: camera, lights, textured models, loose triangles |
 | `nds.Sound` | One square-wave tone at a time |
 | `nds.Audio` | Recorded effects and music |
@@ -76,7 +77,7 @@ test "right moves the hero" {
 
 `nds.Keyboard` is a ready-made stylus keyboard. `nds/nds.blood` documents every call, and `tests/suite` uses them all. `nds.Fake` covers the picture, sound, save and log in tests; put `nds.FakeDevice` inside or around it for the rest.
 
-`examples/breakout` is a complete small game.
+`examples/breakout` is a complete small game, and `examples/timer` an interface made with `ui`.
 
 ## Assets
 
@@ -85,6 +86,7 @@ test "right moves the hero" {
 | `assets/hero.png` | `assets.HERO` | A sprite size, 8x8 to 64x64. Up to 15 colors takes a quarter of the memory |
 | `assets/backgrounds/sky.png` | `assets.BACKGROUND_SKY` | Sides are multiples of 8; up to 14 colors in each 8x8 tile |
 | `assets/textures/wood.png` | `assets.TEXTURE_WOOD` | Sides are 8, 16, 32, 64, 128 or 256 |
+| `assets/fonts/title_16_28.ttf` | `assets.FONT_TITLE_16`, `assets.FONT_TITLE_28` | TTF or OTF; the name ends with the sizes in pixels, 6 to 96. ASCII only |
 | `assets/models/ship.obj` | `assets.MODEL_SHIP` | Up to 2,048 triangles |
 | `assets/sounds/jump.wav` | `assets.SOUND_JUMP` | |
 | `assets/music/theme.xm` | `assets.MUSIC_THEME` | MOD, XM, S3M or IT |
@@ -94,7 +96,7 @@ The build says what to change when a file does not fit these rules.
 
 ## Settings
 
-`nds.toml` takes `name`, `title`, `author`, `entry`, `heap_kb` (up to 3072), `dsi` and `https`. With `dsi = true` the game opens only on a DSi, runs at 134 MHz and may use up to 12288 KB. Without it the game runs on every model, and `nds.Machine.is_dsi` tells them apart.
+`nds.toml` takes `name`, `title`, `author`, `entry`, `heap_kb` (up to 3072), `dsi`, `https` and `ui`. With `dsi = true` the game opens only on a DSi, runs at 134 MHz and may use up to 12288 KB. Without it the game runs on every model, and `nds.Machine.is_dsi` tells them apart.
 
 ### HTTPS
 
@@ -105,6 +107,30 @@ With `https = true`, `nds.Net.get` and `post` take `https://` addresses and `nds
 - Hosts are checked against Mozilla's trusted roots, as they were when you last updated blood-nds. There is no way to skip the check.
 - The console has no random number generator. The runtime makes keys from microphone noise, timing and a seed it keeps in `/_nds/blood-nds.seed`. That is fine for scores and public data. Do not trust it with payments or important passwords.
 
+## Interfaces with `ui`
+
+[`ui`](https://blood-lang.org), Blood's own interface library, runs on the DS too: rows, columns, buttons, sliders and themes, touched with the stylus. A game that does not turn it on pays nothing for it.
+
+1. In `nds.toml`: `ui = true`, with a `heap_kb` of at least 1280.
+2. In `workspace.blood`, add `".nds/nds_ui"` to `members`.
+3. In `game/package.blood`, add:
+
+   ```blood
+   Dep { name: "nds_ui", caps: [], allow_ffi: true }
+   Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+   ```
+4. Run `blood-nds sync`, then `blood pkg lock`, which downloads `ui` once.
+
+```blood
+let s = State {}
+nds_ui.run<State, Msg>(nds_ui.Look { area: .Both, fonts: [assets.FONT_BODY_12, assets.FONT_TITLE_28] }, mut s, draw, on, tick)
+```
+
+`draw` describes the interface, `on` answers its messages, and `tick` reads the buttons on every frame. `area` is the bottom screen, which leaves the top one for 3D and sprites, or both screens as one tall one. `nds_ui.font(1u8)` in a `ui.Style` picks the second font. A game with its own loop uses `nds_ui.open` and `Screen.frame`, and draws over the interface with `nds.Surface`. `examples/timer` is a whole program with tests.
+
+- `ui` works only when something changed. That costs a DSi 15 to 50 ms, so one to three frames, and a DS more. Do not change its state on every frame: draw what moves with `nds.Surface`.
+- Sizes are in pixels. Text is ASCII. Boxes, borders, round corners, see-through colors and wrapped text are drawn; images, shadows, gradients and blur are not.
+- The program gets a stack of 64 KB, and the log says how much of it was used.
 ## On a real DS
 
 `blood-nds send HOST:PORT [DIR]` builds the game and uploads it to an FTP server such as ftpd. Copying `build/NAME.nds` to the card works too.
@@ -128,11 +154,11 @@ The lab has no password. Anyone on your network can read and write `/lab` on the
 ## Limits
 
 - Each screen holds 128 KB of sprites and 1,023 distinct background tiles.
-- The canvas and 3D cannot be used together, and 3D takes the place of the bottom screen's text.
+- The canvas, or a surface over both screens, cannot be used together with 3D, and 3D takes the place of the bottom screen's text.
 - 3D textures share 128 KB, at 2 bytes per pixel.
 - No local multiplayer between consoles, and no slot-2 accessories such as the Rumble Pak.
 - A DS joins only open and WEP networks. A DSi also joins WPA2.
-- The stack has 16 KB, so avoid deep recursion. Data in `Vec` and `str` lives in the heap (`heap_kb`).
+- The stack has 16 KB, or 64 KB with `ui = true`, so avoid deep recursion. Data in `Vec` and `str` lives in the heap (`heap_kb`).
 - The DS has no floating point unit. Use integers, like the 1/256 pixels in `examples/breakout/game/rules.blood`.
 - In hot loops, a `u32` counter is faster than `u64`.
 - `std` services for files, network, processes and threads do not work; use the ones above.
@@ -145,7 +171,7 @@ The rewrite edits text the compiler prints, so blood-nds accepts one Blood versi
 
 ## Tests
 
-`nix develop .#dev --command tests/run` tests the `nds` package, the example and a new game, then boots `tests/selftest` in an emulator. That ROM repeats text, 64-bit, float and heap work on the DS and compares the results with this computer. `tests/suite` then uses every service. For what an emulator lacks, such as Wi-Fi, cameras and the microphone, run it on a DSi: `cd tests/suite && ../../bin/blood-nds lab run HOST`. It plays sounds and listens for them, so leave the volume up.
+`nix develop .#dev --command tests/run` tests the `nds` package, the examples and a new game, then boots `tests/selftest` in an emulator. That ROM repeats text, 64-bit, float and heap work on the DS and compares the results with this computer. `tests/suite` then uses every service. For what an emulator lacks, such as Wi-Fi, cameras and the microphone, run it on a DSi: `cd tests/suite && ../../bin/blood-nds lab run HOST`. It plays sounds and listens for them, so leave the volume up.
 
 ## License
 

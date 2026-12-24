@@ -308,5 +308,61 @@ pub layer FakeNet: Net, FakeNetControl {
     }
 }
 
+// ---- the surface ----
+
+/// What a test can ask about [[nds.Surface]].
+pub service FakeSurfaceControl {
+    /// The texts of the last picture shown, in the order they were drawn.
+    fn texts() -> Vec<str>;
+    /// The color at `x`, `y`: the last box there. Text does not count.
+    fn color_at(x: i32, y: i32) -> Option<Color>;
+    /// Pictures shown so far.
+    fn shows() -> u64;
+}
+
+@derive(Copy) priv struct FakeBox { x: i32, y: i32, w: i32, h: i32, color: Color }
+priv struct SurfaceState { boxes: Vec<FakeBox>, texts: Vec<str>, seen_boxes: Vec<FakeBox>, seen_texts: Vec<str>, shows: u64 }
+
+/// Boxes are kept without their clip and round corners.
+pub layer FakeSurface: Surface, FakeSurfaceControl {
+    let state: std.sync.Shared<std.sync.Mutex<SurfaceState>> = std.sync.Shared.new_mutex<SurfaceState>(SurfaceState {
+        boxes: Vec.new(), texts: Vec.new(), seen_boxes: Vec.new(), seen_texts: Vec.new(), shows: 0
+    })
+    fn open() {}
+    fn open_low() {}
+    fn clip(x: i32, y: i32, w: i32, h: i32) { let _ = (x, y, w, h) }
+    fn box(x: i32, y: i32, w: i32, h: i32, radius: i32, color: Color, alpha: u32) {
+        let _ = radius
+        if alpha > 0u32 { state.with_mutex<SurfaceState, ()>(|mut s: SurfaceState| { s.boxes.push(FakeBox { x, y, w, h, color }) }) }
+    }
+    fn text(x: i32, y: i32, color: Color, alpha: u32, text: str) {
+        let _ = (x, y, color)
+        if alpha > 0u32 { state.with_mutex<SurfaceState, ()>(|mut s: SurfaceState| { s.texts.push(text.clone()) }) }
+    }
+    fn words(font: Font, x: i32, y: i32, color: Color, alpha: u32, text: str) {
+        let _ = (font.id, x, y, color)
+        if alpha > 0u32 { state.with_mutex<SurfaceState, ()>(|mut s: SurfaceState| { s.texts.push(text.clone()) }) }
+    }
+    fn show() -> u32 {
+        state.with_mutex<SurfaceState, u32>(|mut s: SurfaceState| {
+            s.seen_boxes = s.boxes.clone()
+            s.seen_texts = s.texts.clone()
+            s.boxes.clear()
+            s.texts.clear()
+            s.shows += 1
+            0u32
+        })
+    }
+    fn texts() -> Vec<str> { state.with_mutex<SurfaceState, Vec<str>>(|mut s: SurfaceState| { s.seen_texts.clone() }) }
+    fn color_at(x: i32, y: i32) -> Option<Color> {
+        state.with_mutex<SurfaceState, Option<Color>>(|mut s: SurfaceState| {
+            let found: Option<Color> = .None
+            for b in s.seen_boxes { if x >= b.x && x < b.x + b.w && y >= b.y && y < b.y + b.h { found = .Some(b.color) } }
+            found
+        })
+    }
+    fn shows() -> u64 { state.with_mutex<SurfaceState, u64>(|mut s: SurfaceState| { s.shows }) }
+}
+
 /// Everything beyond [[nds.Fake]].
-pub layer FakeDevice = { FakeCanvas, FakeFiles, FakeMachine, FakeStream, FakeMic, FakeCamera, FakeNet }
+pub layer FakeDevice = { FakeCanvas, FakeSurface, FakeFiles, FakeMachine, FakeStream, FakeMic, FakeCamera, FakeNet }

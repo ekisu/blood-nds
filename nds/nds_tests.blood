@@ -162,3 +162,25 @@ test "both fakes work together" {
         }
     }
 }
+
+test "the fake surface keeps the last picture shown" {
+    provide { FakeDevice } {
+        let (red, blue) = (Color { r: 31u32, g: 0u32, b: 0u32 }, Color { r: 0u32, g: 0u32, b: 31u32 })
+        Surface.open_low()
+        Surface.box(0i32, 0i32, 20i32, 20i32, 0i32, red, 32u32)
+        Surface.box(10i32, 0i32, 20i32, 20i32, 0i32, blue, 32u32)
+        Surface.text(0i32, 0i32, red, 32u32, "hi")
+        assert FakeSurfaceControl.texts().is_empty()
+        let _ = Surface.show()
+        assert FakeSurfaceControl.texts() == ["hi"] && FakeSurfaceControl.shows() == 1
+        assert FakeSurfaceControl.color_at(5i32, 5i32) == .Some(red) && FakeSurfaceControl.color_at(15i32, 5i32) == .Some(blue)
+        assert FakeSurfaceControl.color_at(40i32, 5i32) is .None
+        let _ = Surface.show()
+        assert FakeSurfaceControl.texts().is_empty()
+    }
+}
+
+test "a font measures text" {
+    let f = Font { id: 0u32, tall: 9i32, base: 8i32, wide: [5u8; 95] }
+    assert f.width("abc") == 15i32 && f.width("") == 0i32
+}

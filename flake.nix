@@ -33,6 +33,22 @@
           '';
         };
 
+        # nixpkgs' clang with its headers beside it. For packages with C, such as `ui`, Blood reads
+        # headers only from the compiler's own lib/clang and include, and does not follow links out.
+        clang =
+          let libc = pkgs.lib.getDev pkgs.stdenv.cc.libc; in
+          pkgs.runCommand "clang-with-headers" { } ''
+            cp -r ${pkgs.clang} $out
+            chmod -R u+w $out
+            mkdir -p $out/lib/clang
+            cp -rL ${pkgs.clang}/resource-root $out/lib/clang/${pkgs.lib.versions.major pkgs.clang.version}
+            cp -rL ${libc}/include $out/include
+            chmod -R u+w $out
+            rm -r $out/resource-root
+            grep -rlIF -e ${pkgs.clang} -e ${libc}/include $out/bin $out/nix-support | xargs sed -i \
+              "s|${pkgs.clang}/resource-root|$out/lib/clang/${pkgs.lib.versions.major pkgs.clang.version}|g; s|${pkgs.clang}|$out|g; s|${libc}/include|$out/include|g"
+          '';
+
         blocksds = pkgs.callPackage ./nix/blocksds.nix { };
         mbedtls = pkgs.callPackage ./nix/mbedtls.nix { inherit blocksds; };
 
@@ -43,7 +59,7 @@
           dontBuild = true;
           installPhase = ''
             mkdir -p $out/share/blood-nds $out/bin
-            cp -r bin libexec nds runtime template $out/share/blood-nds/
+            cp -r bin libexec nds nds_ui runtime template $out/share/blood-nds/
             makeWrapper $out/share/blood-nds/bin/blood-nds $out/bin/blood-nds \
               --set BLOOD_NDS_HOME $out/share/blood-nds \
               --set-default BLOCKSDS ${blocksds.variables.BLOCKSDS} \
@@ -60,13 +76,14 @@
       devShells = each (pkgs: system: _: {
         default = pkgs.mkShellNoCC {
           packages = [ self.packages.${system}.blood-nds self.packages.${system}.blood pkgs.clang pkgs.desmume ];
-          BLOOD_CC = "${pkgs.clang}/bin/clang"; # links the tests that run on this computer
+          BLOOD_CC = "${self.packages.${system}.clang}/bin/clang"; # links the tests that run on this computer
+          shellHook = "unset NIX_CFLAGS_COMPILE NIX_LDFLAGS"; # headers of other packages in the shell stop the build of `ui`
         };
         # For tests/run in this repository: the tool from the checkout, and a screen for the emulator.
         dev = pkgs.mkShellNoCC {
           inputsFrom = [ self.devShells.${system}.default ];
           packages = [ pkgs.llvmPackages_21.llvm pkgs.imagemagick pkgs.perl pkgs.xvfb ];
-          BLOOD_CC = "${pkgs.clang}/bin/clang";
+          BLOOD_CC = "${self.packages.${system}.clang}/bin/clang";
           inherit (self.packages.${system}.blocksds.variables) BLOCKSDS WONDERFUL_TOOLCHAIN;
           BLOOD_NDS_TLS = self.packages.${system}.mbedtls;
         };

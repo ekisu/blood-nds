@@ -14,14 +14,16 @@
 typedef struct { u16 w, h; s16 palette; const void *pixels; } NdsImage; // palette -1: 16-bit pixels
 typedef struct { u16 w, h, tile_count, palette_count; const u32 *tiles; const u16 *palettes, *map; } NdsBackground;
 typedef struct { u16 w, h; const u16 *pixels; } NdsTexture;
+typedef struct { u32 tall; const u8 *pixels, *wide; const u32 *at; } NdsFont; // ASCII 32 to 126; 2 bits a pixel, rows start on a byte
 typedef struct { s16 x, y, z, u, v; u32 normal; } NdsVertex;
 typedef struct { u32 count, scale; const NdsVertex *vertices; } NdsModel;
 
-extern const u32 nds_image_count, nds_sprite_palette_count, nds_background_count, nds_texture_count, nds_model_count;
+extern const u32 nds_image_count, nds_sprite_palette_count, nds_background_count, nds_texture_count, nds_font_count, nds_model_count;
 extern const NdsImage nds_images[];
 extern const u16 nds_sprite_palettes[];
 extern const NdsBackground nds_backgrounds[];
 extern const NdsTexture nds_textures[];
+extern const NdsFont nds_fonts[];
 extern const NdsModel nds_models[];
 extern const u32 nds_sound_count, nds_music_count;
 extern const u16 nds_sounds[], nds_musics[];
@@ -37,6 +39,8 @@ void video_frame(void);
 void text_put(int screen, u32 row, u32 col, const char *text, u32 len);
 void crash_screen(void);
 void set_main_mode(void);
+void ui_console_font(const u8 **gfx, u32 *bpp, u32 *first, u32 *count);
+void nds_canvas(u32 on);
 extern bool space_on, canvas_on, mic_on;
 void nds_log(const u8 *text, u32 len);
-extern void (*space_frame)(void), (*tone_frame)(void);
+extern void (*space_frame)(void), (*tone_frame)(void), (*ui_frame)(void);

@@ -88,6 +88,23 @@ pub struct Clip { pub id: u32 }
 @derive(Copy, Eq)
 pub struct Song { pub id: u32 }
 
+/// A font in one size, from `assets/fonts/*.ttf` or `.otf`. It has ASCII only.
+pub struct Font {
+    pub id: u32
+    /// Rows from the top of the highest letter to the bottom of the lowest.
+    pub tall: i32
+    /// Rows from the top to the line letters stand on.
+    pub base: i32
+    /// The width of each character, from the space (32) to `~` (126).
+    pub wide: [u8; 95]
+}
+
+/// The width of `text` in pixels.
+pub fn Font.width(f: Font, text: str) -> i32 {
+    let w = 0i32
+    for b in std.bytes.of_str(text) { if b >= 32u8 && b <= 126u8 { w += f.wide[(b - 32u8).to_u64()].to_i32() } }
+    w
+}
 // ---- frame and pictures ----
 
 /// Shows what was drawn, waits for the next 60 Hz frame and reads the controls.
@@ -170,6 +187,28 @@ pub service Canvas {
     fn pixels(x: i32, y: i32, w: i32, colors: [u16]);
 }
 
+/// Boxes and smooth text over a whole screen. Each frame, list what should be there and call
+/// [[nds.Surface.show]]: only what differs from the last frame is drawn again. A frame holds up to
+/// 512 boxes and texts, with 8,192 letters. It takes the place of [[nds.Canvas]].
+pub service Surface {
+    /// Both screens as one of 256x384, the top one first. Nothing else shows there, and
+    /// [[nds.Space]] cannot be used with it.
+    fn open();
+    /// The bottom screen only, 256x192. What the other services draw on the bottom screen moves to
+    /// the top one, and their top screen is gone.
+    fn open_low();
+    /// Keep what follows inside this box.
+    fn clip(x: i32, y: i32, w: i32, h: i32);
+    /// A filled box with round corners; `alpha` goes from 0 to 32.
+    fn box(x: i32, y: i32, w: i32, h: i32, radius: i32, color: Color, alpha: u32);
+    /// ASCII text in the console's letters, 8x8 pixels each.
+    fn text(x: i32, y: i32, color: Color, alpha: u32, text: str);
+    /// ASCII text in one of the game's fonts, from its top left corner.
+    fn words(font: Font, x: i32, y: i32, color: Color, alpha: u32, text: str);
+    /// Show what was added since the last call, from the next [[nds.Frame.next]] on. Answers how
+    /// many pixels it drew again.
+    fn show() -> u32;
+}
 /// A place or a direction in 3D: x right, y up, z towards the player.
 @derive(Copy)
 pub struct Vec3 { pub x: f32, pub y: f32, pub z: f32 }

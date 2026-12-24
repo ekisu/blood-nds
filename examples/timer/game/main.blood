@@ -1,0 +1,11 @@
+/// A kitchen timer over both screens, made with `ui`. A starts and stops it too.
+namespace timer
+
+pub fn main() -> u8 {
+    provide { nds.Console } {
+        let look = nds_ui.Look { area: .Both, fonts: [assets.FONT_COZETTE_13, assets.FONT_COZETTE_26, assets.FONT_COZETTE_78] }
+        let s = State {}
+        nds_ui.run<State, Msg>(look, mut s, draw, on, tick)
+    }
+    0u8
+}

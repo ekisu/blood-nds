@@ -7,7 +7,7 @@ bin=$WONDERFUL_TOOLCHAIN/toolchain/gcc-arm-none-eabi/bin
 sdk=$BLOCKSDS
 arm7=$sdk/sys/arm7/main_core/arm7_dswifi_maxmod.elf
 case $1 in
-  game) inputs="$src/runtime.c $src/video.c $src/space.c $src/audio.c $src/device.c $src/net.c gen/assets.c blood.o" icon=gen/icon.bmp banner=$(cat gen/banner.txt) ;;
+  game) inputs="$src/runtime.c $src/video.c $src/space.c $src/audio.c $src/device.c $src/net.c $src/ui.c gen/assets.c blood.o" icon=gen/icon.bmp banner=$(cat gen/banner.txt) ;;
   lab) inputs=$src/lab.c icon= banner="blood-nds lab" ;;
 esac
 https=

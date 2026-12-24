@@ -151,9 +151,17 @@ void nds_clear(u32 screen) {
     consoleClear();
     consoleSelect(old);
 }
+void ui_console_font(const u8 **gfx, u32 *bpp, u32 *first, u32 *count) {
+    const ConsoleFont *f = &consoleGetDefault()->font;
+    *gfx = f->gfx; *bpp = f->bpp; *first = f->asciiOffset; *count = f->numChars;
+}
 void crash_screen(void) {
     setBrightness(3, 0);
-    REG_DISPCNT_SUB &= ~(DISPLAY_BG1_ACTIVE | DISPLAY_BG2_ACTIVE | DISPLAY_BG3_ACTIVE | DISPLAY_SPR_ACTIVE);
+    if ((REG_DISPCNT_SUB & 7) == 5) { // nds.Surface had this screen
+        videoSetModeSub(MODE_0_2D);
+        dmaFillWords(0, BG_GFX_SUB, 0x10000);
+        consoleInit(&consoles[TOP], 0, BgType_Text4bpp, BgSize_T_256x256, 6, 3, false, true);
+    }    REG_DISPCNT_SUB &= ~(DISPLAY_BG1_ACTIVE | DISPLAY_BG2_ACTIVE | DISPLAY_BG3_ACTIVE | DISPLAY_SPR_ACTIVE);
     consoleSelect(&consoles[TOP]);
     consoleClear();
     BG_PALETTE_SUB[0] = RGB15(12, 0, 0);

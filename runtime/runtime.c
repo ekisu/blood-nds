@@ -20,7 +20,7 @@ u32 nds_mem_pages(void) { return ((u32)__heap_base + sizeof(__heap_base)) >> 16;
 
 static u32 pressed, touch_word;
 static vu32 quiet; // frames since the program last showed a sign of life
-void (*space_frame)(void), (*tone_frame)(void);
+void (*space_frame)(void), (*tone_frame)(void), (*ui_frame)(void);
 
 void alive(void) { quiet = 0; }
 
@@ -140,6 +140,7 @@ u32 nds_frame(void) {
     alive();
     if (space_frame) space_frame();
     cothread_yield_irq(IRQ_VBLANK); // other threads, such as the network's, run meanwhile
+    if (ui_frame) ui_frame();
     video_frame();
     if (tone_frame) tone_frame();
     scanKeys();
@@ -181,6 +182,28 @@ u32 nds_save_write(const u8 *data, u32 len) {
     return rename(NDS_SAVE_NAME ".tmp", NDS_SAVE_NAME ".sav") == 0;
 }
 
+#ifdef NDS_STACK_KB
+// The stack is 16 KB of fast memory, and running past it writes over other data without a word. A
+// deep library such as `ui` needs more, so the program gets a stack of its own in main memory.
+static u32 stack[NDS_STACK_KB * 256] __attribute__((aligned(32)));
+#define UNTOUCHED 0xB100D5AF
+__attribute__((naked, noinline)) static int run_on(void *top, int argc, char **argv) {
+    __asm__("push {r4, lr}\n mov r4, sp\n mov sp, r0\n mov r0, r1\n mov r1, r2\n mov r2, #0\n"
+            "bl blood_main\n mov sp, r4\n pop {r4, pc}\n");
+}
+static int run_program(int argc, char **argv) {
+    for (u32 i = 0; i < NDS_STACK_KB * 256; i++) stack[i] = UNTOUCHED;
+    int code = run_on(stack + NDS_STACK_KB * 256, argc, argv);
+    u32 spare = 0;
+    while (spare < NDS_STACK_KB * 256 && stack[spare] == UNTOUCHED) spare++;
+    char how[48];
+    snprintf(how, sizeof(how), "stack used %lu of %lu", (u32)sizeof(stack) - spare * 4, (u32)sizeof(stack));
+    nds_log((const u8 *)how, strlen(how));
+    return code;
+}
+#else
+static int run_program(int argc, char **argv) { return blood_main(argc, argv, NULL); }
+#endif
 int main(int argc, char **argv) {
     defaultExceptionHandler();
     if (isDSiMode()) setCpuClock(NDS_DSI); // loaders leave it either way
@@ -189,11 +212,37 @@ int main(int argc, char **argv) {
 #ifdef NDS_LAB
     irqSet(IRQ_VBLANK, lab_vblank);
 #endif
-    int code = blood_main(argc, argv, NULL);
+    int code = run_program(argc, argv);
     char how[32];
     snprintf(how, sizeof(how), "end: %d", code);
     finish(how);
     snprintf(how, sizeof(how), "program ended (%d)", code);
     text_put(TOP, 22, 1, how, strlen(how));
     while (1) nds_frame();
+}
+
+// Half floats: LLVM calls these, and this libgcc has no copy for ARMv5TE.
+float __aeabi_h2f(u16 h) {
+    union { u32 u; float f; } v;
+    u32 sign = (u32)(h >> 15) << 31, e = (h >> 10) & 31, m = h & 1023;
+    if (e == 31) v.u = sign | 0x7F800000 | m << 13;
+    else if (e) v.u = sign | (e + 112) << 23 | m << 13;
+    else { v.f = (float)m * 0x1p-24f; v.u |= sign; }
+    return v.f;
+}
+u16 __aeabi_f2h(float f) {
+    union { float f; u32 u; } v = {f};
+    u32 sign = v.u >> 16 & 0x8000, a = v.u & 0x7FFFFFFF;
+    if (a > 0x7F800000) return sign | 0x7E00;
+    if (a >= 0x47800000) return sign | 0x7C00;
+    u32 shift = 13, m = a;
+    if (a < 0x38800000) { // too small for a normal half
+        u32 e = a >> 23;
+        if (e < 102) return sign;
+        shift = 126 - e;
+        m = (a & 0x7FFFFF) | 0x800000;
+    } else m = a - (112u << 23);
+    u32 r = m >> shift, rest = m & ((1u << shift) - 1), half = 1u << (shift - 1);
+    if (rest > half || (rest == half && (r & 1))) r++;
+    return sign | r;
 }

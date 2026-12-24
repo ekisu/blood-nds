@@ -1,0 +1,6 @@
+name = "timer"
+title = "Kitchen Timer"
+author = "blood-nds example"
+entry = "timer.main"
+heap_kb = 1536
+ui = true

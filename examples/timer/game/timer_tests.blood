@@ -1,0 +1,46 @@
+namespace timer
+
+const LOOK: nds_ui.Area = nds_ui.Area.Both
+fn at(x: i32, y: i32) -> nds.Input { nds.Input { touch: .Some(nds.Point { x, y }) } }
+
+test "touching +1m and Start runs the timer" {
+    // Down and up on +1m, then on Start.
+    provide { nds.Fake([nds.Input {}, at(120i32, 40i32), nds.Input {}, at(60i32, 140i32), nds.Input {}, nds.Input {}]) } {
+        provide { nds.FakeDevice } {
+            let s = State {}
+            let screen = nds_ui.open<Msg>(nds_ui.Look { area: LOOK })
+            for _ in 0..3 {
+                screen.frame(mut s, nds.Frame.next(), draw, on)
+                let _ = nds.Surface.show()
+            }
+            assert s.seconds() == 60 && !s.running
+            assert nds.FakeSurfaceControl.texts().contains("01:00")
+            for _ in 0..3 {
+                screen.frame(mut s, nds.Frame.next(), draw, on)
+                let _ = nds.Surface.show()
+            }
+            assert s.running && nds.FakeSurfaceControl.texts().contains("Stop")
+        }
+    }
+}
+
+test "the program runs until the Start key" {
+    provide { nds.Fake([nds.Input {}, at(120i32, 40i32), nds.Input {}, nds.Input { pressed: nds.Key.A.bit() }, nds.Input {}, nds.Input { pressed: nds.Key.Start.bit() }]) } {
+        provide { nds.FakeDevice } {
+            let s = State {}
+            nds_ui.run<State, Msg>(nds_ui.Look { area: LOOK }, mut s, draw, on, tick)
+            assert nds.FakeSurfaceControl.shows() == 6 && nds.FakeSurfaceControl.texts().contains("running")
+        }
+    }
+}
+
+test "it asks for a picture once a second and stops at zero" {
+    let s = State { left: 2 * SECOND, running: true }
+    let pictures = 0u64
+    for _ in 0u64..130u64 { if tick(mut s, move nds.Input {}) == .Redraw { pictures += 1 } }
+    assert pictures == 2 && s.left == 0 && !s.running
+}
+
+test "time is written with two digits" {
+    assert clock(State { left: 65 * SECOND }) == "01:05" && clock(State {}) == "00:00"
+}
