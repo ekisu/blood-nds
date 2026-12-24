@@ -223,6 +223,38 @@ priv fn pictures() needs { nds.Game, nds.Device, nds.Canvas, nds.Pixels, Tally }
     check("inflate", n == 4096 && out == map_bytes(4096u32))
 }
 
+@overflow(wrap)
+priv fn random(mut s: u32, n: u32) -> u32 { s = s ^ (s << 13u32); s = s ^ (s >> 17u32); s = s ^ (s << 5u32); s % n }
+
+/// Pastes of every size and place, next to a slow way that says what is right. The console has its own
+/// code for them, which no test on the computer runs.
+priv fn pastes() needs { nds.Log, nds.Pixels, Tally } {
+    let x = 2463534242u32
+    let sheet: Vec<u16> = Vec.filled<u16>(1200, 0u16)
+    let to: Vec<u16> = Vec.filled<u16>(1000, 9u16)
+    let wrong = 0u32
+    for round in 0u32..1000u32 {
+        // From a sheet without holes to one with few pixels.
+        if round % 40u32 == 0u32 { for i in 0u64..1200u64 {
+            let p = random(mut x, 32768u32)
+            sheet[i] = (if random(mut x, 1u32 + round / 40u32 % 9u32) == 0u32 { p | 32768u32 } else { p }).to_u16()
+        } }
+        let (wide, to_wide) = (1i32 + random(mut x, 60u32).to_i32(), 1i32 + random(mut x, 50u32).to_i32())
+        let cut = nds.Cut { wide, x: random(mut x, 20u32).to_i32() - 8i32, y: random(mut x, 20u32).to_i32() - 8i32, w: random(mut x, 50u32).to_i32() - 2i32, h: random(mut x, 20u32).to_i32() - 2i32 }
+        let (left, top) = (random(mut x, 60u32).to_i32() - 20i32, random(mut x, 40u32).to_i32() - 15i32)
+        let want = to.clone()
+        for r in 0i32..cut.h { for c in 0i32..cut.w {
+            let (sx, sy, tx, ty) = (cut.x + c, cut.y + r, left + c, top + r)
+            if sx < 0i32 || sx >= wide || sy < 0i32 || sy >= 1200i32 / wide || tx < 0i32 || tx >= to_wide || ty < 0i32 || ty >= 1000i32 / to_wide { continue }
+            let p = sheet[(sy * wide + sx).to_u64()]
+            if p >= 32768u16 { want[(ty * to_wide + tx).to_u64()] = p }
+        } }
+        nds.Pixels.paste(sheet, cut, mut to, to_wide, left, top)
+        if to != want { wrong += 1u32; to = want }
+    }
+    check("random pastes", wrong == 0u32)
+}
+
 /// 6 pictures of 32 KB for 3D: together they do not fit in the 128 KB of textures.
 priv fn posters() needs { nds.Game, nds.Device, nds.Space, Tally } {
     let all: [nds.Texture; 6] = [assets.TEXTURE_POSTER_0, assets.TEXTURE_POSTER_1, assets.TEXTURE_POSTER_2, assets.TEXTURE_POSTER_3, assets.TEXTURE_POSTER_4, assets.TEXTURE_POSTER_5]
@@ -382,6 +414,14 @@ priv fn storage() needs { nds.Game, nds.Device, Tally } {
     check("size", nds.Files.size("/blood-suite/a.txt") == .Some(10))
     check("read", (nds.Files.read("/blood-suite/a.txt") ?? Vec.new()) == b"hello card".to_vec())
     check("read part", nds.Files.read_part("/blood-suite/a.txt", 6u32, 99u32) == b"card".to_vec())
+    match nds.Files.open("/blood-suite/a.txt") {
+        .Some(f) => {
+            let some: [u16; 3] = [257u16; 3]
+            check("half a pixel stays out", nds.Files.read_pixels(f, 7u32, mut some) == 1u32 && some == [29281u16, 257u16, 257u16])
+            nds.Files.close(move f)
+        }
+        .None => check("open", false),
+    }
     check("list", nds.Files.list("/blood-suite") == [nds.Entry { name: "a.txt", folder: false }])
     check("missing", nds.Files.read("/blood-suite/b.txt") is .None)
     let big: Vec<u8> = Vec.filled<u8>(200000, 7u8)
@@ -496,6 +536,7 @@ pub fn main() -> u8 {
         drawing()
         storage()
         pictures()
+        pastes()
         noise()
         if nds.Machine.is_dsi() { cameras(); network() }
         posters()

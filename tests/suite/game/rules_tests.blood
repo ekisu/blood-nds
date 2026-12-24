@@ -66,6 +66,14 @@ priv fn rules_of_open_files() needs { nds.Files } {
     assert nds.Files.read_pixels(f, 333u32, mut pixels) == 3u32
     assert pixels[2] == data[337].to_u16() | (data[338].to_u16() << 8u16)
     assert nds.Files.read_pixels(f, 4997u32, mut pixels) == 1u32
+    // What a read does not fill stays as it was.
+    for i in 0u64..700u64 { some[i] = 252u8 }
+    assert nds.Files.read_at(f, 4997u32, mut some) == 3u32 && some[2] == data[4999]
+    for i in 3u64..700u64 { assert some[i] == 252u8 }
+    let wide: [u16; 40] = [64764u16; 40]
+    assert nds.Files.read_pixels(f, 4995u32, mut wide) == 2u32 && wide[1] == data[4997].to_u16() | (data[4998].to_u16() << 8u16)
+    for i in 2u64..40u64 { assert wide[i] == 64764u16 }
+    assert nds.Files.read_pixels(f, 4999u32, mut wide) == 0u32 && nds.Files.read_pixels(f, 5001u32, mut wide) == 0u32
     // This one takes a place, so seven more fit.
     let more: Vec<nds.Opened> = Vec.new_linear<nds.Opened>()
     for _ in 0..7 { let .Some(o) = nds.Files.open("/pack") else { break }; more.push_linear(move o) }

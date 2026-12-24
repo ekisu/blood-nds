@@ -61,16 +61,26 @@ u32 nds_file_write(const char *path, u32 len, const u8 *data, u32 size, u32 appe
 // means following them all from the first one.
 #define PARTS_ROOM 4096
 static int open_files[8]; // descriptors plus one, or 0
+static u32 open_sizes[8];
 u32 nds_file_open(const char *path, u32 len) {
     u32 at = 0;
     while (at < 8 && open_files[at]) at++;
     const char *p = at < 8 ? path_of(path, len) : NULL;
     int f = p ? open(p, O_RDONLY) : -1;
     if (f < 0) return 0;
-    // Without memory for the table, reads are only slower. The files of the game are all in its ROM.
-    if (strncmp(p, "nitro:", 6)) fatInitLookupCache(f, PARTS_ROOM);
-    else nitroFSInitLookupCache(PARTS_ROOM);
+    // Without memory for the table there is none, and reads are only slower. But a table too small for
+    // a file in many parts stays on the descriptor, cut short, and reads past its end fail or worse. Only
+    // closing takes it away. nitroFSInit has made one for the ROM.
+    if (strncmp(p, "nitro:", 6)) {
+        int problem = fatInitLookupCache(f, PARTS_ROOM);
+        if (problem && problem != FAT_INIT_LOOKUP_CACHE_OUT_OF_MEMORY) {
+            close(f);
+            if ((f = open(p, O_RDONLY)) < 0) return 0;
+        }
+    }
+    off_t size = lseek(f, 0, SEEK_END);
     open_files[at] = f + 1;
+    open_sizes[at] = size < 0 ? 0 : size;
     return at + 1;
 }
 u32 nds_file_at(u32 file, u32 from, u8 *out, u32 room) {
@@ -84,7 +94,11 @@ u32 nds_file_at(u32 file, u32 from, u8 *out, u32 room) {
     }
     return n;
 }
-u32 nds_file_pixels(u32 file, u32 from, u16 *out, u32 room) { return nds_file_at(file, from, (u8 *)out, room * 2) / 2; }
+// Whole pixels only: half of one at the end of the file must not reach the list.
+u32 nds_file_pixels(u32 file, u32 from, u16 *out, u32 room) {
+    u32 size = file && file <= 8 ? open_sizes[file - 1] : 0, left = from < size ? (size - from) / 2 : 0;
+    return nds_file_at(file, from, (u8 *)out, (room < left ? room : left) * 2) / 2;
+}
 void nds_file_close(u32 file) {
     if (!file || file > 8 || !open_files[file - 1]) return;
     close(open_files[file - 1] - 1);

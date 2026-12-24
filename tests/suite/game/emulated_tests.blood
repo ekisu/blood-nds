@@ -35,6 +35,41 @@ test "pasted pictures show on the canvas, holes and edges too" {
     }
 }
 
+test "a sheet much wider than the screen pastes its cut" {
+    provide { nds.Console.Emulated } {
+        nds.Canvas.open()
+        let sheet: Vec<u16> = Vec.filled<u16>(1024 * 192, 0u16)
+        for y in 0u64..192u64 { for x in 500u64..516u64 { sheet[y * 1024 + x] = rgb((x - 500).to_u32(), (y / 8).to_u32(), 9u32).solid() } }
+        nds.Canvas.paste(sheet, nds.Cut { wide: 1024i32, x: 500i32, w: 16i32, h: 192i32 }, 3i32, 0i32)
+        nds.Canvas.paste(sheet, nds.Cut { wide: 1024i32, x: 300i32, w: 700i32, h: 192i32 }, -90i32, 0i32)
+        let _ = nds.Frame.next()
+        for (x, y, color) in [(2u32, 0u32, rgb(0u32, 0u32, 0u32)), (3u32, 0u32, rgb(0u32, 0u32, 9u32)), (18u32, 191u32, rgb(15u32, 23u32, 9u32)), (19u32, 191u32, rgb(0u32, 0u32, 0u32)),
+            (110u32, 100u32, rgb(0u32, 12u32, 9u32)), (125u32, 191u32, rgb(15u32, 23u32, 9u32)), (126u32, 0u32, rgb(0u32, 0u32, 0u32))] {
+            assert nds.Console.EmulatedControl.pixel(.Bottom, x, y) == color
+        }
+    }
+}
+
+/// The table of a file's parts holds 511. The card has clusters of 32 KB at most, so taking turns with
+/// another file leaves this one with a part for each turn.
+test "a file in more parts than its table holds stays readable" {
+    provide { nds.Console.Emulated } {
+        let part: Vec<u8> = Vec.filled<u8>(32768, 0u8)
+        for i in 0u32..520u32 {
+            part[0] = i.to_u8()
+            part[1] = (i >> 8u32).to_u8()
+            assert nds.Files.append("/parts", part) && nds.Files.append("/between", part)
+        }
+        let .Some(f) = nds.Files.open("/parts") else { assert false; return }
+        let two: [u8; 2] = [0u8; 2]
+        for i in [100u32, 515u32, 100u32, 510u32, 511u32, 519u32, 0u32] {
+            assert nds.Files.read_at(f, i * 32768u32, mut two) == 2u32
+            assert two == [i.to_u8(), (i >> 8u32).to_u8()]
+        }
+        nds.Files.close(move f)
+    }
+}
+
 test "every key arrives alone" {
     provide { nds.Console.Emulated } {
         for k in [nds.Key.A, nds.Key.B, nds.Key.Select, nds.Key.Start, nds.Key.Right, nds.Key.Left, nds.Key.Up, nds.Key.Down, nds.Key.R, nds.Key.L, nds.Key.X, nds.Key.Y] {

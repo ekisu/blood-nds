@@ -355,7 +355,7 @@ pub service Files {
     fn open(path: str) -> Option<Opened>;
     /// Fill `out` from byte `start` on, and return how many bytes there were: fewer at the file's end.
     fn read_at(file: Opened, start: u32, mut out: [u8]) -> u32;
-    /// The same for pixels and other 16-bit numbers, low byte first. `start` is still in bytes, and the
+    /// The same for whole pixels and other 16-bit numbers, low byte first. `start` is still in bytes, and the
     /// answer counts numbers.
     fn read_pixels(file: Opened, start: u32, mut out: [u16]) -> u32;
     fn close(move file: Opened);

@@ -60,6 +60,13 @@ static uint64_t finish(void *list, size_t bytes) {
     if (bytes) memcpy(list, calls->out, bytes);
     return calls->answer;
 }
+// For calls that answer how much of the list they filled: the rest of it stays as it was.
+static uint64_t finish_filled(void *list, size_t count, size_t each) {
+    send_calls();
+    size_t filled = calls->answer < count ? calls->answer : count;
+    if (filled) memcpy(list, calls->out, filled * each);
+    return calls->answer;
+}
 // What a list may hold: the DS has room for this much, and says how much it filled.
 static uint32_t room_for(size_t count, size_t each) { return count * each > sizeof calls->out ? sizeof calls->out / each : count; }
 
@@ -75,11 +82,13 @@ void nds_paste(const uint16_t *from, size_t count, int32_t wide, int32_t cx, int
     Paste p;
     if (paste_clip(&p, from, count, wide, cx, cy, w, h, to, to_count, to_wide, x, y)) paste_rows(&p);
 }
-// A sheet can be bigger than a call, so only the rows that show go to the console.
+// A sheet can be bigger than a call, so only what shows goes to the console, which fits.
 void nds_canvas_paste(const uint16_t *from, size_t count, int32_t wide, int32_t cx, int32_t cy, int32_t w, int32_t h, int32_t x, int32_t y) {
+    static uint16_t shows[256 * 192];
     Paste p;
-    if (paste_clip(&p, from, count, wide, cx, cy, w, h, NULL, 256 * 192, 256, x, y))
-        send_nds_canvas_paste(from + (size_t)(cy + p.y - y) * wide, (size_t)p.h * wide, wide, cx + p.x - x, 0, p.w, p.h, p.x, p.y);
+    if (!paste_clip(&p, from, count, wide, cx, cy, w, h, shows, 256 * 192, 256, x, y)) return;
+    for (int32_t row = 0; row < p.h; row++) memcpy(shows + row * p.w, p.from + (size_t)row * wide, p.w * sizeof *shows);
+    send_nds_canvas_paste(shows, (size_t)p.w * p.h, p.w, 0, 0, p.w, p.h, p.x, p.y);
 }
 
 uint32_t nds_emu_on(void) {
