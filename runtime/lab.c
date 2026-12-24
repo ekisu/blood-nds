@@ -8,6 +8,7 @@
 //   GET /lab/x          -> OK SIZE, then the bytes
 //   DEL /lab/x          -> OK
 //   RUN /lab/x          -> OK, then the console restarts into it
+//   DROP                -> OK, then Wi-Fi goes away, to test that it comes back
 // A failed request answers NO and a reason. A client that says nothing for 20 seconds is dropped.
 #include <dswifi9.h>
 #include <errno.h>
@@ -35,6 +36,8 @@
 static u8 chunk[CHUNK] __attribute__((aligned(32)));
 static PrintConsole status_screen, log_screen;
 static u32 losses, seconds_lost;
+static WifiWatch watch;
+static bool dropped; // a computer asked for it
 static vu32 frames;
 static void count_frame(void) { frames++; }
 
@@ -181,10 +184,14 @@ static void serve(int fd) {
     while (read_line(fd, line, sizeof(line))) {
         unsigned long size = 0;
         if (!strcmp(line, "INFO")) {
-            snprintf(disk, sizeof(disk), "OK lab %d, DSi mode, open for %lu s, Wi-Fi lost %lu times for %lu s\n",
-                     VERSION, frames / 60, losses, seconds_lost);
+            snprintf(disk, sizeof(disk), "OK lab %d, DSi mode, open for %lu s, Wi-Fi lost %lu times for %lu s, router %s\n",
+                     VERSION, frames / 60, losses, seconds_lost, !watch.heard ? "silent" : watch.misses > 1 ? "slow" : "answers");
             if (!say(fd, disk)) return;
             continue;
+        }
+        if (!strcmp(line, "DROP")) {
+            dropped = say(fd, "OK\n");
+            return;
         }
         if (strlen(line) < 5 || sscanf(line + 4, "%199s %lu", path, &size) < 1 || strncmp(path, "/lab/", 5) || strstr(path, "..")) {
             if (!say(fd, "NO bad request\n")) return;
@@ -224,9 +231,8 @@ static bool join(void) {
     return false;
 }
 
-static void connect_wifi(void) {
+static void connect_wifi(u32 start) {
     static bool before;
-    u32 start = frames;
     char text[60];
     while (1) {
         state("Connecting to Wi-Fi...", "");
@@ -251,11 +257,21 @@ static void connect_wifi(void) {
 }
 
 static int open_listener(void) {
-    int fd = socket(AF_INET, SOCK_STREAM, 0), on = 1;
-    ioctl(fd, FIONBIO, (char *)&on);
     struct sockaddr_in here = {.sin_family = AF_INET, .sin_port = htons(PORT)};
-    if (fd < 0 || bind(fd, (struct sockaddr *)&here, sizeof(here)) != 0 || listen(fd, 2) != 0) give_up("cannot listen on Wi-Fi");
-    return fd;
+    for (int turn = 0; turn < 30; turn++) {
+        int fd = socket(AF_INET, SOCK_STREAM, 0), on = 1;
+        if (fd >= 0) {
+            // Connections that just ended hold the port for two minutes otherwise.
+            setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on));
+            ioctl(fd, FIONBIO, (char *)&on);
+            if (bind(fd, (struct sockaddr *)&here, sizeof(here)) == 0 && listen(fd, 2) == 0) return fd;
+            close(fd);
+        }
+        for (int i = 0; i < 300; i++) frame();
+    }
+    remember("cannot listen: restarting the lab");
+    unlaunch_boot("sdmc:/lab/lab.nds");
+    give_up("could not restart");
 }
 
 int main(void) {
@@ -274,20 +290,22 @@ int main(void) {
     struct stat st;
     if (stat("sd:/lab/lab.log", &st) == 0 && st.st_size > 65536) remove("sd:/lab/lab.log");
     if (!Wifi_InitDefault(INIT_ONLY | WIFI_ATTEMPT_DSI_MODE)) give_up("Wi-Fi did not start");
-    connect_wifi();
+    connect_wifi(frames);
 
     int listener = open_listener();
-    WifiWatch watch = {0};
     while (1) {
         frame();
-        if (wifi_lost(&watch)) {
+        if (dropped || wifi_lost(&watch)) {
             losses++;
-            remember(Wifi_GetIP() ? "Wi-Fi stopped answering" : "Wi-Fi lost");
+            remember(dropped ? "Wi-Fi dropped on request" : Wifi_GetIP() ? "Wi-Fi stopped answering" : "Wi-Fi lost");
             wifi_watch_end(&watch);
             close(listener);
+            dropped = false;
+            u32 start = frames;
             Wifi_DisconnectAP();
-            for (int i = 0; i < 120; i++) frame();
-            connect_wifi();
+            for (int i = 0; i < 60 || (Wifi_GetIP() && i < 600); i++) frame(); // the address goes when it is really off
+            if (Wifi_GetIP()) remember("Wi-Fi does not let go");
+            connect_wifi(start);
             listener = open_listener();
         }
         int fd = accept(listener, NULL, NULL);

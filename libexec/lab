@@ -24,7 +24,7 @@ sub fail { print STDERR "blood-nds: @_\n"; exit 1 }
 # Whoever answers INFO as a lab, or undef. The connection stays open.
 sub dial {
     my ($at) = @_;
-    my $s = IO::Socket::INET->new(PeerAddr => $at, PeerPort => $port, Timeout => 4) or return undef;
+    my $s = IO::Socket::INET->new(PeerAddr => $at, PeerPort => $port, Timeout => 4) or return;
     my $answer = eval {
         local $SIG{ALRM} = sub { die };
         alarm 6;
@@ -35,7 +35,7 @@ sub dial {
         $a;
     };
     alarm 0;
-    return undef unless ($answer // '') =~ /^OK lab (\d+)/;
+    return unless ($answer // '') =~ /^OK lab (\d+)/;
     return wantarray ? ($s, $1) : $s;
 }
 

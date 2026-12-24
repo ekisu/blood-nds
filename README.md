@@ -149,7 +149,7 @@ blood-nds lab run
 
 `lab run` builds the game, sends it, restarts the DSi into it and waits for `main` to return. Then it prints what `nds.Log.line` wrote, saves each `nds.Log.shot` as a PNG in `build/lab/`, and exits with 1 if the game crashed or returned anything but 0. A game that shows no frame for 60 seconds is stopped.
 
-It looks for the lab at its last address and then on the rest of your network; to name it yourself, use `lab run HOST`. The lab notices when Wi-Fi goes away and joins again, and keeps the times in `/lab/lab.log`. After you update blood-nds, `blood-nds lab update` replaces the open lab app over Wi-Fi.
+It looks for the lab at its last address and then on the rest of your network; to name it yourself, use `lab run HOST`. The lab pings the router to notice when Wi-Fi goes away and joins again, and keeps the times in `/lab/lab.log`. After you update blood-nds, `blood-nds lab update` replaces the open lab app over Wi-Fi.
 
 The lab has no password. Anyone on your network can read and write `/lab` on the card, and run ROMs, while it is open.
 
