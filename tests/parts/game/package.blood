@@ -1,0 +1,10 @@
+Package {
+    name: "parts"
+    entry: "parts.main"
+    caps: []
+    ffi: Ffi { symbols: ["parts_start_from"] }
+    deps: [
+        Dep { name: "nds", caps: [], allow_ffi: true }
+        Dep { name: "assets", caps: [], allow_ffi: true }
+    ]
+}

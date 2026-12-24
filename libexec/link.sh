@@ -69,7 +69,9 @@ for p in $waiting; do wait "$p" || failed=1; done
 [ -z "${failed:-}" ] || exit 1
 [ -z "$cache" ] || find "$cache" -type f -mtime +30 -delete 2>/dev/null || true
 
+wrap=
+[ "$1" = lab ] || wrap=-Wl,--wrap=fatInitLookupCache # see runtime/device.c
 # shellcheck disable=SC2086 # flags, objects and pack are lists
 "$gcc" $flags $objects -L"$sdk/libs/libnds/lib" -L"$sdk/libs/dswifi/lib" -L"$sdk/libs/maxmod/lib" \
-  -Wl,--gc-sections -Wl,--start-group -ldswifi9 -lmm9 -lnds9 -lc -Wl,--end-group -o "$1.elf"
+  -Wl,--gc-sections $wrap -Wl,--start-group -ldswifi9 -lmm9 -lnds9 -lc -Wl,--end-group -o "$1.elf"
 "$sdk/tools/ndstool/ndstool" -c "$1.nds" -9 "$1.elf" -7 "$arm7" -b "$icon" "$banner" $pack > /dev/null

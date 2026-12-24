@@ -1,0 +1,74 @@
+/// A game whose ROM is in many parts on the card still reads its own files. It is a game of its own
+/// because `nitro:/` is opened only once. Returns 0 when every read was right.
+namespace parts
+
+pub extern service Loader { fn start_from(path: [u8]) = "parts_start_from"; }
+
+priv const CLUSTER: u32 = 32768u32 // the largest a card has, so every piece is a part
+priv const BLOCKS: u32 = 323u32
+
+priv fn put(mut at: [u8], start: u64, value: u32) {
+    for i in 0u64..4u64 { at[start + i] = (value >> (i.to_u32() * 8u32) & 255u32).to_u8() }
+}
+
+/// The least a ROM needs for `nitro:/big`: where its table of names and its table of files are, and those.
+priv fn write_rom() -> bool needs { nds.Files } {
+    let part: Vec<u8> = Vec.filled<u8>(CLUSTER.to_u64(), 0u8)
+    for i in 0u32..BLOCKS + 2u32 {
+        for k in 0u64..520u64 { part[k] = 0u8 }
+        if i == 0u32 {
+            put(mut part, 64u64, CLUSTER)
+            put(mut part, 68u64, 13u32)
+            put(mut part, 72u64, CLUSTER + 512u32)
+            put(mut part, 76u64, 8u32)
+        } else if i == 1u32 {
+            put(mut part, 0, 8u32)
+            part[6] = 1u8
+            part[8] = 3u8
+            let big = std.bytes.of_str("big")
+            for k in 0u64..3u64 { part[9u64 + k] = big[k] }
+            put(mut part, 512, CLUSTER * 2u32)
+            put(mut part, 516, CLUSTER * (BLOCKS + 2u32))
+        } else {
+            put(mut part, 0, i - 2u32)
+        }
+        // Taking turns with another file leaves this one with a part for each piece.
+        if !nds.Files.append("/rom.nds", part) || !nds.Files.append("/between", part) { return false }
+    }
+    true
+}
+
+priv fn name(block: u32) -> [u8; 4] { [(block & 255u32).to_u8(), (block >> 8u32).to_u8(), 0u8, 0u8] }
+
+/// How many blocks read wrong, each with the file opened again.
+priv fn wrong_parts() -> u32 needs { nds.Files } {
+    let wrong = 0u32
+    for i in 0u32..BLOCKS { if nds.Files.read_part("nitro:/big", i * CLUSTER, 4u32) != name(i) { wrong += 1u32 } }
+    wrong
+}
+
+/// The same in one open file and from its end, so every read goes back.
+priv fn wrong_backwards() -> u32 needs { nds.Files } {
+    let .Some(f) = nds.Files.open("nitro:/big") else { return BLOCKS }
+    let wrong = 0u32
+    let got: [u8; 4] = [0u8; 4]
+    for k in 1u32..=BLOCKS {
+        got[0] = 255u8
+        if nds.Files.read_at(f, (BLOCKS - k) * CLUSTER, mut got) != 4u32 || got != name(BLOCKS - k) { wrong += 1u32 }
+    }
+    nds.Files.close(move f)
+    wrong
+}
+
+pub fn main() -> u8 {
+    provide { nds.Console, Loader } {
+        if !write_rom() { nds.Log.line("could not write the ROM"); return 1u8 }
+        Loader.start_from(std.bytes.of_str("/rom.nds"))
+        let parts = wrong_parts()
+        let start = nds.Clock.micros()
+        let backwards = wrong_backwards()
+        nds.Log.line("wrong of $BLOCKS: $parts in parts, $backwards backwards")
+        nds.Log.line("us to read backwards ${nds.Clock.micros() - start}")
+        if parts + backwards == 0u32 { 0u8 } else { 1u8 }
+    }
+}

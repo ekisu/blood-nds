@@ -13,19 +13,40 @@
 
 // ---- files ----
 
+// nitroFSInit gives the ROM's file a table of where its parts are, with room for 255, and does not look at
+// whether it fit. One cut short stays on the file, and reads past its end fail or worse. So link.sh has its
+// call come here, to tell and, the second time, to leave the file without a table.
+static bool rom_cut_short, rom_no_table;
+int __real_fatInitLookupCache(int file, uint32_t room);
+int __wrap_fatInitLookupCache(int file, uint32_t room) {
+    if (rom_no_table) return FAT_INIT_LOOKUP_CACHE_OUT_OF_MEMORY;
+    int problem = __real_fatInitLookupCache(file, room);
+    rom_cut_short = problem && problem != FAT_INIT_LOOKUP_CACHE_OUT_OF_MEMORY;
+    return problem;
+}
+static bool rom_open(void) {
+#ifdef NDS_LAB
+    return nitroFSInit("sd:/lab/run.nds"); // Unlaunch gives no argv
+#else
+    return nitroFSInit(NULL);
+#endif
+}
 // The files a game keeps in assets/files, read from its own ROM.
 bool rom_ready(void) {
     static int state; // 0 unknown, 1 ready, 2 missing
     if (state) return state == 1;
     char here[256];
     bool back = card_ready() && getcwd(here, sizeof(here));
-#ifdef NDS_LAB
-    state = nitroFSInit("sd:/lab/run.nds") ? 1 : 2; // Unlaunch gives no argv
-#else
-    state = nitroFSInit(NULL) ? 1 : 2;
-#endif
+    bool ok = rom_open();
     if (back) chdir(here); // it moved to nitro:/, and paths on the card and the save start from here
-    return state == 1;
+    if (rom_cut_short) {
+        rom_no_table = true;
+        ok = nitroFSExit() && rom_open(); // closing the file is what takes its table away
+        rom_no_table = false;
+        if (back) chdir(here);
+    }
+    state = ok ? 1 : 2;
+    return ok;
 }
 static const char *path_of(const char *path, u32 len) {
     static char room[256];
@@ -70,9 +91,9 @@ u32 nds_file_open(const char *path, u32 len) {
     if (f < 0) return 0;
     // Without memory for the table there is none, and reads are only slower. But a table too small for
     // a file in many parts stays on the descriptor, cut short, and reads past its end fail or worse. Only
-    // closing takes it away. nitroFSInit has made one for the ROM.
+    // closing takes it away. rom_ready does the same for the ROM.
     if (strncmp(p, "nitro:", 6)) {
-        int problem = fatInitLookupCache(f, PARTS_ROOM);
+        int problem = __real_fatInitLookupCache(f, PARTS_ROOM);
         if (problem && problem != FAT_INIT_LOOKUP_CACHE_OUT_OF_MEMORY) {
             close(f);
             if ((f = open(p, O_RDONLY)) < 0) return 0;

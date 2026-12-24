@@ -1,0 +1,4 @@
+name = "parts"
+title = "Blood parts"
+entry = "parts.main"
+heap_kb = 1024
