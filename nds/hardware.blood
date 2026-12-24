@@ -74,6 +74,7 @@ pub extern service Shim {
     fn micros() -> u64 = "nds_micros";
     fn is_dsi() -> u32 = "nds_is_dsi";
     fn battery() -> u32 = "nds_battery";
+    fn stack_used() -> u32 = "nds_stack_used";
     fn fast(on: u32) = "nds_fast";
     fn user_name(mut out: [u8]) -> u32 = "nds_user_name";
     fn camera_open(inside: u32) -> u32 = "nds_camera_open";
@@ -274,6 +275,7 @@ pub layer HardwareMachine: Clock, Machine needs { Shim } {
     fn micros() -> u64 { Shim.micros() }
     fn is_dsi() -> bool { Shim.is_dsi() != 0u32 }
     fn battery() -> u32 { Shim.battery() & 15u32 }
+    fn stack_used() -> u32 { Shim.stack_used() }
     fn fast(on: bool) { Shim.fast(bit(on, 1u32)) }
     fn user() -> str {
         let room: [u8; 32] = [0u8; 32]

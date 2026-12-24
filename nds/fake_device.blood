@@ -223,6 +223,7 @@ pub layer FakeMachine: Clock, Machine, FakeMachineControl {
     fn micros() -> u64 { state.with_mutex<MachineState, u64>(|mut s: MachineState| { s.micros }) }
     fn is_dsi() -> bool { state.with_mutex<MachineState, bool>(|mut s: MachineState| { s.dsi }) }
     fn battery() -> u32 { 15u32 }
+    fn stack_used() -> u32 { 0u32 }
     fn fast(on: bool) { let _ = on }
     fn user() -> str { "Player" }
     fn set_time(t: Time) { state.with_mutex<MachineState, ()>(|mut s: MachineState| { s.time = t }) }

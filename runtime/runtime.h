@@ -50,4 +50,5 @@ void video_vblank(void);
 bool layer_2_flat(void);
 extern bool space_on, canvas_on, mic_on, lines_on;
 void nds_log(const u8 *text, u32 len);
+#define UNTOUCHED 0xB100D5AF // marks what a stack has not used
 extern void (*space_frame)(void), (*tone_frame)(void), (*ui_frame)(void), (*net_frame)(void);

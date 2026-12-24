@@ -73,7 +73,7 @@ test "right moves the hero" {
 | `nds.Save` | One save of up to 4 KB, as `NAME.sav` on the flashcard |
 | `nds.Files` | Files and folders on the SD card, and the game's own at `nitro:/`. One can stay open for quick reads anywhere in it |
 | `nds.Memory` | Load a picture, texture or sound ahead of time and keep it |
-| `nds.Clock`, `nds.Machine` | Date, microseconds, battery, user name, DSi speed |
+| `nds.Clock`, `nds.Machine` | Date, microseconds, battery, user name, DSi speed, stack used |
 | `nds.Camera` | The DSi's two cameras, onto the canvas |
 | `nds.Net` | Wi-Fi with the console's saved networks: HTTP, HTTPS, TCP both ways |
 | `nds.Log` | Notes and screenshots for you while developing |
@@ -281,7 +281,8 @@ The lab has no password. Anyone on your network can read and write `/lab` on the
 - 3D textures share 128 KB. A pixel takes 2 bits with up to 3 colors, 4 with 15, 8 with 255 and 16 with more.
 - No local multiplayer between consoles, and no slot-2 accessories such as the Rumble Pak.
 - A DS joins only open and WEP networks. A DSi also joins WPA2.
-- The stack has 16 KB, or 64 KB with `ui = true`, so avoid deep recursion. Data in `Vec` and `str` lives in the heap (`heap_kb`).
+- The stack has 27 KB, or 64 KB with `ui = true`. The first 11 KB are fast memory and the rest is main memory, so a game that keeps its frame within 11 KB is faster. Past the end, the game stops with `stack overflow`. `nds.Machine.stack_used` tells how deep it has been. HTTPS has 32 KB of its own, and the log says `https stack used` when it goes deeper than before.
+- What fills a stack is large locals, such as arrays and structs with many fields, more than recursion: LLVM puts a function that is called once inside its caller, which then holds the locals of all of them at the same time. Mark what sets the game up, and each big part of a frame, with `@inline(never)`. Data in `Vec` and `str` lives in the heap (`heap_kb`).
 - The DS has no floating point unit. Use integers, like the 1/256 pixels in `examples/breakout/game/rules.blood`.
 - In hot loops, a `u32` counter is faster than `u64`.
 - `std` services for files, network, processes and threads do not work; use the ones above.

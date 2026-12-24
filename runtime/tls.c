@@ -252,14 +252,32 @@ static Tls *handshake(int fd, const char *host) {
 
 // ---- a stack of its own ----
 
-// Mbed TLS goes at least 4.5 KB deep, more than the program's fast stack has left. Nothing here calls
-// itself, so one stack is enough. Other threads run while this one waits, on their own.
+// Mbed TLS went 3.5 KB deep with TLS 1.2 and 1.3 and chains of RSA and P-256 or P-384 certificates, and by
+// its code can go 4.5 KB or more: on the program's stack that would push the game out of fast memory.
+// Nothing here calls itself, so one stack is enough. Other threads run while this one waits, on their own.
 #define DEEP_KB 32
 static u32 deep[DEEP_KB * 256] __attribute__((aligned(32)));
 __attribute__((naked, noipa)) static int run_on(void *top, int (*work)(void *), void *with) {
     __asm__("push {r4, lr}\n mov r4, sp\n mov sp, r0\n mov r0, r2\n blx r1\n mov sp, r4\n pop {r4, pc}\n");
 }
-static int deeply(int (*work)(void *), void *with) { return run_on(deep + DEEP_KB * 256, work, with); }
+static int deeply(int (*work)(void *), void *with) {
+    if (!deep[0]) for (u32 i = 0; i < DEEP_KB * 256; i++) deep[i] = UNTOUCHED;
+    int answer = run_on(deep + DEEP_KB * 256, work, with);
+    for (int i = 0; i < 8; i++) if (deep[i] != UNTOUCHED) stop("stack overflow", "in HTTPS, which should not");
+    return answer;
+}
+// Whoever develops sees in the log how deep it has been, each time that is deeper than before.
+static void say_depth(void) {
+    static u32 said;
+    u32 spare = 0;
+    while (spare < DEEP_KB * 256 && deep[spare] == UNTOUCHED) spare++;
+    u32 used = sizeof(deep) - spare * 4;
+    if (used <= said) return;
+    said = used;
+    char how[48];
+    snprintf(how, sizeof(how), "https stack used %lu of %lu", used, (u32)sizeof(deep));
+    nds_log((const u8 *)how, strlen(how));
+}
 
 typedef struct { int fd; const char *host; Tls *t; u8 *data; u32 len; } Call;
 
@@ -309,8 +327,9 @@ static int close_now(void *with) {
 Tls *tls_open(int fd, const char *host) {
     Call c = {.fd = fd, .host = host};
     deeply(open_now, &c);
+    say_depth();
     return c.t;
 }
 bool tls_send(Tls *t, const u8 *data, u32 len) { return deeply(send_now, &(Call){.t = t, .data = (u8 *)data, .len = len}); }
 int tls_receive(Tls *t, u8 *out, u32 room) { return deeply(receive_now, &(Call){.t = t, .data = out, .len = room}); }
-void tls_close(Tls *t) { deeply(close_now, &(Call){.t = t}); }
+void tls_close(Tls *t) { deeply(close_now, &(Call){.t = t}); say_depth(); }

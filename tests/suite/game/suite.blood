@@ -393,6 +393,25 @@ priv fn noise() needs { nds.Game, nds.Device, Tally } {
     nds.Mic.stop()
 }
 
+/// Each call keeps 2 KB on the stack: the list, and the copy that `for` makes.
+@inline(never)
+priv fn deep(left: u32) -> u32 {
+    let room: [u32; 256] = [left; 256]
+    let below = if left > 0u32 { deep(left - 1u32) } else { 0u32 }
+    room[(below % 256u32).to_u64()] = below + 1u32
+    let sum = 0u32
+    for n in room { sum = sum.wrapping_add(n) }
+    sum
+}
+priv fn stack() needs { nds.Machine, nds.Log, Tally } {
+    let before = nds.Machine.stack_used()
+    let _ = deep(9u32)
+    let after = nds.Machine.stack_used()
+    nds.Log.line("stack used $before, then $after")
+    // Past the 11 KB of fast memory, and not yet at the end.
+    check("a deep stack", before > 0u32 && after >= 16384u32 && after < 27648u32)
+}
+
 priv fn storage() needs { nds.Game, nds.Device, Tally } {
     let t = nds.Clock.now()
     nds.Log.line("time ${t.year}-${t.month}-${t.day} ${t.hour}:${t.minute} weekday ${t.weekday}")
@@ -530,6 +549,7 @@ pub fn main() -> u8 {
         let mixed: [u16; 3] = [0u16; 3]
         let sum = Mix.mix([1u16, 2u16, 3u16, 4u16], mut mixed)
         check("own C", mixed[2] == 23129u16 && sum == 69388u32)
+        stack()
         flat()
         effects()
         album()

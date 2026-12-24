@@ -18,6 +18,16 @@ namespace game
 
 test "wrong color" { provide { nds.Console.Emulated } { assert nds.Console.EmulatedControl.pixel(.Top, 0u32, 0u32) == nds.Color { r: 1u32, g: 2u32, b: 3u32 } } }
 test "wrong sum" { let s = State.new(); assert s.x == 1i32 }
+@inline(never)
+fn deep(left: u32) -> u32 {
+    let room: [u32; 256] = [left; 256]
+    let below = if left > 0u32 { deep(left - 1u32) } else { 0u32 }
+    room[(below % 256u32).to_u64()] = below + 1u32
+    let sum = 0u32
+    for n in room { sum = sum.wrapping_add(n) }
+    sum
+}
+test "too deep" { provide { nds.Fake([]) } { assert deep(16u32) != 7u32 } }
 END
 must_fail() { # WHAT IT SAYS, THEN THE COMMAND
   local says=$1; shift
@@ -26,6 +36,7 @@ must_fail() { # WHAT IT SAYS, THEN THE COMMAND
 }
 must_fail "wrong_tests.blood:3" "$tool" test -k "wrong color"
 must_fail "assertion failed in game" "$tool" test --rom -k "wrong sum"
+must_fail "stack overflow" "$tool" test --rom -k "too deep"
 must_fail "run this test with .blood-nds test" blood test -k "wrong color"
 echo "== self-test on the DS"; cd "$root/tests/selftest"; "$tool" test; "$tool" test --rom
 echo "== a ROM in many parts on the card"; cd "$root/tests/parts"; "$tool" emu run 600

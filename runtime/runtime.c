@@ -180,16 +180,37 @@ _Noreturn void nds_trap(const Trap *t) {
 
 // ---- the stack ----
 
-// It is what is left of the 16 KB of fast memory, 11.4 KB. A program that goes past its end writes over
-// main memory without a word, so the end is marked and looked at in every frame.
-#define UNTOUCHED 0xB100D5AF
-#define STACK_END ((u32 *)__dtcm_start)
+// The program's stack is what is left of the 16 KB of fast memory, 11.4 KB, and goes on below it in SPILL
+// bytes of main memory. BlocksDS leaves that place for this: the ARM7's half megabyte on a DS, of
+// which it uses the start, and past everything on a DSi. It is slower, and on a DS it has no cache. With
+// NDS_STACK_KB the program has a stack of its own instead, all in main memory.
+// Going past the end writes over other data without a word, so what is free is marked. The marks tell how
+// deep the program has been, and the last ones are looked at in every frame.
+extern u32 __sp_usr[];
+#ifdef NDS_STACK_KB
+static u32 stack[NDS_STACK_KB * 256] __attribute__((aligned(32)));
+#define STACK_END stack
+#define STACK_TOP (stack + NDS_STACK_KB * 256)
+#else
+#define SPILL 16384
+#define DTCM 0x02FF4000 // __dtcm_start
+#define STACK_END ((u32 *)(DTCM - SPILL))
+#define STACK_TOP __sp_usr
+#endif
 __attribute__((noinline)) static void mark_stack(void) {
-    u32 here = (u32)__builtin_frame_address(0) - 256;
-    for (u32 at = (u32)STACK_END; at < here; at += 4) *(vu32 *)at = UNTOUCHED;
+    vu32 *end = STACK_TOP;
+#ifndef NDS_STACK_KB
+    end = (vu32 *)__builtin_frame_address(0) - 64; // this one is in use
+#endif
+    for (vu32 *at = STACK_END; at < end; at++) *at = UNTOUCHED;
+}
+u32 nds_stack_used(void) {
+    vu32 *at = STACK_END;
+    while (at < (vu32 *)STACK_TOP && *at == UNTOUCHED) at++;
+    return (u32)STACK_TOP - (u32)at;
 }
 static void check_stack(void) {
-    for (int i = 0; i < 8; i++) if (STACK_END[i] != UNTOUCHED) stop("stack overflow", "before this frame:\n functions with less in their\n locals, or @inline(never)");
+    for (int i = 0; i < 8; i++) if (((vu32 *)STACK_END)[i] != UNTOUCHED) stop("stack overflow", "in this frame or before:\n keep less in locals, or mark\n big parts @inline(never)");
 }
 
 // ---- frame and controls ----
@@ -250,19 +271,14 @@ u32 nds_save_write(const u8 *data, u32 len) {
 }
 
 #ifdef NDS_STACK_KB
-// A deep library such as `ui` needs more, so the program gets a stack of its own in main memory.
-static u32 stack[NDS_STACK_KB * 256] __attribute__((aligned(32)));
 __attribute__((naked, noipa)) static int run_on(void *top, int argc, char **argv) {
     __asm__("push {r4, lr}\n mov r4, sp\n mov sp, r0\n mov r0, r1\n mov r1, r2\n mov r2, #0\n"
             "bl blood_main\n mov sp, r4\n pop {r4, pc}\n");
 }
 static int run_program(int argc, char **argv) {
-    for (u32 i = 0; i < NDS_STACK_KB * 256; i++) stack[i] = UNTOUCHED;
-    int code = run_on(stack + NDS_STACK_KB * 256, argc, argv);
-    u32 spare = 0;
-    while (spare < NDS_STACK_KB * 256 && stack[spare] == UNTOUCHED) spare++;
+    int code = run_on(STACK_TOP, argc, argv);
     char how[48];
-    snprintf(how, sizeof(how), "stack used %lu of %lu", (u32)sizeof(stack) - spare * 4, (u32)sizeof(stack));
+    snprintf(how, sizeof(how), "stack used %lu of %lu", nds_stack_used(), (u32)sizeof(stack));
     nds_log((const u8 *)how, strlen(how));
     return code;
 }
@@ -281,6 +297,7 @@ int main(int argc, char **argv) {
 #endif
     mark_stack();
     int code = run_program(argc, argv);
+    check_stack();
     char how[32];
     snprintf(how, sizeof(how), "end: %d", code);
     finish(how, false, code);
