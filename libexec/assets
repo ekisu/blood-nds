@@ -10,6 +10,7 @@
 use strict;
 use warnings;
 use File::Basename qw(basename);
+use File::Copy qw(copy);
 use File::Path qw(make_path);
 
 my ($src, $pkg, $gen) = @ARGV;
@@ -282,6 +283,9 @@ my $i = 0;
 names($_, 'SOUND_', 'Clip', 'id: ' . $i++ . 'u32') for @sounds;
 $i = 0;
 names($_, 'MUSIC_', 'Song', 'id: ' . $i++ . 'u32') for @music;
+my $in_rom;
+unlink "$gen/rom/blood-nds.sounds";
+rmdir "$gen/rom";
 if (@sounds || @music) {
     my $newest = 0;
     for (@sounds, @music) { my $m = (stat $_)[9]; $newest = $m if $m > $newest }
@@ -296,8 +300,15 @@ if (@sounds || @music) {
         close $p or fail("cannot convert the audio:\n$said");
         open my $l, '>', "$gen/bank.list" or die; print $l $list;
     }
-    push @c, '#include "bank.h"',
-        'asm(".section .rodata\n.balign 32\n.global nds_soundbank\nnds_soundbank:\n.incbin \"gen/bank.bin\"\n.balign 4\n.previous");';
+    # Each sound is copied to memory when it plays, so a big bank stays out of it until then.
+    $in_rom = -s "$gen/bank.bin" > 256 * 1024;
+    push @c, '#include "bank.h"';
+    if ($in_rom) {
+        mkdir "$gen/rom";
+        copy("$gen/bank.bin", "$gen/rom/blood-nds.sounds") or fail("$gen/rom: $!");
+        push @c, 'const u32 nds_soundbank[1] = {0};';
+    } else { push @c,
+        'asm(".section .rodata\n.balign 32\n.global nds_soundbank\nnds_soundbank:\n.incbin \"gen/bank.bin\"\n.balign 4\n.previous");' }
 } else { push @c, 'const u32 nds_soundbank[1] = {0};' }
 # How long each effect plays, or 0 for one that repeats.
 sub lasts {
@@ -314,6 +325,7 @@ sub lasts {
     $ms;
 }
 push @c, 'const u32 nds_sound_ms[] = {' . join('', map { lasts($_) . ', ' } @sounds) . '0};';
+push @c, 'const bool nds_soundbank_in_rom = ' . ($in_rom ? 1 : 0) . ';';
 push @c, 'const u32 nds_sound_count = ' . @sounds . ', nds_music_count = ' . @music . ';',
     'const u16 nds_sounds[] = {' . join('', map { 'SFX_' . uc(name($_)) . ', ' } @sounds) . '0}, nds_musics[] = {' . join('', map { 'MOD_' . uc(name($_)) . ', ' } @music) . '0};';
 

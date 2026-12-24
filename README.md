@@ -156,8 +156,9 @@ The lab has no password. Anyone on your network can read and write `/lab` on the
 ## Limits
 
 - Each screen holds 128 KB of the sprites that show at one time and 1,023 distinct background tiles. Pictures that do not show make room by themselves, and so do 3D textures (128 KB in one picture) and sounds that are over. `nds.Memory` loads one ahead of time and keeps it.
+- Sounds and music over 256 KB in total stay in the ROM and are read when they first play, which can take longer than a frame. Use `nds.Memory.keep_clip` before the action starts.
 - The canvas, or a surface over both screens, cannot be used together with 3D, and 3D takes the place of the bottom screen's text.
-- 3D textures share 128 KB, at 2 bytes per pixel.
+- 3D textures share 128 KB. A pixel takes 2 bits with up to 3 colors, 4 with 15, 8 with 255 and 16 with more.
 - No local multiplayer between consoles, and no slot-2 accessories such as the Rumble Pak.
 - A DS joins only open and WEP networks. A DSi also joins WPA2.
 - The stack has 16 KB, or 64 KB with `ui = true`, so avoid deep recursion. Data in `Vec` and `str` lives in the heap (`heap_kb`).

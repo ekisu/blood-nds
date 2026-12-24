@@ -29,6 +29,8 @@ extern const u16 nds_sounds[], nds_musics[];
 extern const u32 nds_sound_ms[];
 u64 nds_micros(void);
 extern const u32 nds_soundbank[];
+extern const bool nds_soundbank_in_rom;
+bool rom_ready(void);
 
 // ---- runtime ----
 

@@ -12,7 +12,7 @@
 // ---- files ----
 
 // The files a game keeps in assets/files, read from its own ROM.
-static bool rom_ready(void) {
+bool rom_ready(void) {
     static int state; // 0 unknown, 1 ready, 2 missing
     if (state) return state == 1;
     char here[256];

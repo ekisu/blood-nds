@@ -26,7 +26,8 @@ void nds_tone(u32 hz, u32 ms) {
 static void open_audio(void) {
     static bool ready;
     if (ready) return;
-    if (!(nds_sound_count + nds_music_count ? mmInitDefaultMem((mm_addr)nds_soundbank) : mmInitNoSoundbank())) stop("cannot start the sound bank", "");
+    if (nds_soundbank_in_rom && !rom_ready()) stop("cannot read the sounds", "from the game's file");
+    if (!(nds_soundbank_in_rom ? mmInitDefault("nitro:/blood-nds.sounds") : nds_sound_count + nds_music_count ? mmInitDefaultMem((mm_addr)nds_soundbank) : mmInitNoSoundbank())) stop("cannot start the sound bank", "");
     mmLockChannels(BIT(8)); // left for tones
     ready = true;
 }

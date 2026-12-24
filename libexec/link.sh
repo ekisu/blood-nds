@@ -18,7 +18,10 @@ if [ "$1" = game ] && [ -n "${BLOOD_NDS_TLS:-}" ]; then
 fi
 specs=ds_arm9 pack=
 if [ -n "${BLOOD_NDS_DSI:-}" ]; then specs=dsi_arm9 pack="-uc 3"; fi # 15 MB of memory, and only a DSi opens it
-[ "$1" != game ] || [ ! -d ../assets/files ] || pack="$pack -d ../assets/files"
+# What nitro:/ has: the game's files and what gen/ puts there.
+dirs=
+if [ "$1" = game ]; then for d in ../assets/files gen/rom; do [ ! -d "$d" ] || dirs="$dirs $d"; done; fi
+[ -z "$dirs" ] || pack="$pack -d$dirs"
 [ -f "$icon" ] || icon=$sdk/sys/icon.bmp
 # shellcheck disable=SC2086 # inputs, https and pack are lists
 "$bin/arm-none-eabi-gcc" -marm -mcpu=arm946e-s+nofp -std=gnu17 -O2 -Wall -ffunction-sections -fdata-sections \
