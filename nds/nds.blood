@@ -368,6 +368,8 @@ pub struct Reply { pub status: u32, pub body: Vec<u8> }
 pub service Net {
     /// Try the saved networks for up to `seconds`.
     fn connect(seconds: u32) -> bool;
+    /// Whether the network still answers. After a loss it takes up to 40 seconds of frames to say so;
+    /// [[nds.Net.connect]] then joins again.
     fn online() -> bool;
     fn leave();
     /// This console's address, such as `192.168.0.7`, or an empty text.
@@ -376,7 +378,7 @@ pub service Net {
     /// followed. On `.None`, [[nds.Net.problem]] says why.
     fn get(url: str) -> Option<Reply>;
     fn post(url: str, body: [u8]) -> Option<Reply>;
-    /// Open a TCP connection. Up to 8 at once.
+    /// Open a TCP connection. Up to 7 at once.
     fn open(host: str, port: u32) -> Option<u32>;
     /// The same through TLS, once the host has proved who it is.
     fn open_secure(host: str, port: u32) -> Option<u32>;

@@ -11,6 +11,7 @@
 #include <unistd.h>
 
 #include "net.h"
+#include "wifi.h"
 
 const char *problem = "";
 u32 nds_net_problem(char *out, u32 room) {
@@ -21,14 +22,23 @@ u32 nds_net_problem(char *out, u32 room) {
 }
 
 static void keep_name_servers(void);
-static bool online(void) { return Wifi_CheckInit() && Wifi_AssocStatus() == ASSOCSTATUS_ASSOCIATED && Wifi_GetIP(); }
+static WifiWatch watch;
+static bool gone; // DSWifi still says "connected", but nobody answers any more
+static void watch_wifi(void) {
+    if (!wifi_lost(&watch)) return;
+    gone = true;
+    net_frame = NULL;
+    wifi_watch_end(&watch);
+    Wifi_DisconnectAP();
+}
+static bool online(void) { return !gone && Wifi_CheckInit() && Wifi_AssocStatus() == ASSOCSTATUS_ASSOCIATED && Wifi_GetIP(); }
 
 // Tries the networks saved in the console's settings until one works or time runs out.
 u32 nds_net_connect(u32 seconds) {
     if (!Wifi_CheckInit() && !Wifi_InitDefault(INIT_ONLY | WIFI_ATTEMPT_DSI_MODE)) return 0;
-    bool trying = false;
+    bool trying = gone = false;
     for (u32 frames = seconds * 60; frames; frames--) {
-        if (online()) { keep_name_servers(); return 1; }
+        if (online()) { keep_name_servers(); net_frame = watch_wifi; return 1; }
         if (!trying) { Wifi_AutoConnect(); trying = true; }
         else if (Wifi_AssocStatus() == ASSOCSTATUS_CANNOTCONNECT) {
             Wifi_DisconnectAP();
@@ -41,7 +51,11 @@ u32 nds_net_connect(u32 seconds) {
     return online();
 }
 u32 nds_net_online(void) { return online(); }
-void nds_net_leave(void) { if (Wifi_CheckInit()) Wifi_DisconnectAP(); }
+void nds_net_leave(void) {
+    net_frame = NULL;
+    wifi_watch_end(&watch);
+    if (Wifi_CheckInit()) Wifi_DisconnectAP();
+}
 u32 nds_net_address(void) { return online() ? ntohl(Wifi_GetIP()) : 0; }
 
 bool ready_to(int fd, short what, int ms) {
@@ -130,7 +144,7 @@ static void link_close(Link l) {
 
 // ---- connections: small numbers, 0 is none ----
 
-#define CONNECTIONS 8
+#define CONNECTIONS 7 // DSWifi has 8 sockets, and watching the network takes one
 static struct { bool used; Link link; } links[CONNECTIONS + 1];
 static int listener = -1;
 

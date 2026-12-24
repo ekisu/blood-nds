@@ -20,7 +20,7 @@ u32 nds_mem_pages(void) { return ((u32)__heap_base + sizeof(__heap_base)) >> 16;
 
 static u32 pressed, touch_word;
 static vu32 quiet; // frames since the program last showed a sign of life
-void (*space_frame)(void), (*tone_frame)(void), (*ui_frame)(void);
+void (*space_frame)(void), (*tone_frame)(void), (*ui_frame)(void), (*net_frame)(void);
 
 void alive(void) { quiet = 0; }
 
@@ -143,6 +143,7 @@ u32 nds_frame(void) {
     if (ui_frame) ui_frame();
     video_frame();
     if (tone_frame) tone_frame();
+    if (net_frame) net_frame();
     scanKeys();
     u32 held = keysHeld();
     pressed = keysDown() & 0xFFF;

@@ -43,4 +43,4 @@ void ui_console_font(const u8 **gfx, u32 *bpp, u32 *first, u32 *count);
 void nds_canvas(u32 on);
 extern bool space_on, canvas_on, mic_on;
 void nds_log(const u8 *text, u32 len);
-extern void (*space_frame)(void), (*tone_frame)(void), (*ui_frame)(void);
+extern void (*space_frame)(void), (*tone_frame)(void), (*ui_frame)(void), (*net_frame)(void);

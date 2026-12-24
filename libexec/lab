@@ -1,16 +1,87 @@
 #!/usr/bin/env perl
-# lab HOST ROM OUTDIR SECONDS : run ROM on the DSi whose lab app (runtime/lab.c) listens at HOST.
-# Prints the program's log and leaves it in OUTDIR, with its screens. Exits 1 on a crash or no answer.
+# The computer's side of the lab app (runtime/lab.c) on a DSi.
+#   lab run HOST ROM OUTDIR SECONDS   run ROM; print its log and leave it in OUTDIR, with its screens.
+#                                     Exits 1 on a crash or no answer.
+#   lab update HOST ROM               replace the lab app with ROM
+#   lab find HOST                     print where the lab is
+# HOST may be empty: then the last address is tried, and after it the rest of the network.
 use strict;
 use warnings;
+use Errno 'EINPROGRESS';
+use File::Basename 'dirname';
+use File::Path 'make_path';
+use IO::Select;
 use IO::Socket::INET;
 
-my ($host, $rom, $out, $seconds) = @ARGV;
+my ($what, $host, @rest) = @ARGV;
 my $port = 5050;
+my $memory = ($ENV{XDG_STATE_HOME} || "$ENV{HOME}/.local/state") . '/blood-nds/lab';
 $| = 1;
+$SIG{PIPE} = 'IGNORE';
 
-sub dial { IO::Socket::INET->new(PeerAddr => $host, PeerPort => $port, Timeout => 4) }
 sub fail { print STDERR "blood-nds: @_\n"; exit 1 }
+
+# Whoever answers INFO as a lab, or undef. The connection stays open.
+sub dial {
+    my ($at) = @_;
+    my $s = IO::Socket::INET->new(PeerAddr => $at, PeerPort => $port, Timeout => 4) or return undef;
+    my $answer = eval {
+        local $SIG{ALRM} = sub { die };
+        alarm 6;
+        print $s "INFO\n";
+        $s->flush;
+        my $a = <$s>;
+        alarm 0;
+        $a;
+    };
+    alarm 0;
+    return undef unless ($answer // '') =~ /^OK lab (\d+)/;
+    return wantarray ? ($s, $1) : $s;
+}
+
+# Every address of this computer's network that has the port open and a lab behind it.
+sub scan {
+    my $probe = IO::Socket::INET->new(Proto => 'udp', PeerAddr => '192.0.2.1', PeerPort => 9) or return; # sends nothing
+    my ($net) = $probe->sockhost =~ /^((?:10|172|192)\.\d+\.\d+)\.\d+$/ or return;
+    my $waiting = IO::Select->new;
+    my %at;
+    for my $n (1 .. 254) {
+        my $s = IO::Socket::INET->new(PeerAddr => "$net.$n", PeerPort => $port, Blocking => 0) or next;
+        $at{fileno $s} = "$net.$n";
+        $waiting->add($s);
+    }
+    my @open;
+    my $end = time + 4;
+    while ($waiting->count && time < $end) {
+        for my $s ($waiting->can_write(0.5)) {
+            push @open, $at{fileno $s} if $s->connected;
+            $waiting->remove($s);
+        }
+    }
+    undef $waiting;
+    return grep { scalar dial($_) } @open;
+}
+
+# Connects to the lab, wherever it is now, and remembers the address.
+sub reach {
+    my $last = do { local (@ARGV, $/) = -e $memory ? $memory : '/dev/null'; <> } // '';
+    my %tried;
+    for my $at (grep { length && !$tried{$_}++ } $host, $last) {
+        my ($s, $version) = dial($at) or next;
+        $host = $at;
+        return ($s, $version);
+    }
+    my @found = scan() or return;
+    fail("more than one lab here: name one of " . join ', ', @found) if @found > 1;
+    print "found  the lab at $found[0]\n";
+    $host = $found[0];
+    return dial($host);
+}
+sub keep {
+    make_path(dirname($memory));
+    open my $m, '>', $memory or return;
+    print $m $host;
+}
 
 sub ask {
     my ($s, $line, $data) = @_;
@@ -38,25 +109,56 @@ sub fetch {
     }
     return $data;
 }
+sub slurp { my ($path) = @_; open my $f, '<:raw', $path or fail("$path: $!"); local $/; <$f> }
 
-my $s = dial() or fail("no lab at $host: open lab.nds on the DSi (blood-nds lab install puts it there)");
-want($s, 'INFO');
-open my $f, '<:raw', $rom or fail("$rom: $!");
-my $bytes = do { local $/; <$f> };
+# The lab after a restart. Its address may have changed on the way.
+sub again {
+    my ($seconds) = @_;
+    my $start = time;
+    sleep 6;
+    while (time - $start < $seconds) {
+        for (1 .. 8) { my ($s, $v) = dial($host); return ($s, $v) if $s; sleep 1 }
+        my ($s, $v) = reach();
+        return ($s, $v) if $s;
+    }
+    return;
+}
+
+my ($s, $version) = reach() or fail(($host ? "no lab at $host or" : 'no lab') . " on this network: open lab.nds on the DSi (blood-nds lab install puts it there)");
+keep();
+
+if ($what eq 'find') { print "$host\n"; exit 0 }
+
+if ($what eq 'update') {
+    my $rom = slurp($rest[0]);
+    # The new one has to run and answer before it takes the old one's place.
+    want($s, 'PUT /lab/lab-new.nds ' . length $rom, $rom);
+    want($s, 'RUN /lab/lab-new.nds');
+    close $s;
+    print "sent   the new lab, trying it\n";
+    ($s, $version) = again(120) or fail("the new lab did not answer; restart the DSi and open /lab/lab.nds, which is still the old one");
+    want($s, 'PUT /lab/lab.nds ' . length $rom, $rom);
+    want($s, 'DEL /lab/lab-new.nds');
+    want($s, 'RUN /lab/lab.nds');
+    close $s;
+    ($s, $version) = again(120) or fail("the lab did not come back; restart the DSi and open /lab/lab.nds");
+    keep();
+    print "ok     lab $version at $host\n";
+    exit 0;
+}
+
+my ($rom, $out, $seconds) = @rest;
+my $bytes = slurp($rom);
+my $start = time;
 want($s, "DEL /lab/out.log");
 want($s, "PUT /lab/run.nds " . length $bytes, $bytes);
 want($s, "RUN /lab/run.nds");
 close $s;
-my $start = time;
-print "sent   ", int(length($bytes) / 1024), " KB, running\n";
+print "sent   ", int(length($bytes) / 1024), " KB in ", time - $start, " s, running\n";
 
-sleep 6;    # the console is restarting
-my $back;
-while (time - $start < $seconds + 600) {
-    last if $back = dial();
-    sleep 1;
-}
-fail("the lab did not come back; restart the DSi and open lab.nds") unless $back;
+$start = time;
+my ($back) = again($seconds + 600) or fail("the lab did not come back; restart the DSi and open lab.nds");
+keep();
 printf "back   after %d s\n", time - $start;
 my $log = fetch($back, '/lab/out.log');
 fail("the program left no log: it hung before its first line") unless defined $log;

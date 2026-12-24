@@ -19,7 +19,9 @@ usage: blood-nds COMMAND
   run                     build and open it in melonDS or DeSmuME
   send HOST:PORT [DIR]    build and copy it to a DS running an FTP server
   lab install HOST:PORT   put the lab app on a DSi running an FTP server
-  lab run HOST [SECONDS]  run the game on a DSi with the lab app open, and bring back its log
+  lab run [HOST] [SECONDS]
+                          run the game on a DSi with the lab app open, and bring back its log
+  lab update [HOST]       replace an open lab app with this version's
   clean                   remove build/ and .nds/
 
 Run them in the game's folder, the one with nds.toml.
@@ -115,26 +117,36 @@ build() {
 }
 
 lab() {
-  case ${1:-} in
+  local verb=${1:-} host="" tmp
+  shift || true
+  lab_seconds=60
+  case $verb in
     install)
-      [ $# -eq 2 ] || die "usage: blood-nds lab install HOST:PORT"
-      need_blocksds
-      local tmp
-      tmp=$(mktemp -d)
-      (cd "$tmp" && BLOOD_NDS_RUNTIME=$home/runtime sh "$home/libexec/link.sh" lab)
-      curl -fsS --connect-timeout 10 --ftp-create-dirs -T "$tmp/lab.nds" "ftp://$2/lab/lab.nds"
+      [ $# -eq 1 ] || die "usage: blood-nds lab install HOST:PORT"
+      build_lab
+      curl -fsS --connect-timeout 10 --ftp-create-dirs -T "$tmp/lab.nds" "ftp://$1/lab/lab.nds"
       rm -rf "$tmp"
       echo "sent   /lab/lab.nds: open it on the DSi and leave it open" ;;
+    update)
+      [ $# -le 1 ] || die "usage: blood-nds lab update [HOST]"
+      build_lab
+      "$home/libexec/lab" update "${1:-}" "$tmp/lab.nds"
+      rm -rf "$tmp" ;;
     run)
-      [ $# -ge 2 ] || die "usage: blood-nds lab run HOST [SECONDS]"
-      local host=$2
-      lab_seconds=${3:-60}
+      if [ $# -gt 0 ] && [[ ! $1 =~ ^[0-9]+$ ]]; then host=$1; shift; fi
+      if [ $# -gt 0 ]; then lab_seconds=$1; shift; fi
+      [ $# -eq 0 ] || die "usage: blood-nds lab run [HOST] [SECONDS]"
       [[ $lab_seconds =~ ^[0-9]{1,4}$ ]] || die "SECONDS is how long the game may go without a frame"
       enter_game
       name=$name-lab build
-      "$home/libexec/lab" "$host" "build/$name-lab.nds" build/lab "$lab_seconds" ;;
-    *) die "usage: blood-nds lab install HOST:PORT | lab run HOST [SECONDS]" ;;
+      "$home/libexec/lab" run "$host" "build/$name-lab.nds" build/lab "$lab_seconds" ;;
+    *) die "usage: blood-nds lab install HOST:PORT | lab run [HOST] [SECONDS] | lab update [HOST]" ;;
   esac
+}
+build_lab() {
+  need_blocksds
+  tmp=$(mktemp -d)
+  (cd "$tmp" && BLOOD_NDS_RUNTIME=$home/runtime sh "$home/libexec/link.sh" lab)
 }
 
 new() {
