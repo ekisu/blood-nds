@@ -11,7 +11,7 @@ usage() {
   cat <<'EOF'
 usage: blood-nds COMMAND
 
-  new DIR [--from URL]    start a game; URL is the blood-nds flake it will use
+  new DIR [--from URL]    start a game; URL is another blood-nds flake to use
   sync                    refresh .nds/ (the nds and assets packages) for the editor
   check                   type-check the game
   test [ARGS]             run the game's tests on this computer
@@ -89,7 +89,7 @@ build() {
 }
 
 new() {
-  local dir="" url=${BLOOD_NDS_URL:-}
+  local dir="" url=${BLOOD_NDS_URL:-github:ekisu/blood-nds}
   while [ $# -gt 0 ]; do
     case $1 in
       --from) url=${2:?--from needs a URL}; shift 2 ;;
@@ -98,10 +98,6 @@ new() {
   done
   [ -n "$dir" ] || die "usage: blood-nds new DIR [--from URL]"
   [ ! -e "$dir" ] || die "$dir already exists"
-  if [ -z "$url" ]; then
-    case $home in /nix/store/*) die "say where the game gets blood-nds: --from path:/your/blood-nds (or BLOOD_NDS_URL)" ;; esac
-    url=path:$home
-  fi
   local slug
   slug=$(basename "$dir")
   [[ $slug =~ ^[a-z0-9_-]{1,24}$ ]] || die "name the folder with 1 to 24 of a-z 0-9 _ -"

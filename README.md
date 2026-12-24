@@ -3,8 +3,8 @@
 Make Nintendo DS games in [Blood](https://blood-lang.org). Your game is plain Blood: no C, no FFI, and its tests run on your computer.
 
 ```sh
-~/Projetos/blood-nds/bin/blood-nds new ~/Projetos/mygame
-cd ~/Projetos/mygame
+nix run github:ekisu/blood-nds -- new mygame
+cd mygame
 nix develop           # Blood 0.0.21, LLVM, blood-nds and an emulator
 blood-nds test
 blood-nds run
@@ -23,7 +23,7 @@ mygame/
   flake.nix       pins the blood-nds version
 ```
 
-`.nds/` and `build/` are generated. `.nds/nds` is the DS package, copied from the tool on every build so it always matches the C runtime. To move a game to a newer blood-nds, run `nix flake update blood-nds`.
+`.nds/` and `build/` are generated. `.nds/nds` is the DS package, copied from the tool on every build so it always matches the C runtime. To move a game to a newer blood-nds, run `nix flake update blood-nds`. To try local changes to blood-nds in a game, create it with `--from path:/your/blood-nds`.
 
 A function asks for the parts of the console it uses, and `main` provides the real ones:
 
@@ -89,3 +89,7 @@ The rewrite edits text the compiler prints, so blood-nds accepts one Blood versi
 ## Tests
 
 `nix develop .#dev --command tests/run` tests the `nds` package, the example and a new game, then boots `tests/selftest` in an emulator. That ROM repeats text, 64-bit, float and heap work on the DS and compares the results with this computer.
+
+## License
+
+[MIT](LICENSE). ROMs also contain parts of [BlocksDS](https://blocksds.skylyrac.net/docs/guides/licenses/), under their own licenses.
