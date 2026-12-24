@@ -1,0 +1,95 @@
+/// The Nintendo DS as a set of small services. Game code asks only for what it uses; the root
+/// picks [[nds.Console]] (real hardware) and tests pick [[nds.Fake]] (memory only).
+///
+/// The bottom screen is the touch screen and shows sprites. The top screen shows text.
+namespace nds
+
+/// Width of each screen, in pixels.
+pub const SCREEN_W: i32 = 256
+/// Height of each screen, in pixels.
+pub const SCREEN_H: i32 = 192
+/// Sprite slots available to a game.
+pub const SPRITES: u32 = 128u32
+/// Text rows on the top screen.
+pub const TEXT_ROWS: u32 = 24u32
+/// Text columns on the top screen.
+pub const TEXT_COLS: u32 = 32u32
+/// The largest save, in bytes.
+pub const SAVE_MAX: u64 = 4096
+
+/// A button. The value is its bit in the hardware key register.
+@derive(Copy, Eq)
+pub enum Key { A, B, Select, Start, Right, Left, Up, Down, R, L, X, Y }
+
+/// The bit `k` holds in [[nds.Input]].
+pub fn Key.bit(k: Key) -> u32 {
+    match k {
+        .A => 1u32, .B => 2u32, .Select => 4u32, .Start => 8u32,
+        .Right => 16u32, .Left => 32u32, .Up => 64u32, .Down => 128u32,
+        .R => 256u32, .L => 512u32, .X => 1024u32, .Y => 2048u32,
+    }
+}
+
+/// A point on the bottom screen.
+@derive(Copy, Eq)
+pub struct Point { pub x: i32, pub y: i32 }
+
+/// The controls during one frame.
+@derive(Copy)
+pub struct Input {
+    /// Keys that are down, as [[nds.Key.bit]] masks.
+    pub held: u32 = 0u32
+    /// Keys that went down this frame.
+    pub pressed: u32 = 0u32
+    /// Where the stylus is, if it touches the screen.
+    pub touch: Option<Point> = Option.None
+}
+
+/// Whether `k` is down.
+pub fn Input.holds(i: Input, k: Key) -> bool { i.held & k.bit() != 0u32 }
+/// Whether `k` went down this frame.
+pub fn Input.presses(i: Input, k: Key) -> bool { i.pressed & k.bit() != 0u32 }
+
+/// A sprite picture. The `assets` package that `blood-nds` generates has one per PNG.
+@derive(Copy, Eq)
+pub struct Image { pub id: u32, pub w: i32, pub h: i32 }
+
+/// A 15-bit color; each channel goes from 0 to 31.
+@derive(Copy, Eq)
+pub struct Color { pub r: u32, pub g: u32, pub b: u32 }
+
+/// Shows what was drawn, waits for the next 60 Hz frame and reads the controls.
+pub service Frame {
+    fn next() -> Input;
+}
+
+/// Sprites and background color on the bottom screen. A sprite stays until it is moved or hidden.
+pub service Video {
+    /// Put `image` in `slot` with its top left corner at `x`, `y`. Lower slots are in front.
+    fn draw(slot: u32, image: Image, x: i32, y: i32);
+    fn hide(slot: u32);
+    fn backdrop(color: Color);
+}
+
+/// Text on the top screen, 32 columns by 24 rows.
+pub service Text {
+    /// Print ASCII `text`; what does not fit in the row is cut.
+    fn print(row: u32, col: u32, text: str);
+    fn clear();
+}
+
+/// Simple square-wave sound.
+pub service Sound {
+    fn tone(hz: u32, ms: u32);
+}
+
+/// One small save file per game, on the flashcard.
+pub service Save {
+    /// The last save, or nothing when there is none.
+    fn read() -> Vec<u8>;
+    /// Whether `data` (up to [[nds.SAVE_MAX]] bytes) was stored.
+    fn write(data: [u8]) -> bool;
+}
+
+/// Every service, for functions that need the whole console.
+pub bundle Game = { Frame, Video, Text, Sound, Save }

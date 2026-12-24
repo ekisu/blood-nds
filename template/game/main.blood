@@ -1,0 +1,37 @@
+/// Start here. `run` is the whole game; tests play it on a fake console.
+namespace game
+
+pub struct State { pub x: i32, pub y: i32 }
+
+pub fn State.new() -> State { State { x: 120i32, y: 88i32 } }
+
+/// The rules, with no drawing, so they are easy to test.
+pub fn step(mut s: State, input: nds.Input) {
+    if input.holds(.Left) { s.x -= 2i32 }
+    if input.holds(.Right) { s.x += 2i32 }
+    if input.holds(.Up) { s.y -= 2i32 }
+    if input.holds(.Down) { s.y += 2i32 }
+    if input.touch is .Some(p) { s.x = p.x - assets.HERO.w / 2i32; s.y = p.y - assets.HERO.h / 2i32 }
+    s.x = std.num.clamp<i32>(s.x, 0i32, nds.SCREEN_W - assets.HERO.w)
+    s.y = std.num.clamp<i32>(s.y, 0i32, nds.SCREEN_H - assets.HERO.h)
+}
+
+/// One frame: read the controls, apply the rules, draw.
+pub fn frame(mut s: State) needs { nds.Frame, nds.Video, nds.Sound } {
+    let input = nds.Frame.next()
+    step(mut s, input)
+    if input.presses(.A) { nds.Sound.tone(660u32, 80u32) }
+    nds.Video.draw(0u32, assets.HERO, s.x, s.y)
+}
+
+pub fn main() -> u8 {
+    provide { nds.Console } {
+        nds.Video.backdrop(nds.Color { r: 3u32, g: 6u32, b: 10u32 })
+        nds.Text.print(2u32, 2u32, "Hello from Blood!")
+        nds.Text.print(4u32, 2u32, "Arrows or stylus: move")
+        nds.Text.print(5u32, 2u32, "A: beep")
+        let s = State.new()
+        while true { frame(mut s) }
+    }
+    0u8
+}

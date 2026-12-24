@@ -1,0 +1,6 @@
+/// Nintendo DS services for Blood games. Games need no FFI of their own.
+Package {
+    name: "nds"
+    caps: []
+    ffi: Ffi { symbols: ["nds_*"] }
+}

@@ -1,0 +1,4 @@
+name = "selftest"
+title = "Blood self-test"
+entry = "selftest.main"
+heap_kb = 1024

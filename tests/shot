@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# shot ROM SECONDS OUT.png [desmume-cli args] : what the DS shows after SECONDS, without a display.
+set -euo pipefail
+rom=$1 seconds=$2 out=$3; shift 3
+tmp=$(mktemp -d); trap 'kill $emu $x 2>/dev/null || true; wait 2>/dev/null || true; rm -rf "$tmp"' EXIT
+mkfifo "$tmp/fd"; exec 7<>"$tmp/fd"
+Xvfb -displayfd 7 -screen 0 700x900x24 >/dev/null 2>&1 & x=$!
+read -r -t 10 number <&7
+unset WAYLAND_DISPLAY
+HOME=$tmp DISPLAY=:$number SDL_AUDIODRIVER=dummy LIBGL_ALWAYS_SOFTWARE=1 \
+  desmume-cli --disable-sound "$@" "$rom" >"$tmp/log" 2>&1 & emu=$!
+sleep "$seconds"
+DISPLAY=:$number magick import -window root "$tmp/raw.png"
+magick "$tmp/raw.png" -gravity center -crop 256x384+0+0 +repage "$out"

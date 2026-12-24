@@ -1,0 +1,161 @@
+/// Breakout rules. Nothing here knows about the DS except the shape of its input.
+namespace breakout
+
+/// Positions and speeds are in 1/256 pixel, because the DS has no floating point unit.
+priv const ONE: i32 = 256
+pub const COLS: u32 = 8u32
+pub const ROWS: u32 = 5u32
+pub const BRICK_W: i32 = 32
+pub const BRICK_H: i32 = 16
+/// Where the first row of bricks starts.
+pub const BRICK_TOP: i32 = 16
+pub const PADDLE_W: i32 = 32
+pub const PADDLE_Y: i32 = 176
+pub const BALL: i32 = 8
+priv const PADDLE_SPEED: i32 = 4
+
+@derive(Copy, Eq)
+pub enum Phase { Ready, Playing, Over }
+
+/// What happened in a step, for sound and saving.
+@derive(Copy, Eq)
+pub enum Event { None, Bounce, Brick, Lost, Cleared, GameOver }
+
+pub struct Game {
+    pub phase: Phase,
+    /// Left edge of the paddle, in pixels.
+    pub paddle: i32,
+    priv x: i32,
+    priv y: i32,
+    priv vx: i32,
+    priv vy: i32,
+    pub bricks: Vec<bool>,
+    pub left: u32,
+    pub lives: u32,
+    pub score: u32,
+    pub level: u32,
+}
+
+priv fn wall() -> Vec<bool> {
+    let bricks: Vec<bool> = Vec.new()
+    for _ in 0u32..COLS * ROWS { bricks.push(true) }
+    bricks
+}
+
+pub fn Game.new() -> Game {
+    let g = Game {
+        phase: .Ready, paddle: 112i32, x: 0i32, y: 0i32, vx: 0i32, vy: 0i32,
+        bricks: wall(), left: COLS * ROWS, lives: 3u32, score: 0u32, level: 1u32,
+    }
+    rest(mut g)
+    g
+}
+
+/// Ball position in whole pixels.
+pub fn Game.ball(g: Game) -> (i32, i32) { (g.x / ONE, g.y / ONE) }
+
+/// Put the ball on the paddle.
+priv fn rest(mut g: Game) {
+    g.phase = .Ready
+    g.x = (g.paddle + (PADDLE_W - BALL) / 2i32) * ONE
+    g.y = (PADDLE_Y - BALL) * ONE
+}
+
+priv fn move_paddle(mut g: Game, input: nds.Input) {
+    let at = g.paddle
+    if input.touch is .Some(p) { at = p.x - PADDLE_W / 2i32 }
+    if input.holds(.Left) { at -= PADDLE_SPEED }
+    if input.holds(.Right) { at += PADDLE_SPEED }
+    g.paddle = std.num.clamp<i32>(at, 0i32, nds.SCREEN_W - PADDLE_W)
+}
+
+/// The index of the standing brick under a pixel.
+priv fn brick_at(g: Game, x: i32, y: i32) -> Option<u64> {
+    if x < 0i32 || x >= nds.SCREEN_W || y < BRICK_TOP { return .None }
+    let row = (y - BRICK_TOP) / BRICK_H
+    if row >= ROWS.to_i32() { return .None }
+    let i = (row * COLS.to_i32() + x / BRICK_W).to_u64()
+    if g.bricks[i] { .Some(i) } else { .None }
+}
+
+priv fn hit_brick(mut g: Game) -> bool {
+    let (x, y) = g.ball()
+    let edge = BALL - 1i32
+    for (cx, cy) in [(x, y), (x + edge, y), (x, y + edge), (x + edge, y + edge)] {
+        if brick_at(g, cx, cy) is .Some(i) {
+            g.bricks[i] = false
+            g.left -= 1u32
+            g.score += 10u32 * g.level
+            return true
+        }
+    }
+    false
+}
+
+/// Advance one frame.
+pub fn step(mut g: Game, input: nds.Input) -> Event {
+    if g.phase == .Over {
+        if input.presses(.Start) || input.presses(.A) { g = Game.new() }
+        return .None
+    }
+    move_paddle(mut g, input)
+    if g.phase == .Ready {
+        rest(mut g)
+        if input.presses(.A) || input.presses(.Up) {
+            g.phase = .Playing
+            g.vx = ONE
+            g.vy = 0i32 - (ONE * 3i32 / 2i32 + g.level.to_i32() * 64i32)
+            // One brick row per frame at most, so the ball cannot jump over one.
+            if g.vy < -4i32 * ONE { g.vy = -4i32 * ONE }
+        }
+        return .None
+    }
+
+    let event: Event = .None
+    // One axis at a time, so a hit knows which way to bounce.
+    g.x += g.vx
+    let max_x = (nds.SCREEN_W - BALL) * ONE
+    if g.x < 0i32 || g.x > max_x {
+        g.x = std.num.clamp<i32>(g.x, 0i32, max_x)
+        g.vx = 0i32 - g.vx
+        event = .Bounce
+    } else if hit_brick(mut g) {
+        g.x -= g.vx
+        g.vx = 0i32 - g.vx
+        event = .Brick
+    }
+
+    g.y += g.vy
+    if g.y < 0i32 {
+        g.y = 0i32
+        g.vy = 0i32 - g.vy
+        event = .Bounce
+    } else if g.y > nds.SCREEN_H * ONE {
+        g.lives -= 1u32
+        if g.lives == 0u32 { g.phase = .Over; return .GameOver }
+        rest(mut g)
+        return .Lost
+    } else if hit_brick(mut g) {
+        g.y -= g.vy
+        g.vy = 0i32 - g.vy
+        event = .Brick
+    }
+
+    let (x, y) = g.ball()
+    if g.vy > 0i32 && y + BALL >= PADDLE_Y && y < PADDLE_Y && x + BALL > g.paddle && x < g.paddle + PADDLE_W {
+        g.y = (PADDLE_Y - BALL) * ONE
+        g.vy = 0i32 - g.vy
+        // The farther from the middle, the wider the angle.
+        g.vx = (x + BALL / 2i32 - g.paddle - PADDLE_W / 2i32) * 28i32
+        event = .Bounce
+    }
+
+    if g.left == 0u32 {
+        g.level += 1u32
+        g.bricks = wall()
+        g.left = COLS * ROWS
+        rest(mut g)
+        return .Cleared
+    }
+    event
+}

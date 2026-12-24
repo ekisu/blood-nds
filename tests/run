@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# Every check: packages and games on this computer, then the self-test ROM in an emulator.
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+tool=$root/bin/blood-nds
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+
+echo "== nds package"; (cd "$root/nds" && blood test)
+echo "== breakout"; (cd "$root/examples/breakout" && "$tool" test && "$tool" build)
+echo "== new game"; "$tool" new "$tmp/fresh" --from "path:$root" && (cd "$tmp/fresh" && "$tool" test && "$tool" build)
+echo "== self-test on the DS"
+cd "$root/tests/selftest"; "$tool" test; "$tool" build
+"$root/tests/shot" build/selftest.nds 15 "$tmp/shot.png"
+# The bottom screen turns green only when all three results match.
+color=$(magick "$tmp/shot.png" -crop 1x1+128+300 +repage -format '%[fx:r<0.1&&g>0.5&&b<0.1]' info:)
+[ "$color" = 1 ] || { cp "$tmp/shot.png" build/failed.png; echo "self-test failed: see tests/selftest/build/failed.png" >&2; exit 1; }
+echo "all passed"

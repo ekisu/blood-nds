@@ -1,0 +1,5 @@
+.nds/
+build/
+.blood/
+.direnv/
+result

@@ -1,0 +1,59 @@
+namespace breakout
+
+priv const LAUNCH: nds.Input = nds.Input { held: 1u32, pressed: 1u32 }
+
+test "the ball waits on the paddle until A" {
+    let g = Game.new()
+    for _ in 0..10 { assert step(mut g, nds.Input { held: 32u32 }) == .None }
+    assert g.phase == .Ready && g.paddle == 72i32
+    assert g.ball() == (84i32, 168i32)
+    let _ = step(mut g, LAUNCH)
+    assert g.phase == .Playing
+}
+
+test "a paddle that follows the ball clears levels" {
+    let g = Game.new()
+    let levels = 0u32
+    for i in 0u32..40000u32 {
+        // Aim off center, so the ball does not settle into one path.
+        let (x, _) = g.ball()
+        let aim = x + 4i32 + (i / 97u32 % 21u32).to_i32() - 10i32
+        let input = nds.Input { pressed: 1u32, touch: .Some(nds.Point { x: aim, y: 100i32 }) }
+        if step(mut g, input) == .Cleared { levels += 1u32 }
+    }
+    assert g.lives == 3u32
+    assert levels >= 2u32
+}
+
+test "random play keeps the game sound" (seed: u64) {
+    let g = Game.new()
+    let r = seed * 7919u64 + 1u64
+    for _ in 0..20000 {
+        r = (r * 1103515245u64 + 12345u64) % 2147483648u64
+        let bits = (r / 65536u64).to_u32()
+        let input = nds.Input { held: bits & 48u32, pressed: bits & 1u32 }
+        let _ = step(mut g, input)
+        let (x, _) = g.ball()
+        assert x >= 0i32 && x <= nds.SCREEN_W - BALL
+        assert g.paddle >= 0i32 && g.paddle <= nds.SCREEN_W - PADDLE_W
+        let standing = 0u32
+        for b in g.bricks { if b { standing += 1u32 } }
+        assert standing == g.left && g.left > 0u32
+    }
+}
+
+test "the screen shows the game and a lost game saves the best score" {
+    provide { nds.Fake([LAUNCH]) } {
+        let g = Game.new()
+        let best = load_best()
+        frame(mut g, mut best)
+        assert nds.FakeControl.sprite_count() == 42
+        assert nds.FakeControl.sprite(1u32) == .Some(nds.Drawn { image: assets.PADDLE, x: 112i32, y: 176i32 })
+        g.lives = 1u32
+        for _ in 0..3000 { if g.phase != .Over { frame(mut g, mut best) } }
+        assert g.phase == .Over && g.score > 0u32
+        assert best == g.score && load_best() == best
+        assert nds.FakeControl.row(8u32) == "      best  $best"
+        assert nds.FakeControl.tones() > 0
+    }
+}

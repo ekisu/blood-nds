@@ -1,0 +1,142 @@
+#!/usr/bin/env bash
+# blood-nds: build Nintendo DS games written in Blood.
+set -euo pipefail
+
+BLOOD_VERSION=0.0.21
+home=${BLOOD_NDS_HOME:-$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)}
+
+die() { echo "blood-nds: $*" >&2; exit 1; }
+
+usage() {
+  cat <<'EOF'
+usage: blood-nds COMMAND
+
+  new DIR [--from URL]    start a game; URL is the blood-nds flake it will use
+  sync                    refresh .nds/ (the nds and assets packages) for the editor
+  check                   type-check the game
+  test [ARGS]             run the game's tests on this computer
+  build                   make build/NAME.nds
+  run                     build and open it in melonDS or DeSmuME
+  send HOST:PORT [DIR]    build and copy it to a DS running an FTP server
+  clean                   remove build/ and .nds/
+
+Run them in the game's folder, the one with nds.toml.
+EOF
+}
+
+# setting KEY DEFAULT : a value from the flat nds.toml
+setting() {
+  local v
+  v=$(sed -nE "s/^$1[[:space:]]*=[[:space:]]*\"?([^\"#]*[^\"#[:space:]])\"?[[:space:]]*(#.*)?$/\1/p" nds.toml | head -1)
+  echo "${v:-$2}"
+}
+
+enter_game() {
+  while [ ! -f nds.toml ]; do
+    [ "$PWD" != / ] || die "no nds.toml here or above; start with: blood-nds new DIR"
+    cd ..
+  done
+  name=$(setting name "$(basename "$PWD")") title=$(setting title "$name") author=$(setting author "")
+  entry=$(setting entry game.main) heap=$(setting heap_kb 2048)
+  [[ $name =~ ^[a-z0-9_-]{1,24}$ ]] || die "nds.toml: name takes 1 to 24 of a-z 0-9 _ -"
+  [[ $heap =~ ^[0-9]+$ ]] && ((heap % 64 == 0 && heap >= 64 && heap <= 3072)) ||
+    die "nds.toml: heap_kb is a multiple of 64, from 64 to 3072"
+}
+
+need_blood() {
+  command -v blood >/dev/null || die "blood $BLOOD_VERSION is not on PATH (nix develop has it)"
+  local v
+  v=$(blood --version | awk '{print $2}')
+  [ "$v" = "$BLOOD_VERSION" ] || [ -n "${BLOOD_NDS_ANY_VERSION:-}" ] ||
+    die "found blood $v, need $BLOOD_VERSION: the ARM step depends on that compiler's exact output (BLOOD_NDS_ANY_VERSION=1 tries anyway)"
+}
+
+# The nds package always comes from this tool, so the Blood API and the C runtime cannot drift apart.
+sync_packages() {
+  mkdir -p .nds/nds build/gen
+  local f
+  for f in "$home"/nds/*.blood; do
+    case $f in *_tests.blood) continue ;; esac
+    cmp -s "$f" ".nds/nds/$(basename "$f")" || cat "$f" > ".nds/nds/$(basename "$f")"
+  done
+  "$home/libexec/assets" assets .nds/assets build/gen
+}
+
+need_blocksds() {
+  [ -d "${BLOCKSDS:-}" ] && [ -d "${WONDERFUL_TOOLCHAIN:-}" ] ||
+    die "BLOCKSDS and WONDERFUL_TOOLCHAIN must point to the BlocksDS SDK (nix develop sets them)"
+}
+
+build() {
+  need_blood
+  need_blocksds
+  sync_packages
+  rm -rf build/ir
+  echo "blood  $entry"
+  BLOOD_CPU=-mno-simd128 blood build "$entry" --target wasm32-unknown-unknown --emit ir -o build/ir > build/blood.log 2>&1 ||
+    { cat build/blood.log >&2; exit 1; }
+  echo "llvm   armv5te"
+  "$home/libexec/lower" build/ir build/blood.o build/gen/functions.h
+  cat "$home/runtime/runtime.c" > build/gen/runtime.c
+  printf '#define NDS_HEAP_KB %s\n#define NDS_SAVE_NAME "%s"\n' "$heap" "$name" > build/gen/config.h
+  printf '%s' "$title${author:+;$author}" > build/gen/banner.txt
+  rm -f build/gen/icon.bmp
+  [ ! -f icon.bmp ] || cp icon.bmp build/gen/icon.bmp
+  echo "link   blocksds"
+  (cd build && sh "$home/libexec/link.sh")
+  mv build/game.nds "build/$name.nds"
+  echo "ok     build/$name.nds ($(($(stat -c %s "build/$name.nds") / 1024)) KB)"
+}
+
+new() {
+  local dir="" url=${BLOOD_NDS_URL:-}
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --from) url=${2:?--from needs a URL}; shift 2 ;;
+      *) dir=$1; shift ;;
+    esac
+  done
+  [ -n "$dir" ] || die "usage: blood-nds new DIR [--from URL]"
+  [ ! -e "$dir" ] || die "$dir already exists"
+  if [ -z "$url" ]; then
+    case $home in /nix/store/*) die "say where the game gets blood-nds: --from path:/your/blood-nds (or BLOOD_NDS_URL)" ;; esac
+    url=path:$home
+  fi
+  local slug
+  slug=$(basename "$dir")
+  [[ $slug =~ ^[a-z0-9_-]{1,24}$ ]] || die "name the folder with 1 to 24 of a-z 0-9 _ -"
+  mkdir -p "$(dirname "$dir")"
+  cp -r "$home/template" "$dir"
+  chmod -R u+w "$dir"
+  mv "$dir/gitignore" "$dir/.gitignore"
+  mv "$dir/envrc" "$dir/.envrc"
+  sed -i "s|@NAME@|$slug|g; s|@BLOOD_NDS_URL@|$url|g" "$dir/nds.toml" "$dir/flake.nix"
+  # Flakes only see files git knows about.
+  if command -v git >/dev/null; then git -C "$dir" init -q -b main; git -C "$dir" add -A; fi
+  echo "created $dir"
+  echo "next: cd $dir && nix develop, then blood-nds run"
+}
+
+case ${1:-help} in
+  new) shift; new "$@" ;;
+  sync) enter_game; sync_packages ;;
+  check) enter_game; need_blood; sync_packages; blood check ;;
+  test) shift; enter_game; need_blood; sync_packages; blood test "$@" ;;
+  build) enter_game; build ;;
+  run)
+    enter_game; build
+    for emu in melonDS desmume desmume-cli; do
+      if command -v "$emu" >/dev/null; then exec "$emu" "build/$name.nds"; fi
+    done
+    die "no emulator on PATH: install melonDS or DeSmuME" ;;
+  send)
+    [ $# -ge 2 ] || die "usage: blood-nds send HOST:PORT [DIR]"
+    host=$2 remote=${3:-}
+    enter_game; build
+    remote=${remote#/}; remote=${remote%/}
+    curl -fsS --connect-timeout 10 -T "build/$name.nds" "ftp://$host/${remote:+$remote/}"
+    echo "sent   $name.nds" ;;
+  clean) enter_game; rm -rf build .nds ;;
+  help|-h|--help) usage ;;
+  *) usage >&2; exit 2 ;;
+esac

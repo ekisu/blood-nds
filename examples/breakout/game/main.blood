@@ -1,0 +1,78 @@
+/// Breakout on the DS: draws the game, plays its sounds and keeps the best score.
+namespace breakout
+
+priv const BALL_SLOT: u32 = 0u32
+priv const PADDLE_SLOT: u32 = 1u32
+priv const BRICK_SLOT: u32 = 2u32
+priv const COLORS: [nds.Image; 5] = [assets.BRICK_RED, assets.BRICK_ORANGE, assets.BRICK_YELLOW, assets.BRICK_GREEN, assets.BRICK_BLUE]
+
+pub fn load_best() -> u32 needs { nds.Save } {
+    let data = nds.Save.read()
+    if data.len() != 8 || data[0..4] != b"BRK1" { return 0u32 }
+    data[4].to_u32() | data[5].to_u32() << 8u32 | data[6].to_u32() << 16u32 | data[7].to_u32() << 24u32
+}
+
+priv fn save_best(best: u32) -> bool needs { nds.Save } {
+    let data = b"BRK1".to_vec()
+    for shift in [0u32, 8u32, 16u32, 24u32] { data.push(((best >> shift) & 255u32).to_u8()) }
+    nds.Save.write(data)
+}
+
+priv fn draw(g: Game) needs { nds.Video } {
+    let (x, y) = g.ball()
+    if g.phase == .Over { nds.Video.hide(BALL_SLOT) } else { nds.Video.draw(BALL_SLOT, assets.BALL, x, y) }
+    nds.Video.draw(PADDLE_SLOT, assets.PADDLE, g.paddle, PADDLE_Y)
+    for row in 0u32..ROWS {
+        for col in 0u32..COLS {
+            let i = row * COLS + col
+            if g.bricks[i.to_u64()] {
+                nds.Video.draw(BRICK_SLOT + i, COLORS[row.to_u64()], col.to_i32() * BRICK_W, BRICK_TOP + row.to_i32() * BRICK_H)
+            } else { nds.Video.hide(BRICK_SLOT + i) }
+        }
+    }
+}
+
+priv fn draw_text(g: Game, best: u32) needs { nds.Text } {
+    nds.Text.print(3u32, 11u32, "BREAKOUT")
+    // Trailing spaces cover what a longer number left behind.
+    nds.Text.print(7u32, 6u32, "score ${g.score}      ")
+    nds.Text.print(8u32, 6u32, "best  $best      ")
+    nds.Text.print(9u32, 6u32, "lives ${g.lives}   level ${g.level}  ")
+    nds.Text.print(14u32, 3u32, match g.phase {
+        .Ready => "A or up: launch the ball  ",
+        .Playing => "                          ",
+        .Over => "GAME OVER - A: play again ",
+    })
+    nds.Text.print(20u32, 3u32, "stylus or arrows: move")
+}
+
+/// One frame: read the controls, advance the game, show it. `best` is the best score so far.
+pub fn frame(mut g: Game, mut best: u32) needs { nds.Game } {
+    let input = nds.Frame.next()
+    match step(mut g, input) {
+        .None => (),
+        .Bounce => nds.Sound.tone(440u32, 30u32),
+        .Brick => nds.Sound.tone(880u32, 50u32),
+        .Lost => nds.Sound.tone(160u32, 300u32),
+        .Cleared => nds.Sound.tone(1320u32, 400u32),
+        .GameOver => {
+            nds.Sound.tone(110u32, 700u32)
+            if g.score > best {
+                best = g.score
+                let _ = save_best(best)
+            }
+        }
+    }
+    draw(g)
+    draw_text(g, best)
+}
+
+pub fn main() -> u8 {
+    provide { nds.Console } {
+        nds.Video.backdrop(nds.Color { r: 2u32, g: 2u32, b: 6u32 })
+        let g = Game.new()
+        let best = load_best()
+        while true { frame(mut g, mut best) }
+    }
+    0u8
+}

@@ -1,0 +1,82 @@
+/// Runs the same work on the PC and on the DS and compares one number.
+/// It leans on what the ARM step can get wrong: unaligned text, 64-bit math, floats, the heap.
+namespace selftest
+
+priv fn mix(mut h: u32, data: [u8]) { for b in data { h = (h ^ b.to_u32()).wrapping_mul(16777619u32) } }
+
+pub fn text() -> u32 {
+    let h = 2166136261u32
+    for i in 0u32..400u32 {
+        mix(mut h, std.bytes.of_str("a${i}"))
+        mix(mut h, std.bytes.of_str("lives ${i % 4u32}   level ${i}  "))
+        let long = "row ${i * 77u32} of a line that does not fit inline, ${i.to_u64() * 4294967311u64}"
+        for cut in 0u64..9u64 { mix(mut h, std.bytes.of_str(long[cut..long.len() - cut])) }
+        let copy = long.clone()
+        copy.push("!")
+        mix(mut h, std.bytes.of_str(copy))
+    }
+    h
+}
+
+pub fn numbers() -> u32 {
+    let h = 2166136261u32
+    let a = 88172645463325252u64
+    let f = 1.5f32
+    let d = 0.1f64
+    for i in 0u32..2000u32 {
+        a = a ^ (a << 13u64)
+        a = a ^ (a >> 7u64)
+        a = a ^ (a << 17u64)
+        f = f * 0.75f32 + 3.25f32
+        d = d * 1.0001f64 + 0.001f64
+        mix(mut h, std.bytes.of_str("${a} ${a / 1000003u64} ${a % 97u64} ${(a >> 1u64).to_i64() / -7i64} $i"))
+    }
+    mix(mut h, std.bytes.of_str("$f $d"))
+    h
+}
+
+@derive(Copy) struct Odd { a: u8, b: u32, c: u16, d: u64 }
+
+pub fn heap() -> u32 {
+    let h = 2166136261u32
+    for round in 0u32..60u32 {
+        let rows: Vec<Vec<Odd>> = Vec.new()
+        for i in 0u32..20u32 {
+            let row: Vec<Odd> = Vec.new()
+            for k in 0u32..i + 1u32 { row.push(Odd { a: (k & 255u32).to_u8(), b: k * round, c: (i & 65535u32).to_u16(), d: k.to_u64() << 33u64 }) }
+            rows.push(row)
+        }
+        let copy = rows.clone()
+        let names: Map<str, u32> = Map.new()
+        for i in 0u32..40u32 { names.insert("key ${i * round}", i) }
+        for row in copy { for o in row { mix(mut h, std.bytes.of_str("${o.a}${o.b}${o.c}${o.d}")) } }
+        mix(mut h, std.bytes.of_str("${names.len()} ${names.get("key ${round * 3u32}") ?? 999u32}"))
+    }
+    h
+}
+
+pub fn report() -> [u32; 3] { [text(), numbers(), heap()] }
+
+/// What the PC computes; the test keeps it honest.
+priv const WANT: [u32; 3] = [1355626364u32, 676626575u32, 393822294u32]
+
+test "the PC agrees on text" { assert text() == WANT[0] }
+test "the PC agrees on numbers" { assert numbers() == WANT[1] }
+test "the PC agrees on the heap" { assert heap() == WANT[2] }
+
+pub fn main() -> u8 {
+    provide { nds.Console } {
+        nds.Text.print(1u32, 1u32, "running")
+        let got = report()
+        let good = 0u32
+        for i in 0u64..3u64 {
+            let ok = got[i] == WANT[i]
+            if ok { good += 1u32 }
+            nds.Text.print(3u32 + i.to_u32(), 1u32, "${got[i]} ${if ok { "ok" } else { "WRONG" }}")
+        }
+        nds.Text.print(1u32, 1u32, "passed $good of 3")
+        nds.Video.backdrop(if good == 3u32 { nds.Color { r: 0u32, g: 20u32, b: 0u32 } } else { nds.Color { r: 28u32, g: 0u32, b: 0u32 } })
+        let _ = nds.Frame.next()
+    }
+    0u8
+}

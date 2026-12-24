@@ -1,0 +1,8 @@
+# Letters, digits, _ and -: names the ROM and the save file.
+name = "@NAME@"
+# Shown in the DS menu.
+title = "@NAME@"
+author = ""
+entry = "game.main"
+# Memory for the game's own data, in steps of 64. The DS has 4096 KB in total.
+heap_kb = 2048

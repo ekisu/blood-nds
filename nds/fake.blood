@@ -1,0 +1,116 @@
+/// A console in memory, so game tests run on the PC in no time.
+///
+/// `provide { nds.Fake(move script) } { .. }` plays one [[nds.Input]] per frame, then idles.
+/// [[nds.FakeControl]] answers what the player would see.
+namespace nds
+
+/// A sprite as the player sees it.
+@derive(Copy, Eq)
+pub struct Drawn { pub image: Image, pub x: i32, pub y: i32 }
+
+/// What a test can ask the fake console.
+pub service FakeControl {
+    /// Frames shown so far.
+    fn frames() -> u64;
+    /// What is in `slot`, or nothing when it is hidden.
+    fn sprite(slot: u32) -> Option<Drawn>;
+    /// Sprites on screen.
+    fn sprite_count() -> u64;
+    /// The text of a row, without trailing spaces.
+    fn row(row: u32) -> str;
+    /// Tones played so far.
+    fn tones() -> u64;
+    /// Put a save in place, as if from an earlier run.
+    fn set_save(data: [u8]);
+}
+
+priv struct FakeState {
+    script: Vec<Input>,
+    frames: u64,
+    slots: Vec<Option<Drawn>>,
+    text: Vec<u8>,
+    tones: u64,
+    save: Vec<u8>,
+}
+
+priv fn blank_text() -> Vec<u8> {
+    let cells: Vec<u8> = Vec.new()
+    for _ in 0u32..TEXT_ROWS * TEXT_COLS { cells.push(32u8) }
+    cells
+}
+
+priv fn fake_state(move script: Vec<Input>) -> std.sync.Shared<std.sync.Mutex<FakeState>> {
+    let slots: Vec<Option<Drawn>> = Vec.new()
+    for _ in 0u32..SPRITES { slots.push(.None) }
+    std.sync.Shared.new_mutex<FakeState>(FakeState { script, frames: 0, slots, text: blank_text(), tones: 0, save: Vec.new() })
+}
+
+priv fn fake_print(mut s: FakeState, row: u32, col: u32, text: str) {
+    if row >= TEXT_ROWS { return }
+    let at = col
+    for b in std.bytes.of_str(text) {
+        if at >= TEXT_COLS { break }
+        s.text[(row * TEXT_COLS + at).to_u64()] = b
+        at += 1u32
+    }
+}
+
+priv fn fake_row(s: FakeState, row: u32) -> str {
+    if row >= TEXT_ROWS { return "" }
+    let start = (row * TEXT_COLS).to_u64()
+    let end = start + TEXT_COLS.to_u64()
+    while end > start && s.text[end - 1] == 32u8 { end -= 1 }
+    std.text.from_utf8_lossy(s.text[start..end])
+}
+
+pub layer Fake(move script: Vec<Input>): Frame, Video, Text, Sound, Save, FakeControl {
+    let state: std.sync.Shared<std.sync.Mutex<FakeState>> = fake_state(move script)
+    fn next() -> Input {
+        state.with_mutex<FakeState, Input>(|mut s: FakeState| {
+            let i = s.frames
+            s.frames += 1
+            if i < s.script.len() { s.script[i] } else { Input {} }
+        })
+    }
+    fn draw(slot: u32, image: Image, x: i32, y: i32) {
+        state.with_mutex<FakeState, ()>(|mut s: FakeState| {
+            if slot < SPRITES { s.slots[slot.to_u64()] = .Some(Drawn { image, x, y }) }
+        })
+    }
+    fn hide(slot: u32) {
+        state.with_mutex<FakeState, ()>(|mut s: FakeState| {
+            if slot < SPRITES { s.slots[slot.to_u64()] = .None }
+        })
+    }
+    fn backdrop(color: Color) { let _ = color }
+    fn print(row: u32, col: u32, text: str) {
+        state.with_mutex<FakeState, ()>(|mut s: FakeState| { fake_print(mut s, row, col, text) })
+    }
+    fn clear() { state.with_mutex<FakeState, ()>(|mut s: FakeState| { s.text = blank_text() }) }
+    fn tone(hz: u32, ms: u32) {
+        let _ = (hz, ms)
+        state.with_mutex<FakeState, ()>(|mut s: FakeState| { s.tones += 1 })
+    }
+    fn read() -> Vec<u8> { state.with_mutex<FakeState, Vec<u8>>(|mut s: FakeState| { s.save.clone() }) }
+    fn write(data: [u8]) -> bool {
+        if data.len() > SAVE_MAX { return false }
+        state.with_mutex<FakeState, ()>(|mut s: FakeState| { s.save = data.to_vec() })
+        true
+    }
+    fn frames() -> u64 { state.with_mutex<FakeState, u64>(|mut s: FakeState| { s.frames }) }
+    fn sprite(slot: u32) -> Option<Drawn> {
+        state.with_mutex<FakeState, Option<Drawn>>(|mut s: FakeState| {
+            if slot < SPRITES { s.slots[slot.to_u64()] } else { .None }
+        })
+    }
+    fn sprite_count() -> u64 {
+        state.with_mutex<FakeState, u64>(|mut s: FakeState| {
+            let n = 0u64
+            for d in s.slots { if d is .Some(_) { n += 1 } }
+            n
+        })
+    }
+    fn row(row: u32) -> str { state.with_mutex<FakeState, str>(|mut s: FakeState| { fake_row(s, row) }) }
+    fn tones() -> u64 { state.with_mutex<FakeState, u64>(|mut s: FakeState| { s.tones }) }
+    fn set_save(data: [u8]) { state.with_mutex<FakeState, ()>(|mut s: FakeState| { s.save = data.to_vec() }) }
+}

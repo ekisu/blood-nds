@@ -1,0 +1,37 @@
+namespace nds
+
+test "the fake console plays its script, then idles" {
+    let script: Vec<Input> = [Input { held: 9u32, pressed: 1u32 }, Input { touch: .Some(Point { x: 3i32, y: 4i32 }) }]
+    provide { Fake(move script) } {
+        let first = Frame.next()
+        assert first.holds(.Start) && first.presses(.A) && !first.presses(.Start)
+        assert Frame.next().touch == .Some(Point { x: 3i32, y: 4i32 })
+        assert Frame.next().held == 0u32
+        assert FakeControl.frames() == 3
+    }
+}
+
+test "the fake console shows sprites and text" {
+    provide { Fake(Vec.new()) } {
+        let ball = Image { id: 2u32, w: 8i32, h: 8i32 }
+        Video.draw(5u32, ball, -4i32, 10i32)
+        assert FakeControl.sprite(5u32) == .Some(Drawn { image: ball, x: -4i32, y: 10i32 })
+        Video.hide(5u32)
+        assert FakeControl.sprite_count() == 0
+        Text.print(1u32, 28u32, "score")
+        assert FakeControl.row(1u32) == "                            scor"
+        Text.clear()
+        assert FakeControl.row(1u32) == ""
+    }
+}
+
+test "a save survives and an oversized one is refused" {
+    provide { Fake(Vec.new()) } {
+        assert Save.read().is_empty()
+        assert Save.write(b"abc")
+        let big: Vec<u8> = Vec.new()
+        for _ in 0..4097 { big.push(1u8) }
+        assert !Save.write(big)
+        assert Save.read() == b"abc".to_vec()
+    }
+}

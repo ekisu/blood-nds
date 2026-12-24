@@ -1,0 +1,10 @@
+namespace game
+
+test "the hero follows the stylus and stays on screen" {
+    let touch: nds.Input = nds.Input { touch: .Some(nds.Point { x: 255i32, y: 50i32 }) }
+    provide { nds.Fake([touch]) } {
+        let s = State.new()
+        frame(mut s)
+        assert nds.FakeControl.sprite(0u32) == .Some(nds.Drawn { image: assets.HERO, x: 240i32, y: 42i32 })
+    }
+}

@@ -1,0 +1,72 @@
+{
+  description = "Nintendo DS games in Blood";
+
+  inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
+
+  outputs = { self, nixpkgs }:
+    let
+      systems = {
+        x86_64-linux = { asset = "linux-x86_64"; sha256 = "d04da5052614a835d88a8b8f8e6a49d1a0351bdb8d20b0428f71d397247ab53c"; };
+        aarch64-linux = { asset = "linux-arm64"; sha256 = "6b64e1616218c160e4d42788cf559bff881f454b457e60e7df96f60ffa298870"; };
+      };
+      each = f: builtins.mapAttrs (system: release: f nixpkgs.legacyPackages.${system} system release) systems;
+    in
+    {
+      packages = each (pkgs: system: release: rec {
+        # Must match BLOOD_VERSION in bin/blood-nds: libexec/lower depends on this compiler's output.
+        blood = pkgs.stdenvNoCC.mkDerivation rec {
+          pname = "blood";
+          version = "0.0.21";
+          src = pkgs.fetchurl {
+            url = "https://github.com/anomalyco/blood/releases/download/v${version}/blood-${version}-${release.asset}.tar.gz";
+            inherit (release) sha256;
+          };
+          sourceRoot = ".";
+          dontConfigure = true;
+          dontBuild = true;
+          dontFixup = true;
+          installPhase = ''
+            root=$(dirname "$(find . -name std-store -maxdepth 3 | head -1)")
+            mkdir -p $out/lib $out/bin
+            cp -r --preserve=timestamps "$root" $out/lib/blood
+            ln -s ../lib/blood/blood $out/bin/blood
+          '';
+        };
+
+        blocksds = pkgs.callPackage ./nix/blocksds.nix { };
+
+        blood-nds = pkgs.stdenvNoCC.mkDerivation {
+          name = "blood-nds";
+          src = self;
+          nativeBuildInputs = [ pkgs.makeWrapper ];
+          dontBuild = true;
+          installPhase = ''
+            mkdir -p $out/share/blood-nds $out/bin
+            cp -r bin libexec nds runtime template $out/share/blood-nds/
+            makeWrapper $out/share/blood-nds/bin/blood-nds $out/bin/blood-nds \
+              --set BLOOD_NDS_HOME $out/share/blood-nds \
+              --set-default BLOCKSDS ${blocksds.variables.BLOCKSDS} \
+              --set-default WONDERFUL_TOOLCHAIN ${blocksds.variables.WONDERFUL_TOOLCHAIN} \
+              --prefix PATH : ${pkgs.lib.makeBinPath [ blood pkgs.llvmPackages_21.llvm pkgs.imagemagick pkgs.perl pkgs.curl pkgs.git ]}
+          '';
+        };
+
+        default = blood-nds;
+      });
+
+      # Games reuse this shell: see template/flake.nix.
+      devShells = each (pkgs: system: _: {
+        default = pkgs.mkShellNoCC {
+          packages = [ self.packages.${system}.blood-nds self.packages.${system}.blood pkgs.clang pkgs.desmume ];
+          BLOOD_CC = "${pkgs.clang}/bin/clang"; # links the tests that run on this computer
+        };
+        # For tests/run in this repository: the tool from the checkout, and a screen for the emulator.
+        dev = pkgs.mkShellNoCC {
+          inputsFrom = [ self.devShells.${system}.default ];
+          packages = [ pkgs.llvmPackages_21.llvm pkgs.imagemagick pkgs.perl pkgs.xvfb ];
+          BLOOD_CC = "${pkgs.clang}/bin/clang";
+          inherit (self.packages.${system}.blocksds.variables) BLOCKSDS WONDERFUL_TOOLCHAIN;
+        };
+      });
+    };
+}

@@ -1,0 +1,48 @@
+/// The real console, over the C runtime in `runtime/`.
+namespace nds
+
+/// What `runtime/runtime.c` supplies. Keep both files in step.
+pub extern service Shim {
+    fn frame() -> u32 = "nds_frame";
+    fn pressed() -> u32 = "nds_pressed";
+    fn touch() -> u32 = "nds_touch";
+    fn draw(slot: u32, image: u32, x: i32, y: i32) = "nds_draw";
+    fn hide(slot: u32) = "nds_hide";
+    fn backdrop(rgb15: u32) = "nds_backdrop";
+    fn print(row: u32, col: u32, text: [u8]) = "nds_print";
+    fn clear() = "nds_clear";
+    fn tone(hz: u32, ms: u32) = "nds_tone";
+    fn save_read(mut out: [u8]) -> u32 = "nds_save_read";
+    fn save_write(data: [u8]) -> u32 = "nds_save_write";
+}
+
+/// Set in `touch` when the stylus is down; x and y take the low two bytes.
+priv const TOUCHING: u32 = 65536u32
+
+pub layer Hardware: Frame, Video, Text, Sound, Save needs { Shim } {
+    fn next() -> Input {
+        let held = Shim.frame()
+        let t = Shim.touch()
+        let touch: Option<Point> = if t & TOUCHING != 0u32 {
+            .Some(Point { x: (t & 255u32).to_i32(), y: ((t >> 8u32) & 255u32).to_i32() })
+        } else { .None }
+        Input { held, pressed: Shim.pressed(), touch }
+    }
+    fn draw(slot: u32, image: Image, x: i32, y: i32) { Shim.draw(slot, image.id, x, y) }
+    fn hide(slot: u32) { Shim.hide(slot) }
+    fn backdrop(color: Color) {
+        Shim.backdrop((color.r & 31u32) | (color.g & 31u32) << 5u32 | (color.b & 31u32) << 10u32)
+    }
+    fn print(row: u32, col: u32, text: str) { Shim.print(row, col, std.bytes.of_str(text)) }
+    fn clear() { Shim.clear() }
+    fn tone(hz: u32, ms: u32) { Shim.tone(hz, ms) }
+    fn read() -> Vec<u8> {
+        let room: [u8; 4096] = [0u8; 4096]
+        let n = Shim.save_read(mut room).to_u64()
+        room[0..n].to_vec()
+    }
+    fn write(data: [u8]) -> bool { data.len() <= SAVE_MAX && Shim.save_write(data) != 0u32 }
+}
+
+/// The console itself: `provide { nds.Console } { .. }` in `main`.
+pub layer Console = { Shim, Hardware }

@@ -1,0 +1,5 @@
+name = "breakout"
+title = "Breakout"
+author = "blood-nds example"
+entry = "breakout.main"
+heap_kb = 512
