@@ -238,10 +238,10 @@ emu() {
 # the assets, but not the game, so it changes only when they do.
 test_here() {
   need_blood
+  rm -rf build/shots # even if the check fails or the last console test has gone
   sync_packages
   # Blood test runs the rest even if it refused a test. Check the whole workspace, including *_tests.blood.
   blood check > /dev/null
-  rm -rf build/shots # even when the last test with a console has gone
   if grep -rqsF 'nds.Console.Emulated' --include='*.blood' --exclude-dir=.nds --exclude-dir=build .; then
     need_emu
     build_console

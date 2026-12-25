@@ -38,22 +38,33 @@ sub files {
 }
 
 sub common {
-    my ($root, $console) = @_;
+    my ($root, $what) = @_;
     my $sha = Digest::SHA->new(256);
     files($sha, $root, qw(bin/blood-nds libexec/link.sh libexec/calls libexec/assets runtime nds));
     files($sha, '.', qw(nds.toml assets build/gen/assets.c build/gen/bank.bin build/gen/rom));
-    my @settings = qw(BLOCKSDS WONDERFUL_TOOLCHAIN BLOOD_NDS_TLS);
-    unless ($console) {
-        files($sha, $root, qw(libexec/kept libexec/Verdicts.pm libexec/lower libexec/split.cpp libexec/romtests nds_ui));
-        files($sha, '.', qw(c workspace.blood package.lock));
-        files($sha, $ENV{BLOOD_NDS_EMU}, qw(bin/nds-emu lib/melondsds_libretro.so));
-        push @settings, qw(BLOOD_NDS_EMU BLOOD_NDS_WIFI BLOOD_NDS_LAB_EMU BLOOD_NDS_ASSETS NDS_EMU_PACE NDS_EMU_VERBOSE),
-            sort grep { /^BLOOD_(?!NDS_|CACHE_DIR$|CACHE_MAX_GB$)/ } keys %ENV;
-        $sha->add(`readlink -f "\$(command -v blood)"`);
+    $sha->add("$_=$ENV{$_}\0") for grep { exists $ENV{$_} } qw(BLOCKSDS WONDERFUL_TOOLCHAIN BLOOD_NDS_TLS);
+    return $sha->hexdigest if $what eq 'console';
+
+    if ($what eq 'run') {
+        # On this computer the tests talk to the console ROM. Check that what built
+        # it still agrees with the game, including an edit while the linker ran.
+        open my $in, '<', 'build/console/sum' or return;
+        chomp(my $built = <$in>);
+        return unless $built eq $sha->clone->hexdigest && -f 'build/console/console.nds';
+        files($sha, '.', 'build/console/console.nds');
+    } else {
+        # Only a ROM of tests links blood.o.
+        files($sha, $root, qw(libexec/lower libexec/split.cpp libexec/romtests));
         open my $tools, '-|', "$root/libexec/lower", '--tools' or die "cannot start lower: $!";
         $sha->addfile($tools);
         close $tools or die "cannot identify the ARM tools\n";
     }
+    files($sha, $root, qw(libexec/kept libexec/Verdicts.pm nds_ui));
+    files($sha, '.', qw(c workspace.blood package.lock));
+    files($sha, $ENV{BLOOD_NDS_EMU}, qw(bin/nds-emu lib/melondsds_libretro.so));
+    $sha->add(`readlink -f "\$(command -v blood)"`);
+    my @settings = (qw(BLOOD_NDS_EMU BLOOD_NDS_WIFI BLOOD_NDS_LAB_EMU BLOOD_NDS_ASSETS NDS_EMU_PACE NDS_EMU_VERBOSE),
+        sort grep { /^BLOOD_(?!NDS_|CACHE_DIR$|CACHE_MAX_GB$)/ } keys %ENV);
     $sha->add("$_=$ENV{$_}\0") for grep { exists $ENV{$_} } @settings;
     $sha->hexdigest;
 }
@@ -160,9 +171,16 @@ sub restore {
     [sort keys %others];
 }
 
+sub changed {
+    my ($root) = @_;
+    warn "blood-nds: inputs changed during the run; running all tests again\n";
+    $ENV{BLOOD_NO_VERDICT_CACHE} = 1;
+    exec "$root/bin/blood-nds", 'test' or die "cannot repeat the tests: $!";
+}
+
 sub run {
     my ($root) = @_;
-    my $common = common($root);
+    my $common = eval { common($root, 'run') } or changed($root);
     my $list = query('test', '--list');
     my $keys = eval { tests($common, $list) } or all();
     my @names = previous($keys);
@@ -182,11 +200,7 @@ sub run {
     exit(128 + ($status & 127)) if $status & 127;
     # Blood remembers the listing itself. If an editor changed any input during the
     # run, do not publish or return the old result, even if only other tests ran.
-    if ((query('test', '--list') // '') ne $list || common($root) ne $common) {
-        warn "blood-nds: inputs changed during the run; running all tests again\n";
-        $ENV{BLOOD_NO_VERDICT_CACHE} = 1;
-        exec "$root/bin/blood-nds", 'test' or die "cannot repeat the tests: $!";
-    }
+    changed($root) if (query('test', '--list') // '') ne $list || (eval { common($root, 'run') } // '') ne $common;
     exit($status >> 8) if $status;
     unless ($others) {
         my $lock = Verdicts::lock() or return;
@@ -198,7 +212,7 @@ sub run {
 }
 
 my ($what, $common) = @ARGV;
-if ($what eq 'common' || $what eq 'console') { print common($common, $what eq 'console'), "\n" }
+if ($what eq 'common' || $what eq 'console') { print common($common, $what), "\n" }
 elsif ($what eq 'run') { run($common) }
 elsif ($what eq 'keys') {
     my $all = eval { tests($common, query('test', '--list')) } or exit;

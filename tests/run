@@ -201,7 +201,9 @@ must_fail() { # WHAT IT SAYS, THEN THE COMMAND
 echo "== a type error stops every test, even one in another file"
 printf 'namespace game\n\ntest "bad type" { assert 1u32 }\n' > game/broken_tests.blood
 for args in "" "-k wrong"; do
+  mkdir -p build/shots; touch build/shots/old.png
   must_fail "broken_tests.blood:3" env XDG_CACHE_HOME="$tmp/broken" "$tool" test $args
+  [ ! -e build/shots/old.png ]
   [ ! -e "$tmp/broken/blood-nds" ]
   if grep -Eq 'executed=[1-9]|wrong_tests.blood' "$tmp/said"; then cat "$tmp/said" >&2; exit 1; fi
 done
