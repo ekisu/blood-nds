@@ -105,6 +105,28 @@ sub tests {
     \%keys;
 }
 
+my @sources = qw(--include=*.blood --exclude-dir=.nds --exclude-dir=build);
+
+# A game may declare its own binding to e.g. getenv without linking any C.
+# Ask Blood for the service names in those files, including private declarations.
+sub foreign {
+    open my $in, '-|', 'grep', '-rlwZ', @sources, 'extern', '.' or return;
+    my @files;
+    { local $/ = "\0"; chomp(@files = <$in>) }
+    close $in or return $? == (1 << 8) ? {} : undef; # no declarations, or a read error
+    s{^\./}{} for @files;
+    my $said = query('map', '--names', map { ('--file', $_) } @files) or return;
+    my (%seen, %services);
+    for my $def (@{decode_json($said)}) {
+        next unless $def->{kind} eq 'service';
+        return unless length($def->{name});
+        $seen{$def->{file}} = 1;
+        $services{$def->{name}} = 1;
+    }
+    return if grep { !$seen{$_} } @files;
+    \%services;
+}
+
 # Blood can walk back from several definitions at once. Ask for every kind of edge, to
 # any depth: a test may have a helper that reads a file, or a bundle that gives it one.
 sub emulated {
@@ -113,6 +135,8 @@ sub emulated {
     # A test can provide just one layer from std.sys.Host, including the real clock or random source.
     my @targets = ($console, map { "std.sys.$_" } qw(SystemFs SystemProcess SystemEnv Net.Live
         Clock.Live Unix.Live Dns.Live Poll.Live Signals.Live SystemStdio Tty.Live Random.Live TlsRoots.Live));
+    my $foreign = foreign() or return;
+    push @targets, sort keys %$foreign;
     my $said = query('show', '--callers', '--all', @targets) or return;
     my $reply = decode_json($said);
     my $items = $reply->{items};
@@ -125,7 +149,7 @@ sub emulated {
             && $item->{mode} eq 'all' && $item->{edges} eq 'all'
             && ref $callers eq 'ARRAY' && @$callers && @$callers == $item->{count};
         # An empty or partial walk is no proof.
-        return unless $target eq $console || grep { $_->{name} eq 'std.sys.Host' } @$callers;
+        return unless $target eq $console || $foreign->{$target} || grep { $_->{name} eq 'std.sys.Host' } @$callers;
         for my $caller (@$callers) {
             my $name = $caller->{name};
             return unless length($name) && $name eq $caller->{binding} && length($caller->{file}) && length($caller->{kind});
@@ -134,6 +158,9 @@ sub emulated {
                 if ($target eq $console) { $on_ds{$name} = 1 }
                 else { $reads{$name} = 1 }
             } elsif ($caller->{file} !~ m{^std/} || $caller->{line}) {
+                # A layer may use a game's C service only in the ROM. Its tests, if any,
+                # are in the same walk.
+                next if $foreign->{$target} && $caller->{kind} eq 'layer';
                 # `show` follows source uses. Do not infer the absence of an implicit
                 # call through, for example, an impl chosen by the type checker.
                 return if $target eq $console || $caller->{kind} ne 'fn';
@@ -195,7 +222,8 @@ sub run {
     # read the host without any of the layers in Host. A mention anywhere
     # outside the kit, even in a comment, is enough to run the whole game.
     my $raw = '\b(Libc|Argv|ExitCleanup|TrapChild|[[:alnum:]_]+Sys|c_sources|libs|frameworks|ld_flags)\b';
-    my $scan = system('grep', '-rqE', '--include=*.blood', '--exclude-dir=.nds', '--exclude-dir=build', $raw, '.');
+    all() if -s 'package.lock'; # the scan cannot see inside third-party packages
+    my $scan = system('grep', '-rqE', @sources, $raw, '.');
     all() unless $scan == (1 << 8); # grep found nothing and had no trouble reading
     my $list = query('test', '--list');
     my $keys = eval { tests($common, $list) } or all();

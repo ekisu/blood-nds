@@ -162,6 +162,13 @@ test "a direct getenv" { provide { std.sys.EnvSys, nds.Console.Emulated } { nds.
 END
 silent "did not run" env ALLOW=yes "$tool" test
 if ALLOW=no "$tool" test > "$tmp/said" 2>&1 || ! grep -q "failed=1" "$tmp/said"; then cat "$tmp/said" >&2; exit 1; fi
+sed -i '/^test "a direct getenv"/d' game/kept_tests.blood
+cat >> game/kept_tests.blood <<'END'
+pub extern service Probe { fn getenv(name: std.ffi.CStr) -> std.Option<std.ffi.CStr> = "getenv"; }
+test "our own getenv" { provide { Probe, nds.Console.Emulated } { nds.Log.line("read"); assert Probe.getenv(c"ALLOW").is_some() } }
+END
+silent "did not run" env ALLOW=yes "$tool" test
+if env -u ALLOW "$tool" test > "$tmp/said" 2>&1 || ! grep -q "failed=1" "$tmp/said"; then cat "$tmp/said" >&2; exit 1; fi
 sed -i '/^    ffi: /d' game/package.blood
 rm game/kept_tests.blood game/more.blood told.txt
 [ -z "$all" ] || export BLOOD_NO_VERDICT_CACHE=$all
