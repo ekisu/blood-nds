@@ -18,16 +18,18 @@ static const char *folder; // where the core keeps its files, such as the SD car
 static bool verbose;       // say what the core says
 static int frame;          // frames the console has run
 static bool cut, news;     // whether the internet is cut off, and the core has yet to hear of it
+static bool dsi;           // the console is a DSi
 static bool live;          // today's date and the internet, through this computer
 
 // ---- the core's settings ----
 
-// The same console every time: fixed clock and interpreter, so two runs give the same frames.
+// The same console every time, with a fixed clock. It is a DSi for ROMs with dsi = true, and a DS for others.
 static const char *const options[][2] = {
-    {"melonds_console_mode", "ds"}, {"melonds_sysfile_mode", "builtin"}, {"melonds_boot_mode", "direct"},
-    {"melonds_jit_enable", "disabled"}, {"melonds_render_mode", "software"}, {"melonds_threaded_renderer", "disabled"},
+    {"melonds_console_mode", "auto"}, {"melonds_sysfile_mode", "builtin"}, {"melonds_boot_mode", "direct"},
+    {"melonds_jit_enable", "enabled"}, {"melonds_render_mode", "software"}, {"melonds_threaded_renderer", "disabled"},
     {"melonds_show_cursor", "disabled"}, {"melonds_touch_mode", "touch"}, {"melonds_screen_layout1", "top-bottom"},
     {"melonds_number_of_screen_layouts", "1"}, {"melonds_screen_gap", "0"},
+    {"melonds_dsi_sdcard", "enabled"}, {"melonds_dsi_sdcard_sync_sdcard_to_host", "disabled"},
     {"melonds_homebrew_sdcard", "enabled"}, {"melonds_homebrew_sync_sdcard_to_host", "disabled"},
     {"melonds_start_time_mode", "absolute"}, {"melonds_start_time_absolute_year", "2026"},
     {"melonds_start_time_absolute_month", "1"}, {"melonds_start_time_absolute_day", "1"},
@@ -38,7 +40,7 @@ static const char *const options[][2] = {
 // Its Wi-Fi is an open network, already in the console's settings.
 static const char *const live_options[][2] = {
     {"melonds_start_time_mode", "real"}, {"melonds_network_mode", "indirect"}, {"melonds_firmware_wfc_dns", "10.64.64.2"},
-    {"melonds_homebrew_sync_sdcard_to_host", "enabled"}, // or it does not read the folder of the card
+    {"melonds_homebrew_sync_sdcard_to_host", "enabled"}, {"melonds_dsi_sdcard_sync_sdcard_to_host", "enabled"}, // or it does not read the folder of the card
     {"melonds_mic_input", "noise"}, {"melonds_mic_input_active", "always"}, // HTTPS makes its keys from it
 };
 
@@ -85,6 +87,8 @@ static bool on_environment(unsigned what, void *data) {
             if (!strcmp(options[i][0], v->key)) v->value = options[i][1];
         for (size_t i = 0; live && i < sizeof live_options / sizeof *live_options; i++)
             if (!strcmp(live_options[i][0], v->key)) v->value = live_options[i][1];
+        // With this card in, the core says that the ROM is there, and a DSi's game then looks for its files on it.
+        if (dsi && !strcmp(v->key, "melonds_homebrew_sdcard")) v->value = "disabled";
         if (cut && !strcmp(v->key, "melonds_network_mode")) v->value = "disabled";
         return v->value != NULL;
     }
@@ -215,7 +219,15 @@ static uint8_t *memory; // the DS's main memory
 static void (*run_frame)(void);
 #define CORE(type, name) ((type)dlsym(core, "retro_" name))
 
-// Turn on a DS with this ROM in it. Returns what went wrong, or NULL.
+// Whether a ROM opens only on a DSi, by its header. One for both consoles has 2 there, and runs on a DS.
+static bool needs_dsi(const char *path) {
+    FILE *f = fopen(path, "rb");
+    bool yes = f && fseek(f, 0x12, SEEK_SET) == 0 && fgetc(f) == 3;
+    if (f) fclose(f);
+    return yes;
+}
+
+// Turn on a console with this ROM in it. Returns what went wrong, or NULL.
 static const char *console_on(const char *core_path, const char *rom_path) {
     typedef struct { const char *path; const void *data; size_t size; const char *meta; } Game;
     if (!core && !(core = dlopen(core_path, RTLD_NOW))) return dlerror();
@@ -228,6 +240,7 @@ static const char *console_on(const char *core_path, const char *rom_path) {
     bool good = rom && fread(rom, 1, size, f) == size;
     fclose(f);
     if (!good) return "cannot read the ROM";
+    dsi = needs_dsi(rom_path);
     frame = shots = 0;
     held = 0;
     touching = false;

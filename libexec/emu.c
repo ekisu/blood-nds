@@ -1,5 +1,5 @@
 // nds-emu ROM OUTDIR SECONDS [TEST|-] [SCRIPT] : run a ROM as fast as this computer can, without a window.
-// nds-emu ROM OUTDIR SECONDS live CARD : run it at a real DS's pace, with today's date, the internet and a
+// nds-emu ROM OUTDIR SECONDS live CARD : run it at a real console's pace, with today's date, the internet and a
 // copy of the folder CARD as its SD card. Standard input plays: the lines of a script without their FRAME.
 //
 // The game's log goes to standard output and its screens to OUTDIR. SECONDS is time on the console.
@@ -132,7 +132,7 @@ static const char *card_from;
 static int copy_one(const char *path, const struct stat *s, int kind, struct FTW *at) {
     (void)at;
     char to[4096];
-    if (snprintf(to, sizeof to, "%s/melonDS DS/dldi_sd_card%s", folder, path + strlen(card_from)) >= (int)sizeof to) return 1;
+    if (snprintf(to, sizeof to, "%s/melonDS DS/%s_sd_card%s", folder, dsi ? "dsi" : "dldi", path + strlen(card_from)) >= (int)sizeof to) return 1;
     if (kind == FTW_D) return mkdir(to, 0700);
     if (kind != FTW_F) return 1;
     int from = open(path, O_RDONLY), into = open(to, O_WRONLY | O_CREAT | O_EXCL, 0600);
@@ -184,6 +184,7 @@ int main(int argc, char **argv) {
 
     if (live) {
         card_from = argv[5];
+        dsi = needs_dsi(argv[1]); // its card has a folder of its own
         if (!copy_card() || stopped) {
             remove_folder(folder);
             return stopped ? 128 + stopped : fail("cannot copy the folder of the SD card");
