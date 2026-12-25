@@ -63,6 +63,12 @@
           $CC -O2 -Wall -Wextra -Werror -I${./nds} -I${./runtime} -DNDS_EMU_CORE="\"$out/lib/melondsds_libretro.so\"" ${./libexec/emu.c} -o $out/bin/nds-emu -ldl
         '';
 
+        # Link Blood's IR, remove dead code and divide the rest between LLVM workers.
+        split = pkgs.runCommandCC "blood-nds-split" { nativeBuildInputs = [ pkgs.llvmPackages_21.llvm ]; } ''
+          mkdir -p $out/bin
+          $CXX -O2 ${./libexec/split.cpp} $(llvm-config --cxxflags --ldflags --libs) -o $out/bin/blood-nds-split
+        '';
+
         blood-nds = pkgs.stdenvNoCC.mkDerivation {
           name = "blood-nds";
           src = self;
@@ -73,12 +79,13 @@
             cp -r bin libexec nds nds_ui runtime template $out/share/blood-nds/
             makeWrapper $out/share/blood-nds/bin/blood-nds $out/bin/blood-nds \
               --set BLOOD_NDS_HOME $out/share/blood-nds \
+              --set-default BLOOD_CC ${clang}/bin/clang \
               --set-default BLOCKSDS ${blocksds.variables.BLOCKSDS} \
               --set-default WONDERFUL_TOOLCHAIN ${blocksds.variables.WONDERFUL_TOOLCHAIN} \
               --set-default BLOOD_NDS_TLS ${mbedtls} \
               --set-default BLOOD_NDS_WIFI ${dswifi} \
               --set-default BLOOD_NDS_EMU ${emulator} \
-              --prefix PATH : ${pkgs.lib.makeBinPath [ blood pkgs.llvmPackages_21.llvm pkgs.imagemagick pkgs.perl pkgs.curl pkgs.git ]}
+              --prefix PATH : ${pkgs.lib.makeBinPath [ blood split pkgs.llvmPackages_21.llvm pkgs.imagemagick pkgs.perl pkgs.curl pkgs.git ]}
           '';
         };
 
@@ -95,7 +102,7 @@
         # For tests/run in this repository: the tool from the checkout.
         dev = pkgs.mkShellNoCC {
           inputsFrom = [ self.devShells.${system}.default ];
-          packages = [ pkgs.llvmPackages_21.llvm pkgs.imagemagick pkgs.perl pkgs.util-linux ]; # unshare, for tests/lab
+          packages = [ self.packages.${system}.split pkgs.llvmPackages_21.llvm pkgs.imagemagick pkgs.perl pkgs.util-linux ]; # unshare, for tests/lab
           BLOOD_CC = "${self.packages.${system}.clang}/bin/clang";
           inherit (self.packages.${system}.blocksds.variables) BLOCKSDS WONDERFUL_TOOLCHAIN;
           BLOOD_NDS_TLS = self.packages.${system}.mbedtls;

@@ -131,9 +131,11 @@ build() {
   echo "blood  $entry"
   BLOOD_CPU=-mno-simd128 blood build "$entry" --target wasm32-unknown-unknown --emit ir -o build/ir > build/blood.log 2>&1 ||
     { cat build/blood.log >&2; exit 1; }
-  # The slowest step. The same program gives the same object, so a build for the emulator or the lab reuses it.
+  # Skip even the IR rewrite for the same program. lower itself reuses parts after an edit.
   local sum
-  sum=$({ cat build/ir/*.ll "$home/libexec/lower"; readlink -f "$(command -v llc)"; } | sha256sum)
+  local tools
+  tools=$("$home/libexec/lower" --tools)
+  sum=$({ sha256sum build/ir/*.ll "$home/libexec/lower"; echo "$tools"; } | sha256sum)
   if [ -f build/blood.o ] && [ -f build/gen/functions.h ] && [ "$(cat build/blood.sum 2>/dev/null)" = "$sum" ]; then
     echo "llvm   unchanged"
   else

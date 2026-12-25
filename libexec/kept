@@ -46,12 +46,15 @@ sub common {
     files($sha, '.', qw(nds.toml assets build/gen/assets.c build/gen/bank.bin build/gen/rom));
     my @settings = qw(BLOCKSDS WONDERFUL_TOOLCHAIN BLOOD_NDS_TLS);
     unless ($console) {
-        files($sha, $root, qw(libexec/kept libexec/Verdicts.pm libexec/lower libexec/romtests nds_ui));
+        files($sha, $root, qw(libexec/kept libexec/Verdicts.pm libexec/lower libexec/split.cpp libexec/romtests nds_ui));
         files($sha, '.', qw(c workspace.blood package.lock));
         files($sha, $ENV{BLOOD_NDS_EMU}, qw(bin/nds-emu lib/melondsds_libretro.so));
         push @settings, qw(BLOOD_NDS_EMU BLOOD_NDS_WIFI BLOOD_NDS_LAB_EMU BLOOD_NDS_ASSETS NDS_EMU_PACE NDS_EMU_VERBOSE),
             sort grep { /^BLOOD_(?!NDS_)/ } keys %ENV;
-        $sha->add(`for tool in blood llvm-link opt llc llvm-dis; do readlink -f "\$(command -v "\$tool")"; done`);
+        $sha->add(`readlink -f "\$(command -v blood)"`);
+        open my $tools, '-|', "$root/libexec/lower", '--tools' or die "cannot start lower: $!";
+        $sha->addfile($tools);
+        close $tools or die "cannot identify the ARM tools\n";
     }
     $sha->add("$_=$ENV{$_}\0") for grep { exists $ENV{$_} } @settings;
     $sha->hexdigest;
