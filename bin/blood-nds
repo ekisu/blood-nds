@@ -71,6 +71,9 @@ enter_game() {
   [[ $name =~ ^[a-z0-9_-]{1,24}$ ]] || die "nds.toml: name takes 1 to 24 of a-z 0-9 _ -"
   [[ $heap =~ ^[0-9]+$ ]] && ((heap % 64 == 0 && heap >= 64 && heap <= most)) ||
     die "nds.toml: heap_kb is a multiple of 64, from 64 to $most"
+  test_heap=$(setting test_heap_kb "$heap")
+  [[ $test_heap =~ ^[0-9]+$ ]] && ((test_heap % 64 == 0 && test_heap >= 64 && test_heap <= most)) ||
+    die "nds.toml: test_heap_kb is a multiple of 64, from 64 to $most"
 }
 
 need_blood() {
@@ -248,7 +251,7 @@ test_rom() {
   need_emu
   need_ds_game
   "$home/libexec/romtests" make "$entry" "$out"
-  (cd "$out" && emulated=1 name=tests build)
+  (cd "$out" && emulated=1 name=tests heap=$test_heap build)
   "$home/libexec/romtests" run "$BLOOD_NDS_EMU/bin/nds-emu" "$out/build/tests.nds" "$out" "${only[@]}"
 }
 

@@ -122,7 +122,7 @@ A `nds.Cut` picks one picture of a longer list, so tiles that are used often can
 
 ## Settings
 
-`nds.toml` takes `name`, `title`, `author`, `entry`, `heap_kb` (up to 3072), `dsi`, `https` and `ui`. With `dsi = true` the game opens only on a DSi, runs at 134 MHz and may use up to 12288 KB. Without it the game runs on every model, and `nds.Machine.is_dsi` tells them apart.
+`nds.toml` takes `name`, `title`, `author`, `entry`, `heap_kb` (up to 3072), `test_heap_kb` (the heap in the ROM of `test --rom`, the same as `heap_kb` unless given), `dsi`, `https` and `ui`. With `dsi = true` the game opens only on a DSi, runs at 134 MHz and may use up to 12288 KB. Without it the game runs on every model, and `nds.Machine.is_dsi` tells them apart.
 
 ### HTTP headers
 
