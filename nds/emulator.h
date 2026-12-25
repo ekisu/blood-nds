@@ -17,6 +17,7 @@ static void keep_shot(int number);       // nds.Log.shot, and the frame is on th
 static const char *folder; // where the core keeps its files, such as the SD card
 static bool verbose;       // say what the core says
 static int frame;          // frames the console has run
+static bool dsi;           // the ROM has dsi = true
 
 // ---- the core's settings ----
 
@@ -74,6 +75,8 @@ static bool on_environment(unsigned what, void *data) {
         v->value = NULL;
         for (size_t i = 0; i < sizeof options / sizeof *options; i++)
             if (!strcmp(options[i][0], v->key)) v->value = options[i][1];
+        // With this card in, the core says it opened the ROM from there, and a DSi's games would use it, not their own
+        if (dsi && !strcmp(v->key, "melonds_homebrew_sdcard")) v->value = "disabled";
         return v->value != NULL;
     }
     case 17: *(bool *)data = false; return true;
@@ -214,6 +217,7 @@ static const char *console_on(const char *core_path, const char *rom_path) {
     bool good = rom && fread(rom, 1, size, f) == size;
     fclose(f);
     if (!good) return "cannot read the ROM";
+    dsi = size > 0x12 && ((unsigned char *)rom)[0x12] == 3; // 2, for both consoles, runs on a DS
     frame = shots = 0;
     held = 0;
     touching = false;
