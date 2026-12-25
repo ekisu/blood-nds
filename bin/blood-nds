@@ -198,7 +198,9 @@ emu() {
   need_ds_game
   emulated=1 name=$name-emu build
   rm -rf "$out"; mkdir -p "$out"
-  if [ -n "$card" ]; then set -- live "$card"; elif [ "$script" = - ]; then set --; else set -- - "$script"; fi
+  # A live controller must be able to signal and wait for the emulator itself.
+  if [ -n "$card" ]; then exec "$BLOOD_NDS_EMU/bin/nds-emu" "build/$name-emu.nds" "$out" "$seconds" live "$card"; fi
+  if [ "$script" = - ]; then set --; else set -- - "$script"; fi
   "$BLOOD_NDS_EMU/bin/nds-emu" "build/$name-emu.nds" "$out" "$seconds" "$@" || status=$?
   [ "$status" -gt 1 ] || echo "saved  $out"
   return "$status"

@@ -9,6 +9,7 @@
 #include "emulator.h"
 
 #include <fcntl.h>
+#include <signal.h>
 #include <strings.h>
 #include <sys/stat.h>
 #include <time.h>
@@ -20,6 +21,10 @@
 static const char *out;
 static FILE *log_file;
 static int said; // standard output, which the core would also print to
+
+// Leave the core and remove its private card outside the signal handler.
+static volatile sig_atomic_t stopped;
+static void stop(int sig) { stopped = sig; }
 
 static void game_said(const char *line) {
     dprintf(said, "%s\n", line);
@@ -92,7 +97,7 @@ static void hear_steps(void) {
     static char line[256];
     static size_t length;
     char c;
-    while (read(0, &c, 1) == 1) {
+    while (!stopped && read(0, &c, 1) == 1) {
         if (c != '\n') { if (length < sizeof line - 1) line[length++] = c; continue; }
         line[length] = 0;
         length = 0;
@@ -129,7 +134,7 @@ static int copy_one(const char *path, const struct stat *s, int kind, struct FTW
     if (kind != FTW_F) return 1;
     int from = open(path, O_RDONLY), into = open(to, O_WRONLY | O_CREAT | O_EXCL, 0600);
     off_t left = s->st_size;
-    while (from >= 0 && into >= 0 && left > 0) {
+    while (!stopped && from >= 0 && into >= 0 && left > 0) {
         ssize_t n = copy_file_range(from, NULL, into, NULL, left, 0);
         if (n <= 0) break;
         left -= n;
@@ -160,6 +165,11 @@ int main(int argc, char **argv) {
     snprintf(path, sizeof path, "%s/out.log", out);
     log_file = fopen(path, "w");
     if (!log_file) return fail("cannot write to OUTDIR");
+    struct sigaction action = {.sa_handler = stop};
+    sigemptyset(&action.sa_mask);
+    if (sigaction(SIGTERM, &action, NULL) || sigaction(SIGINT, &action, NULL) ||
+        sigaction(SIGHUP, &action, NULL) || sigaction(SIGPIPE, &action, NULL))
+        return fail("cannot install signal handlers");
     char card[] = "/tmp/nds-emu-XXXXXX";
     folder = mkdtemp(card);
     if (!folder) return fail("no temporary folder");
@@ -167,7 +177,10 @@ int main(int argc, char **argv) {
     if (live) {
         card_from = argv[5];
         fcntl(0, F_SETFL, fcntl(0, F_GETFL) | O_NONBLOCK);
-        if (!copy_card()) { remove_folder(folder); return fail("cannot copy the folder of the SD card"); }
+        if (!copy_card() || stopped) {
+            remove_folder(folder);
+            return stopped ? 128 + stopped : fail("cannot copy the folder of the SD card");
+        }
     }
     const char *problem = console_on(NDS_EMU_CORE, argv[1]);
     if (problem) { remove_folder(folder); return fail(problem); }
@@ -175,7 +188,7 @@ int main(int argc, char **argv) {
 
     uint32_t shown = 0;
     int last = 0;
-    while (frame < limit && box->state == EMU_RUNNING) {
+    while (!stopped && frame < limit && box->state == EMU_RUNNING) {
         if (live) { keep_pace(); hear_steps(); }
         if (step_count || live) play_script();
         run_frame();
@@ -190,10 +203,11 @@ int main(int argc, char **argv) {
     }
     int state = box->state, code = box->code;
     if (state != EMU_RUNNING) for (int i = 0; i < 3; i++) run_frame(); // let the last picture show
-    save_as("end", -1);
+    if (!stopped) save_as("end", -1);
     console_off();
     remove_folder(folder);
     fclose(log_file);
+    if (stopped) return 128 + stopped;
     fprintf(stderr, "%.1f s on the DS, %u frames shown in %d\n", frame / RATE, shown, frame);
     if (state == EMU_ENDED) return code ? 1 : 0;
     if (state == EMU_CRASHED) return 1;
