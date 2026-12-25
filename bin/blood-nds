@@ -219,7 +219,9 @@ test_here() {
     build_console
     rm -rf build/shots; mkdir -p build/shots
     cards=$(mktemp -d); trap 'rm -rf "$cards"' EXIT
-    export BLOOD_NDS_CARDS=$cards BLOOD_NDS_EMU BLOOD_NDS_CONSOLE=$PWD/build/console/console.nds BLOOD_NDS_SHOTS=$PWD/build/shots
+    # Blood remembers which tests passed, under every BLOOD_* variable: one that changes each time makes it
+    # forget them all.
+    export NDS_TEST_CARDS=$cards BLOOD_NDS_EMU BLOOD_NDS_CONSOLE=$PWD/build/console/console.nds BLOOD_NDS_SHOTS=$PWD/build/shots
   fi
   blood test "$@"
 }
