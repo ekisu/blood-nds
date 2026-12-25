@@ -2,6 +2,7 @@
 // nds-emu ROM OUTDIR SECONDS live CARD : run it at a real DS's pace, with today's date, the internet and a
 // copy of the folder CARD as its SD card. Standard input plays: the lines of a script without their FRAME.
 //
+// nds-emu ROM OUTDIR SECONDS replay CARD : the controller starts each frame with .go N.
 // The game's log goes to standard output and its screens to OUTDIR. SECONDS is time on the console.
 // Exits 0 when the game returned 0 or was still showing frames at the end of SECONDS, 1 when it
 // crashed, hung or returned something else, 2 when it could not start and 3 when a TEST ran out of time.
@@ -30,13 +31,15 @@ static void stop(int sig) { stopped = sig; }
 
 // SECONDS counts frames. A core stuck inside a single call needs a clock outside the DS.
 // Give the ordinary cleanup path a chance, then let the next alarm kill a wedged core.
-static volatile sig_atomic_t starting = 1;
+static volatile sig_atomic_t starting = 1, waiting_for_input;
 static void timeout(int sig) {
     stopped = sig;
     alarm(2);
     static const char start[] = "nds-emu: timed out waiting for the console to start\n";
     static const char next[] = "nds-emu: timed out waiting for the next frame\n";
-    ssize_t unused = starting ? write(2, start, sizeof start - 1) : write(2, next, sizeof next - 1);
+    static const char input[] = "nds-emu: timed out waiting for the controller to acknowledge the frame\n";
+    ssize_t unused = starting ? write(2, start, sizeof start - 1) :
+        waiting_for_input ? write(2, input, sizeof input - 1) : write(2, next, sizeof next - 1);
     (void)unused;
 }
 static unsigned seconds(const char *name, unsigned fallback) {
@@ -131,28 +134,41 @@ static void play_script(void) {
     if (off != cut) { cut = off; news = true; }
 }
 
-// ---- live ----
+// ---- live and replay ----
 
-// Steps that start now, from standard input. Those that are over make room.
-static void hear_steps(void) {
+// In replay, the controller sees all of frame N-1 before choosing the input and local replies
+// for N. Only its acknowledgment can advance the clock, even if it has no buttons to press.
+static bool hear_steps(void) {
     static char line[256];
     static size_t length;
-    char c;
-    // Asking first, because a standard input that does not wait would not wait for the shell either.
+    char go[32];
+    if (replay) {
+        if (dprintf(said, ".frame %d\n", frame) < 0) return false;
+        snprintf(go, sizeof go, ".go %d", frame);
+    }
     struct pollfd input = {.events = POLLIN};
-    while (!stopped && poll(&input, 1, 0) == 1 && read(0, &c, 1) == 1) {
-        if (c != '\n') { if (length < sizeof line - 1) line[length++] = c; continue; }
+    while (!stopped) {
+        char c;
+        if (poll(&input, 1, replay ? -1 : 0) != 1 || read(0, &c, 1) != 1) return !replay;
+        if (c != '\n') {
+            if (length < sizeof line - 1) line[length++] = c;
+            else if (replay) return false;
+            continue;
+        }
         line[length] = 0;
         length = 0;
         if (line[strspn(line, " \t\r")] == 0) continue;
+        if (replay && !strcmp(line, go)) return true;
         if (!strcmp(line, "net off") || !strcmp(line, "net on")) { net_off = line[5] == 'f'; continue; }
         int kept = 0;
         for (int i = 0; i < step_count; i++) if (steps[i].to >= frame) steps[kept++] = steps[i];
         step_count = kept;
         Step s = {.x = -1, .from = frame};
         if (step_count < 1024 && read_step(line, &s)) steps[step_count++] = s;
+        else if (replay) return false;
         else fprintf(stderr, "nds-emu: want KEY FRAMES, touch X Y FRAMES, offline FRAMES, shot, net off or net on, not: %s\n", line);
     }
+    return !replay;
 }
 
 // Wait until this frame's moment. A computer that fell behind does not run after the lost time.
@@ -200,7 +216,7 @@ static bool copy_card(void) {
 static int fail(const char *why) { fprintf(stderr, "nds-emu: %s\n", why); return 2; }
 
 int main(int argc, char **argv) {
-    if (argc < 4) return fail("usage: nds-emu ROM OUTDIR SECONDS [TEST|-] [SCRIPT], or live CARD");
+    if (argc < 4) return fail("usage: nds-emu ROM OUTDIR SECONDS [TEST|-] [SCRIPT], live CARD or replay CARD");
     out = argv[2];
     verbose = getenv("NDS_EMU_VERBOSE") != NULL;
     said = dup(1);
@@ -208,9 +224,13 @@ int main(int argc, char **argv) {
     if (!verbose && !freopen("/dev/null", "w", stdout)) return fail("no /dev/null");
     int limit = (int)(atof(argv[3]) * RATE);
     live = argc > 5 && !strcmp(argv[4], "live");
-    bool paced = live || getenv("NDS_EMU_PACE"); // as slow as a console, for real servers with clocks of their own
-    bool testing = argc > 4 && !live && strcmp(argv[4], "-");
-    if (argc > 5 && !live && !read_script(argv[5])) return 2;
+    replay = argc > 4 && !strcmp(argv[4], "replay");
+    if (replay && argc != 6) return fail("replay needs a card folder");
+    bool controlled = live || replay;
+    const char *pace = getenv("NDS_EMU_PACE");
+    bool paced = live || (pace && (!replay || !strcmp(pace, "1")));
+    bool testing = argc > 4 && !controlled && strcmp(argv[4], "-");
+    if (argc > 5 && !controlled && !read_script(argv[5])) return 2;
     char path[1024];
     snprintf(path, sizeof path, "%s/out.log", out);
     log_file = fopen(path, "w");
@@ -234,7 +254,7 @@ int main(int argc, char **argv) {
     folder = mkdtemp(card);
     if (!folder) return fail("no temporary folder");
 
-    if (live) {
+    if (controlled) {
         card_from = argv[5];
         FILE *f = fopen(argv[1], "rb");
         dsi = f && !fseek(f, 0x12, SEEK_SET) && fgetc(f) == 3; // it has another slot
@@ -251,12 +271,16 @@ int main(int argc, char **argv) {
     starting = 0;
     uint32_t shown = 0;
     int last = 0;
-    bool lost = false;
+    bool lost = false, disconnected = false;
     while (!stopped && frame < limit && box->state == EMU_RUNNING) {
         alarm(progress);
         if (paced) keep_pace();
-        if (live) hear_steps();
-        if (step_count || live) play_script();
+        if (controlled) {
+            waiting_for_input = replay;
+            if (!hear_steps()) { disconnected = true; break; }
+            waiting_for_input = 0;
+        }
+        if (step_count || controlled) play_script();
         run_frame();
         if ((lost = box_lost())) break;
         answer();
@@ -264,18 +288,19 @@ int main(int argc, char **argv) {
         for (int i = 0; i < step_count; i++)
             if (steps[i].shot && steps[i].from == frame) {
                 save_as("frame", frame);
-                if (live) dprintf(said, "saved frame-%d.png\n", frame);
+                if (controlled) dprintf(said, "saved frame-%d.png\n", frame);
             }
         frame++;
     }
     int state = box->state, code = box->code;
     if (state != EMU_RUNNING) for (int i = 0; i < 3; i++) run_frame(); // let the last picture show
-    if (!stopped) save_as("end", -1);
+    if (!stopped && !disconnected) save_as("end", -1);
     console_off();
     remove_folder(folder);
     fclose(log_file);
     alarm(0);
     if (stopped) return 128 + stopped;
+    if (disconnected) { fprintf(stderr, "nds-emu: expected input and .go %d from the replay controller\n", frame); return 1; }
     fprintf(stderr, "%.1f s on the DS, %u frames shown in %d\n", frame / RATE, shown, frame);
     if (lost) { fprintf(stderr, "crashed: the game wrote over the runtime's memory, as endless recursion does\n"); return 1; }
     if (state == EMU_ENDED) return code ? 1 : 0;

@@ -19,7 +19,8 @@ static bool verbose;       // say what the core says
 static int frame;          // frames the console has run
 static bool cut, news;     // whether the internet is cut off, and the core has yet to hear of it
 static bool dsi;           // the ROM has dsi = true
-static bool live;          // today's date, and a card from a folder
+static bool live;          // today's date and a real server
+static bool replay;        // a controller decides when to run the next frame
 
 // ---- the core's settings ----
 
@@ -39,9 +40,8 @@ static const char *const options[][2] = {
     {"melonds_network_mode", "indirect"}, {"melonds_firmware_wfc_dns", "10.64.64.2"},
 };
 
-// What `emu live` changes.
-static const char *const live_options[][2] = {
-    {"melonds_start_time_mode", "real"},
+// Read a copy of the controller's card. Only live games take their date from the host.
+static const char *const card_options[][2] = {
     {"melonds_homebrew_sync_sdcard_to_host", "enabled"}, {"melonds_dsi_sdcard_sync_sdcard_to_host", "enabled"}, // or it does not read the folder of the card
     {"melonds_mic_input", "noise"}, {"melonds_mic_input_active", "always"}, // HTTPS makes its keys from it
 };
@@ -87,8 +87,9 @@ static bool on_environment(unsigned what, void *data) {
         v->value = NULL;
         for (size_t i = 0; i < sizeof options / sizeof *options; i++)
             if (!strcmp(options[i][0], v->key)) v->value = options[i][1];
-        for (size_t i = 0; live && i < sizeof live_options / sizeof *live_options; i++)
-            if (!strcmp(live_options[i][0], v->key)) v->value = live_options[i][1];
+        for (size_t i = 0; (live || replay) && i < sizeof card_options / sizeof *card_options; i++)
+            if (!strcmp(card_options[i][0], v->key)) v->value = card_options[i][1];
+        if (live && !strcmp(v->key, "melonds_start_time_mode")) v->value = "real";
         // With this card in, the core says it opened the ROM from there, and a DSi's games would use it, not their own
         if (dsi && !strcmp(v->key, "melonds_homebrew_sdcard")) v->value = "disabled";
         if (cut && !strcmp(v->key, "melonds_network_mode")) v->value = "disabled";

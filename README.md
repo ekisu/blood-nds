@@ -252,6 +252,12 @@ A script plays the game: `blood-nds emu run 10 tests/start.txt`. Each line start
 "halfway" offline 600  # the same, from when the game writes this line with nds.Log.line
 ```
 
+### Playing by frame: `emu replay`
+
+`blood-nds emu replay CARD [SECONDS]` runs a game from a folder like the console's SD card. It starts at the fixed date of `emu run`. A controller reads the game's log and a line `.frame N` before each frame, starting at 0. Send any number of steps for that frame, then `.go N` on a line of its own. The steps are the ones of `emu live`: for example, `A 6` holds A for six frames and `shot` saves both screens after this frame. A local server can send its replies before the same `.go N`.
+
+Every frame is drawn. The emulator waits for the controller before advancing, and fails on EOF, a wrong frame number or a missing acknowledgment. `NDS_EMU_PACE=1` also holds replay to the console's speed, to check the same play at real pace. Use `emu live` for servers with a clock of their own.
+
 ### On the internet: `emu live`
 
 `blood-nds emu live CARD` runs the game at the console's own speed, with today's date, the internet and a copy of the folder CARD as its SD card. `emu live CARD 900` stops after 900 seconds. Standard input plays, one step to a line and without the frame: `A 10`, `touch 60 140 5`, `shot`, and `net off` or `net on` to cut the internet while the Wi-Fi stays joined. So a program can read what `nds.Log.line` writes and press keys in answer.
