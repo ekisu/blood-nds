@@ -140,6 +140,17 @@ echo "== self-test on a DSi"
 cp -r "$root/tests/selftest" "$tmp/selftest"; cd "$tmp/selftest"; rm -rf build .nds; echo 'dsi = true' >> nds.toml
 sed -i 's/^heap_kb = .*/heap_kb = 8192/' nds.toml # more than a DS has
 "$tool" test --rom
+# Its files are on its own SD card, not on that of a cartridge.
+cat > game/selftest.blood <<'END'
+namespace selftest
+pub fn main() -> u8 {
+    provide { nds.Console } {
+        let wrote = nds.Files.write("/here.txt", b"hello")
+        if wrote && nds.Files.read("sd:/here.txt") == .Some(b"hello".to_vec()) { 0u8 } else { 1u8 }
+    }
+}
+END
+"$tool" emu run 10
 echo "== the folder of a card, on a DS and on a DSi"
 "$tool" new "$tmp/card-game" --from "path:$root" > /dev/null; cd "$tmp/card-game"; rm game/*_tests.blood
 mkdir -p assets/files "$tmp/card/in"; printf rom > assets/files/mine; printf card > "$tmp/card/in/it"

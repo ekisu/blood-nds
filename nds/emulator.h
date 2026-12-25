@@ -18,7 +18,7 @@ static const char *folder; // where the core keeps its files, such as the SD car
 static bool verbose;       // say what the core says
 static int frame;          // frames the console has run
 static bool cut, news;     // whether the internet is cut off, and the core has yet to hear of it
-static bool dsi;           // the console is a DSi
+static bool dsi;           // the ROM has dsi = true
 static bool live;          // today's date and the internet, through this computer
 
 // ---- the core's settings ----
@@ -87,7 +87,7 @@ static bool on_environment(unsigned what, void *data) {
             if (!strcmp(options[i][0], v->key)) v->value = options[i][1];
         for (size_t i = 0; live && i < sizeof live_options / sizeof *live_options; i++)
             if (!strcmp(live_options[i][0], v->key)) v->value = live_options[i][1];
-        // With this card in, the core says that the ROM is there, and a DSi's game then looks for its files on it.
+        // With this card in, the core says it opened the ROM from there, and a DSi's games would use it, not their own
         if (dsi && !strcmp(v->key, "melonds_homebrew_sdcard")) v->value = "disabled";
         if (cut && !strcmp(v->key, "melonds_network_mode")) v->value = "disabled";
         return v->value != NULL;
@@ -219,15 +219,7 @@ static uint8_t *memory; // the DS's main memory
 static void (*run_frame)(void);
 #define CORE(type, name) ((type)dlsym(core, "retro_" name))
 
-// Whether a ROM opens only on a DSi, by its header. One for both consoles has 2 there, and runs on a DS.
-static bool needs_dsi(const char *path) {
-    FILE *f = fopen(path, "rb");
-    bool yes = f && fseek(f, 0x12, SEEK_SET) == 0 && fgetc(f) == 3;
-    if (f) fclose(f);
-    return yes;
-}
-
-// Turn on a console with this ROM in it. Returns what went wrong, or NULL.
+// Turn on a DS with this ROM in it. Returns what went wrong, or NULL.
 static const char *console_on(const char *core_path, const char *rom_path) {
     typedef struct { const char *path; const void *data; size_t size; const char *meta; } Game;
     if (!core && !(core = dlopen(core_path, RTLD_NOW))) return dlerror();
@@ -240,7 +232,7 @@ static const char *console_on(const char *core_path, const char *rom_path) {
     bool good = rom && fread(rom, 1, size, f) == size;
     fclose(f);
     if (!good) return "cannot read the ROM";
-    dsi = needs_dsi(rom_path);
+    dsi = size > 0x12 && ((unsigned char *)rom)[0x12] == 3; // 2, for both consoles, runs on a DS
     frame = shots = 0;
     held = 0;
     touching = false;

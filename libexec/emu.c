@@ -1,5 +1,5 @@
 // nds-emu ROM OUTDIR SECONDS [TEST|-] [SCRIPT] : run a ROM as fast as this computer can, without a window.
-// nds-emu ROM OUTDIR SECONDS live CARD : run it at a real console's pace, with today's date, the internet and a
+// nds-emu ROM OUTDIR SECONDS live CARD : run it at a real DS's pace, with today's date, the internet and a
 // copy of the folder CARD as its SD card. Standard input plays: the lines of a script without their FRAME.
 //
 // The game's log goes to standard output and its screens to OUTDIR. SECONDS is time on the console.
@@ -184,7 +184,9 @@ int main(int argc, char **argv) {
 
     if (live) {
         card_from = argv[5];
-        dsi = needs_dsi(argv[1]); // its card has a folder of its own
+        FILE *f = fopen(argv[1], "rb");
+        dsi = f && !fseek(f, 0x12, SEEK_SET) && fgetc(f) == 3; // it has another slot
+        if (f) fclose(f);
         if (!copy_card() || stopped) {
             remove_folder(folder);
             return stopped ? 128 + stopped : fail("cannot copy the folder of the SD card");
