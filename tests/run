@@ -293,13 +293,21 @@ namespace game
 pub fn main() -> u8 {
     provide { nds.Console } {
         nds.Log.line("a DSi: ${nds.Machine.is_dsi()}")
-        if nds.Files.read_part("nitro:/mine", 0u32, 9u32) == std.bytes.of_str("rom") && nds.Files.read_part("/in/it", 0u32, 9u32) == std.bytes.of_str("card") { 0u8 } else { 1u8 }
+        if nds.Files.read_part("nitro:/mine", 0u32, 9u32) != std.bytes.of_str("rom") { return 1u8 }
+        if nds.Files.read_part("/in/it", 0u32, 9u32) != std.bytes.of_str("card") { return 1u8 }
+        if nds.Files.read_part("/in/extra", 0u32, 9u32) == std.bytes.of_str("one") {
+            if !nds.Files.write("/in/it", b"changed") { return 1u8 }
+            nds.Log.line("changed")
+        }
+        0u8
     }
 }
 END
 says "a DSi: false" "$tool" emu live "$tmp/card" 20
+"$root/tests/replay" "$tmp/card"
 echo 'dsi = true' >> nds.toml
 says "a DSi: true" "$tool" emu live "$tmp/card" 20
+"$root/tests/replay" "$tmp/card"
 echo "== every feature on the DS"; cd "$root/tests/suite"; "$tool" test; "$tool" emu run
 "$root/tests/suite/against-dsi" build/emu
 grep -qF "the log keeps 100% %s %n %r0%" build/emu/out.log || { echo "the log changed a percent sign" >&2; exit 1; }
