@@ -241,31 +241,19 @@ test_here() {
   sync_packages
   # Blood test runs the rest even if it refused a test. Check the whole workspace, including *_tests.blood.
   blood check > /dev/null
+  rm -rf build/shots # even when the last test with a console has gone
   if grep -rqsF 'nds.Console.Emulated' --include='*.blood' --exclude-dir=.nds --exclude-dir=build .; then
     need_emu
     build_console
     export NDS_TEST_EMU=$BLOOD_NDS_EMU NDS_TEST_CONSOLE=$PWD/build/console/console.nds NDS_TEST_SHOTS=$PWD/build/shots
-    # With no arguments, the tests on an emulated DS run only when something they use has changed.
-    local common="" key="" names=() name status=0
-    if [ $# -eq 0 ] && [ -z "${BLOOD_NO_VERDICT_CACHE:-}" ]; then
-      common=$("$home/libexec/kept" common "$home")
-      mapfile -t names < <("$home/libexec/kept" others "$common")
-      if [ ${#names[@]} -gt 0 ]; then
-        echo "kept   ${names[0]} tests on an emulated DS passed before with all they use as it is now, and did not run"
-        for name in "${names[@]:1}"; do set -- "$@" -k "$name"; done
-        [ $# -eq 0 ] || blood test "$@"
-        return
-      fi
-      key=$("$home/libexec/kept" key "$common")
-    fi
-    rm -rf build/shots; mkdir -p build/shots
+    mkdir -p build/shots
     cards=$(mktemp -d); trap 'rm -rf "$cards"' EXIT
     export NDS_TEST_CARDS=$cards
-    blood test "$@" || status=$?
-    if [ "$status" -eq 0 ] && [ -n "$key" ] && [ "$common" = "$("$home/libexec/kept" common "$home")" ]; then
-      "$home/libexec/kept" save "$common" "$key"
+    # A test asked for by name runs even when the emulated DS has seen it before.
+    if [ $# -eq 0 ] && [ -z "${BLOOD_NO_VERDICT_CACHE:-}" ]; then
+      "$home/libexec/kept" run "$home"
+      return
     fi
-    return "$status"
   fi
   blood test "$@"
 }

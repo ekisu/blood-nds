@@ -2,9 +2,7 @@
 # Which tests need not run again.
 #   kept common ROOT              the digest of what decides a test and Blood does not see
 #   kept console ROOT             the digest of what builds the console ROM
-#   kept key COMMON               the key of the tests on nds.Console.Emulated, or nothing
-#   kept others COMMON            when those tests are kept: how many they are, then the names of all others
-#   kept save COMMON KEY          keep them, after they passed; KEY is what `key` said before
+#   kept run ROOT                 run the game's tests here, keeping those on nds.Console.Emulated
 #   kept keys COMMON              the key and name of each test, for romtests
 #
 # Blood remembers the tests that passed, but not those that call C or keep a state, so it runs the ones on
@@ -16,7 +14,7 @@ use strict;
 use warnings;
 use Digest::SHA 'sha256_hex';
 use File::Find 'find';
-use File::Path qw(make_path remove_tree);
+use JSON::PP 'decode_json';
 use FindBin;
 use lib $FindBin::Bin;
 use Verdicts;
@@ -60,53 +58,150 @@ sub common {
     $sha->hexdigest;
 }
 
-# The key of each test by name, or only of those that reach a definition. Nothing when Blood cannot say.
+# A listing is also the receipt to compare again after the run.
+sub query {
+    open my $in, '-|', 'blood', @_, '--json' or return;
+    my $said = do { local $/; <$in> };
+    close $in or return;
+    $said;
+}
+
+# The key of each test by name. Ask for the whole list: a new test must run too.
 sub tests {
-    my ($common, @reached) = @_;
-    open my $in, '-|', 'blood', 'test', '--list', '--json', (@reached ? ('--all-reaching', @reached) : ()) or return;
-    my ($said) = grep { /^\{.*"choices":\[/ } <$in>;
-    my $ok = close $in;
+    my ($common, $said) = @_;
     return unless $said;
-    return {} if $said =~ /"refusals":\[\{"name":"","why":"no matching tests"\}\]/; # an unknown name says another thing
-    return if !$ok || $said !~ /"refusals":\[\]/;
-    my ($compiler) = $said =~ /"compiler_hash":"([0-9a-f]+)"/ or return;
+    my $list = decode_json($said);
+    my $compiler = $list->{compiler_hash};
+    my $choices = $list->{choices};
+    return unless $list->{ok} && $list->{listing} && $list->{scope} eq 'Workspace' && $compiler =~ /^[0-9a-f]{64}$/
+        && ref $choices eq 'ARRAY' && @$choices && @$choices == $list->{listed} && @$choices == $list->{picked}
+        && !$list->{omitted} && ref $list->{refusals} eq 'ARRAY' && !@{$list->{refusals}};
     my %keys;
-    my $count = () = $said =~ /"cone":/g;
-    while ($said =~ /\{"name":"((?:[^"\\]|\\.)*)","id":"[^"]*","depth":\d+,"reason":"\w+","cone":"([0-9a-f]{64})"/g) {
-        my ($name, $cone) = ($1, $2);
-        return if $name =~ /\\[^"\\]/;
-        $name =~ s/\\(.)/$1/g;
+    for my $test (@$choices) {
+        my ($name, $cone) = @$test{qw(name cone)};
+        return unless length($name) && $name !~ /[\0\r\n\t]/ && $cone =~ /^[0-9a-f]{64}$/;
+        utf8::encode($name);
+        return if exists $keys{$name};
         $keys{$name} = sha256_hex(join "\0", $common, $compiler, $cone, $name);
     }
-    keys %keys == $count ? \%keys : undef;
+    \%keys;
 }
 
+# Blood can walk back from several definitions at once. Ask for every kind of edge, to
+# any depth: a test may have a helper that reads a file, or a bundle that gives it one.
 sub emulated {
-    my ($common) = @_;
-    my $keys = tests($common, 'nds.Console.Emulated') or return;
-    %$keys ? ($keys, sha256_hex(join "\0", map { $keys->{$_} } sort keys %$keys)) : ();
+    my ($keys) = @_;
+    my $console = 'nds.Console.Emulated';
+    my @targets = ($console, map { "std.sys.$_" } qw(SystemFs SystemProcess SystemEnv Net.Live));
+    my $said = query('show', '--callers', '--all', @targets) or return;
+    my $reply = decode_json($said);
+    my $items = $reply->{items};
+    return unless $reply->{ok} && ref $items eq 'ARRAY' && @$items == @targets && $reply->{count} == @targets;
+    my (%on_ds, %reads);
+    for my $item (@$items) {
+        my $target = shift @targets;
+        my $callers = $item->{callers};
+        return unless $item->{target} eq $target && $item->{binding} eq $target
+            && $item->{mode} eq 'all' && $item->{edges} eq 'all'
+            && ref $callers eq 'ARRAY' && @$callers && @$callers == $item->{count};
+        # All four system layers belong to Host. An empty or partial walk is no proof.
+        return unless $target eq $console || grep { $_->{name} eq 'std.sys.Host' } @$callers;
+        for my $caller (@$callers) {
+            my $name = $caller->{name};
+            return unless length($name) && $name eq $caller->{binding} && length($caller->{file}) && length($caller->{kind});
+            utf8::encode($name);
+            if ($caller->{kind} eq 'test') {
+                if ($target eq $console) { $on_ds{$name} = 1 }
+                else { $reads{$name} = 1 }
+            } elsif ($caller->{file} !~ m{^std/} || $caller->{line}) {
+                # `show` follows source uses. Do not infer the absence of an implicit
+                # call through, for example, an impl chosen by the type checker.
+                return if $target eq $console || $caller->{kind} ne 'fn';
+            }
+        }
+    }
+    return if grep { !exists $keys->{$_} || $reads{$_} } keys %on_ds;
+    sort keys %on_ds;
 }
 
-my ($what, $common, $before) = @ARGV;
-if ($what eq 'common' || $what eq 'console') { print common($common, $what eq 'console'), "\n" }
-elsif ($what eq 'key') { my (undef, $key) = emulated($common); print "$key\n" if $key }
-elsif ($what eq 'others') {
-    my ($keys, $key) = emulated($common) or exit 1;
-    my $all = tests($common) or exit 1;
-    my $lock = Verdicts::lock() or exit 1;
+sub group {
+    my ($keys, @names) = @_;
+    'emulated-' . sha256_hex(join "\0", @$keys{@names});
+}
+
+sub all { exec 'blood', 'test' or die "cannot run blood test: $!" }
+
+# A hint for the next edit. It can only suggest a group to look up: each test still
+# needs its current key, and every other name in Blood's current list still runs.
+my $hint = 'build/console/kept';
+sub previous {
+    my ($keys) = @_;
+    open my $in, '<', $hint or return;
+    chomp(my @names = <$in>);
+    return unless @names && shift(@names) eq sha256_hex(join "\0", sort keys %$keys);
+    return if grep { !exists $keys->{$_} } @names;
+    @names;
+}
+
+sub restore {
+    my ($keys, @names) = @_;
+    return unless @names;
+    my %others = %$keys;
+    delete @others{@names};
+    # Even --exact accepts a dot-delimited suffix. Do not run a kept test twice.
+    for my $name (@names) {
+        while ($name =~ /\./g) { all() if $others{substr $name, pos $name} }
+    }
+    my $lock = Verdicts::lock() or all();
     Verdicts::prune();
-    remove_tree('build/shots');
-    make_path('build/shots');
-    Verdicts::restore("emulated-$key", 'build/shots/') or exit 1;
-    print scalar(keys %$keys), "\n", map { "$_\n" } grep { !$keys->{$_} } sort keys %$all;
+    my $restored = eval { Verdicts::restore(group($keys, @names), 'build/shots/') };
+    if ($@) { unlink glob 'build/shots/*.png'; all() }
+    return unless $restored;
+    [sort keys %others];
 }
-elsif ($what eq 'save') {
-    my ($keys, $key) = emulated($common) or exit;
-    exit if $key ne $before; # the code changed meanwhile
-    my $readers = tests($common, map { "std.sys.$_" } qw(SystemFs SystemProcess SystemEnv Net.Live)) or exit;
-    exit if grep { $readers->{$_} } keys %$keys;
-    my $lock = Verdicts::lock() or exit;
-    Verdicts::save("emulated-$key", 'build/shots/');
+
+sub run {
+    my ($root) = @_;
+    my $common = common($root);
+    my $list = query('test', '--list');
+    my $keys = eval { tests($common, $list) } or all();
+    my @names = previous($keys);
+    my $others = restore($keys, @names);
+    unless ($others) {
+        @names = eval { emulated($keys) } or all();
+        $others = restore($keys, @names);
+    }
+    my $status = 0;
+    if ($others) {
+        print "kept   ", scalar @names, " tests on an emulated DS passed before with all they use as it is now, and did not run\n";
+        $status = system('blood', 'test', '--exact', map { ('-k', $_) } @$others) if @$others;
+    } else {
+        $status = system('blood', 'test');
+    }
+    die "cannot run blood test: $!" if $status == -1;
+    exit(128 + ($status & 127)) if $status & 127;
+    # Blood remembers the listing itself. If an editor changed any input during the
+    # run, do not publish or return the old result, even if only other tests ran.
+    if ((query('test', '--list') // '') ne $list || common($root) ne $common) {
+        warn "blood-nds: inputs changed during the run; running all tests again\n";
+        $ENV{BLOOD_NO_VERDICT_CACHE} = 1;
+        exec "$root/bin/blood-nds", 'test' or die "cannot repeat the tests: $!";
+    }
+    exit($status >> 8) if $status;
+    unless ($others) {
+        my $lock = Verdicts::lock() or return;
+        Verdicts::save(group($keys, @names), 'build/shots/');
+    }
+    if (open my $out, '>', $hint) {
+        print $out sha256_hex(join "\0", sort keys %$keys), "\n", map { "$_\n" } @names;
+    }
 }
-elsif ($what eq 'keys') { my $all = tests($common) or exit; print map { "$all->{$_}\t$_\n" } sort keys %$all }
-else { die "usage: kept common|key|others|save|keys ...\n" }
+
+my ($what, $common) = @ARGV;
+if ($what eq 'common' || $what eq 'console') { print common($common, $what eq 'console'), "\n" }
+elsif ($what eq 'run') { run($common) }
+elsif ($what eq 'keys') {
+    my $all = eval { tests($common, query('test', '--list')) } or exit;
+    print map { "$all->{$_}\t$_\n" } sort keys %$all;
+}
+else { die "usage: kept common|console|run|keys ...\n" }
