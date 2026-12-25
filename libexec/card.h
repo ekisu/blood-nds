@@ -140,7 +140,9 @@ static bool card_key(const char *rom_path, const char *base, const char *sparse,
         EVP_DigestUpdate(hash, &dsi, sizeof dsi);
     if (ok && !dsi) {
         struct stat s;
-        ok = !stat(rom_path, &s) && EVP_DigestUpdate(hash, rom_path, strlen(rom_path) + 1) &&
+        const char *name = strrchr(rom_path, '/');
+        name = name ? name + 1 : rom_path;
+        ok = !stat(rom_path, &s) && EVP_DigestUpdate(hash, name, strlen(name) + 1) &&
             hash_file(hash, rom_path, s.st_size);
     }
     char *roots[] = {(char *)base, NULL};
