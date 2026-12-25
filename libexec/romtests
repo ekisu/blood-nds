@@ -64,7 +64,8 @@ sub make {
                         : $body =~ /\bnds\.Console\.Emulated\b/ ? 'it has an emulated DS of its own' : undef;
                     if ($why) { push @skipped, "$name ($where): $why"; $made .= "\n" x ($body =~ tr/\n//); next }
                     my $fn = 'nds_rom_test_' . @tests;
-                    $made .= "pub fn $fn(" . ($seeded ? 'seed: u64' : '') . ") {$body";
+                    # Inside main, the locals of small tests would take its stack from every other test.
+                    $made .= "\@inline(never) pub fn $fn(" . ($seeded ? 'seed: u64' : '') . ") {$body";
                     my $go = $call->($fn);
                     push @tests, [$name, $where, $seeded ? "for seed in 0u64..8u64 { $go(seed) }" : "$go()"];
                 }
