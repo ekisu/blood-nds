@@ -1,0 +1,33 @@
+/// A game that takes all the memory malloc has, and then most of the stack. Neither may reach the other.
+/// Returns 0 when what was in malloc's memory is still there.
+namespace memory
+
+pub extern service Memory {
+    fn fast() -> u32 = "memory_fast";
+    fn fill() -> u32 = "memory_fill";
+    fn wrong() -> u32 = "memory_wrong";
+}
+
+@inline(never)
+priv fn deep(left: u32) -> u32 {
+    let room: [u32; 256] = [left; 256]
+    let below = if left > 0u32 { deep(left - 1u32) } else { 0u32 }
+    room[(below % 256u32).to_u64()] = below + 1u32
+    let sum = 0u32
+    for n in room { sum = sum.wrapping_add(n) }
+    sum
+}
+
+pub fn main() -> u8 {
+    provide { nds.Console, Memory } {
+        if Memory.fast() != 179700u32 { nds.Log.line("fast memory is wrong"); return 1u8 }
+        let filled = Memory.fill()
+        for _ in 0..3 { let _ = nds.Frame.next() }
+        let sum = deep(10u32)
+        for _ in 0..3 { let _ = nds.Frame.next() }
+        let wrong = Memory.wrong()
+        let used = nds.Machine.stack_used()
+        nds.Log.line("filled $filled KB, then used $used bytes of stack (sum $sum): $wrong words wrong")
+        if wrong == 0u32 && filled > 1000u32 && used > 20000u32 { 0u8 } else { 1u8 }
+    }
+}

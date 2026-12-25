@@ -195,6 +195,8 @@ pub fn main() -> u8 {
 
 `game/package.blood` lists the names: `ffi: Ffi { symbols: ["mygame_sum"] }`. Start them with your game's, so they do not clash with the console's. Blood does not check C: a wrong pointer can corrupt anything, and code that sets up video, sound or interrupts by itself can get in the way of `nds`.
 
+Data marked `DTCM_DATA` or `DTCM_BSS` goes to the fast memory that the stack also uses. There are about 500 bytes for a game. With more, the fast part of the stack is 2 KB smaller, or 6 KB, and up to about 6,600 bytes fit.
+
 ## On an emulated DS
 
 `blood-nds` has a DS without a window, which runs as fast as your computer can: often 8 to 12 times faster than the console. There are three ways to use it.
@@ -287,7 +289,7 @@ The lab has no password. Anyone on your network can read and write `/lab` on the
 - 3D textures share 128 KB. A pixel takes 2 bits with up to 3 colors, 4 with 15, 8 with 255 and 16 with more.
 - No local multiplayer between consoles, and no slot-2 accessories such as the Rumble Pak.
 - A DS joins only open and WEP networks. A DSi also joins WPA2.
-- The stack has 27 KB, or 64 KB with `ui = true`. The first 11 KB are fast memory and the rest is main memory, so a game that keeps its frame within 11 KB is faster. Past the end, the game stops with `stack overflow`. `nds.Machine.stack_used` tells how deep it has been. HTTPS has 32 KB of its own, and the log says `https stack used` when it goes deeper than before.
+- The stack has 27 KB, or 64 KB with `ui = true`. The first 11 KB are fast memory and the rest is main memory, so a game that keeps its frame within 11 KB is faster. Past the end, the next frame, or the end of the program, stops the game with `stack overflow`. Before that the program goes on with memory it wrote over, so endless recursion hangs or crashes in another way instead. `nds.Machine.stack_used` tells how deep it has been. HTTPS has 32 KB of its own, and the log says `https stack used` when it goes deeper than before.
 - What fills a stack is large locals, such as arrays and structs with many fields, more than recursion: LLVM puts a function that is called once inside its caller, which then holds the locals of all of them at the same time. Mark what sets the game up, and each big part of a frame, with `@inline(never)`. Data in `Vec` and `str` lives in the heap (`heap_kb`).
 - The DS has no floating point unit. Use integers, like the 1/256 pixels in `examples/breakout/game/rules.blood`.
 - In hot loops, a `u32` counter is faster than `u64`.

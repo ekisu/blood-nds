@@ -69,9 +69,20 @@ for p in $waiting; do wait "$p" || failed=1; done
 [ -z "${failed:-}" ] || exit 1
 [ -z "$cache" ] || find "$cache" -type f -mtime +30 -delete 2>/dev/null || true
 
-wrap=
-[ "$1" = lab ] || wrap="-Wl,--wrap=fatInitLookupCache,--wrap=wifi_lwip_init,--wrap=sys_mark_tcpip_thread" # see device.c and net.c
-# shellcheck disable=SC2086 # flags, objects and pack are lists
-"$gcc" $flags $objects -L"$sdk/libs/libnds/lib" -L"$sdk/libs/dswifi/lib" -L"$sdk/libs/maxmod/lib" \
-  -Wl,--gc-sections $wrap -Wl,--defsym=__dtcm_data_size=2048 -Wl,--start-group -ldswifi9 -lmm9 -lnds9 -lc -Wl,--end-group -o "$1.elf"
+wrap="-Wl,--wrap=wifi_lwip_init,--wrap=sys_mark_tcpip_thread" # see wifi.h
+[ "$1" = lab ] || wrap="$wrap,--wrap=fatInitLookupCache" # see device.c
+# Fast memory holds data and, in what is left, the stack. The runtime's data fits in the first size, and
+# the others are for a game's own C.
+link() {
+  # shellcheck disable=SC2086 # flags and objects are lists
+  "$gcc" $flags $objects -L"$sdk/libs/libnds/lib" -L"$sdk/libs/dswifi/lib" -L"$sdk/libs/maxmod/lib" \
+    -Wl,--gc-sections $wrap -Wl,--defsym=__dtcm_data_size="$1" -Wl,--start-group -ldswifi9 -lmm9 -lnds9 -lc -Wl,--end-group -o "$2.elf" 2> objects/link.said
+}
+for data in 2048 4096 8192; do
+  if link $data "$1"; then linked=1; break; fi
+  grep -q 'DTCM data overflow' objects/link.said || break
+done
+cat objects/link.said >&2
+[ -n "${linked:-}" ] || exit 1
+# shellcheck disable=SC2086 # pack is a list
 "$sdk/tools/ndstool/ndstool" -c "$1.nds" -9 "$1.elf" -7 "$arm7" -b "$icon" "$banner" $pack > /dev/null

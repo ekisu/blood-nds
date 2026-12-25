@@ -17,9 +17,17 @@
 
 extern int blood_main(int argc, char **argv, char **envp);
 
-// Blood's allocator owns [__heap_base, nds_mem_pages() * 64 KiB).
-__attribute__((aligned(65536))) u8 __heap_base[NDS_HEAP_KB * 1024];
-u32 nds_mem_pages(void) { return ((u32)__heap_base + sizeof(__heap_base)) >> 16; }
+// Blood's allocator owns [__heap_base, nds_mem_pages() * 64 KiB). A stack made with NDS_STACK_KB comes right
+// after it, so that going past its end reaches the last of the program's own heap, which is seldom in use, and
+// not what the runtime needs to say so.
+#ifdef NDS_STACK_KB
+#define STACK_BYTES (NDS_STACK_KB * 1024)
+#else
+#define STACK_BYTES 0
+#endif
+#define HEAP_BYTES (NDS_HEAP_KB * 1024)
+__attribute__((aligned(65536))) u8 __heap_base[HEAP_BYTES + STACK_BYTES];
+u32 nds_mem_pages(void) { return ((u32)__heap_base + HEAP_BYTES) >> 16; }
 
 static u32 pressed, touch_word;
 static vu32 quiet; // frames since the program last showed a sign of life
@@ -182,21 +190,22 @@ _Noreturn void nds_trap(const Trap *t) {
 // ---- the stack ----
 
 // The program's stack is what is left of the 16 KB of fast memory, 11.4 KB, and goes on below it in SPILL
-// bytes of main memory. BlocksDS leaves that place for this: the ARM7's half megabyte on a DS, of
-// which it uses the start, and past everything on a DSi. It is slower, and on a DS it has no cache. With
-// NDS_STACK_KB the program has a stack of its own instead, all in main memory.
+// bytes of main memory. Those are the last ones malloc would give out, on a DS and on a DSi, so main takes
+// them from it first. They are slower, and on a DS they have no cache. With NDS_STACK_KB the program has a
+// stack of its own instead, all in main memory.
 // Going past the end writes over other data without a word, so what is free is marked. The marks tell how
 // deep the program has been, and the last ones are looked at in every frame.
 extern u32 __sp_usr[];
 #ifdef NDS_STACK_KB
-static u32 stack[NDS_STACK_KB * 256] __attribute__((aligned(32)));
-#define STACK_END stack
-#define STACK_TOP (stack + NDS_STACK_KB * 256)
+#define STACK_END ((u32 *)(__heap_base + HEAP_BYTES))
+#define STACK_TOP (STACK_END + STACK_BYTES / 4)
+static bool take_stack(void) { return true; }
 #else
 #define SPILL 16384
 #define DTCM 0x02FF4000 // __dtcm_start
 #define STACK_END ((u32 *)(DTCM - SPILL))
 #define STACK_TOP __sp_usr
+static bool take_stack(void) { return reduceHeapSize(SPILL) == 0; } // fails when malloc already gave some of it out
 #endif
 __attribute__((noinline)) static void mark_stack(void) {
     vu32 *end = STACK_TOP;
@@ -279,7 +288,7 @@ __attribute__((naked, noipa)) static int run_on(void *top, int argc, char **argv
 static int run_program(int argc, char **argv) {
     int code = run_on(STACK_TOP, argc, argv);
     char how[48];
-    snprintf(how, sizeof(how), "stack used %lu of %lu", nds_stack_used(), (u32)sizeof(stack));
+    snprintf(how, sizeof(how), "stack used %lu of %lu", nds_stack_used(), (u32)STACK_BYTES);
     nds_log((const u8 *)how, strlen(how));
     return code;
 }
@@ -287,6 +296,7 @@ static int run_program(int argc, char **argv) {
 static int run_program(int argc, char **argv) { return blood_main(argc, argv, NULL); }
 #endif
 int main(int argc, char **argv) {
+    bool stack_ours = take_stack(); // before anything uses malloc
     defaultExceptionHandler();
     if (isDSiMode()) setCpuClock(NDS_DSI); // loaders leave it either way
     video_init();
@@ -296,6 +306,7 @@ int main(int argc, char **argv) {
 #else
     irqSet(IRQ_VBLANK, video_vblank);
 #endif
+    if (!stack_ours) stop("out of memory", "no room for the stack: use less\n before the program starts");
     mark_stack();
     int code = run_program(argc, argv);
     check_stack();

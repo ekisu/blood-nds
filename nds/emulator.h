@@ -199,10 +199,12 @@ static void answer(void) {
     box->ask = 0;
 }
 
+static const uint32_t box_magic[4] = EMU_MAGIC;
+// A program that ran far past its stack or a list in C may have written over the box. Then nothing in it holds.
+static bool box_lost(void) { return box->state > EMU_CRASHED || memcmp(box->magic, box_magic, sizeof box_magic) != 0; }
 static EmuBox *find_box(uint8_t *memory, size_t size) {
-    static const uint32_t magic[4] = EMU_MAGIC;
     for (size_t at = 0; memory && at + sizeof(EmuBox) <= size; at += 4)
-        if (!memcmp(memory + at, magic, sizeof magic)) return (EmuBox *)(memory + at);
+        if (!memcmp(memory + at, box_magic, sizeof box_magic)) return (EmuBox *)(memory + at);
     return NULL;
 }
 

@@ -37,9 +37,22 @@ must_fail() { # WHAT IT SAYS, THEN THE COMMAND
 must_fail "wrong_tests.blood:3" "$tool" test -k "wrong color"
 must_fail "assertion failed in game" "$tool" test --rom -k "wrong sum"
 must_fail "stack overflow" "$tool" test --rom -k "too deep"
+# With ui the stack is another one, and what an overflow reaches must not be what tells of it.
+echo 'ui = true' >> nds.toml
+cat >> game/wrong_tests.blood <<'END'
+test "too deep by 1" { provide { nds.Fake([]) } { assert deep(31u32) != 7u32 } }
+test "too deep by 2" { provide { nds.Fake([]) } { assert deep(32u32) != 7u32 } }
+test "too deep by 4" { provide { nds.Fake([]) } { assert deep(34u32) != 7u32 } }
+test "too deep by 10" { provide { nds.Fake([]) } { assert deep(40u32) != 7u32 } }
+END
+must_fail "crash: stack overflow" "$tool" test --rom -k "too deep by"
+[ "$(grep -c "crash: stack overflow" "$tmp/said")" = 4 ] || { cat "$tmp/said" >&2; exit 1; }
+echo 'test "far too deep" { provide { nds.Fake([]) } { assert deep(100000u32) != 7u32 } }' >> game/wrong_tests.blood
+must_fail "0 passed, 1 failed" "$tool" test --rom -k "far too deep"
 must_fail "run this test with .blood-nds test" blood test -k "wrong color"
 echo "== self-test on the DS"; cd "$root/tests/selftest"; "$tool" test; "$tool" test --rom
 echo "== a ROM in many parts on the card"; cd "$root/tests/parts"; "$tool" emu run 600
+echo "== all of malloc in use"; cd "$root/tests/memory"; "$tool" emu run 20
 echo "== every feature on the DS"; cd "$root/tests/suite"; "$tool" test; "$tool" emu run
 "$root/tests/suite/against-dsi" build/emu
 grep -qF "the log keeps 100% %s %n %r0%" build/emu/out.log || { echo "the log changed a percent sign" >&2; exit 1; }

@@ -1,7 +1,4 @@
-// Whether Wi-Fi still works. DSWifi says "associated" for good once a connection was made: it does
-// not notice a router that dropped the console, or one that no longer understands it after changing
-// its keys. So ping the router every few seconds. That also keeps routers from dropping a console
-// that says nothing.
+// Wi-Fi for games (net.c) and the lab app (lab.c): starting it, and whether it still works.
 #pragma once
 #include <dswifi9.h>
 #include <netinet/in.h>
@@ -15,6 +12,26 @@
 #define WIFI_ASK_FRAMES 480 // 8 seconds
 #define WIFI_MISSES 4
 
+// DSWifi 2.1.0 starts lwIP's thread and then adds the network without lwIP's lock. When the thread
+// runs before that is done, lwIP's own check stops the console, and it was so in most sign-ins of one
+// game. So link.sh has both come here, and the thread waits for the end of it. Look at wifi_lwip_init in
+// DSWifi when BlocksDS changes.
+static volatile bool lwip_ready;
+int __real_wifi_lwip_init(void);
+int __wrap_wifi_lwip_init(void) {
+    int result = __real_wifi_lwip_init();
+    lwip_ready = true;
+    return result;
+}
+void __real_sys_mark_tcpip_thread(void);
+void __wrap_sys_mark_tcpip_thread(void) {
+    while (!lwip_ready) cothread_yield_irq(IRQ_VBLANK);
+    __real_sys_mark_tcpip_thread();
+}
+
+// DSWifi says "associated" for good once a connection was made: it does not notice a router that
+// dropped the console, or one that no longer understands it after changing its keys. So ping the
+// router every few seconds. That also keeps routers from dropping a console that says nothing.
 typedef struct { int fd; u32 frames, misses; bool open, heard; u16 turn; } WifiWatch;
 
 static void wifi_watch_end(WifiWatch *w) {

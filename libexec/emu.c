@@ -9,6 +9,7 @@
 #include "emulator.h"
 
 #include <fcntl.h>
+#include <poll.h>
 #include <signal.h>
 #include <strings.h>
 #include <sys/stat.h>
@@ -97,14 +98,16 @@ static void hear_steps(void) {
     static char line[256];
     static size_t length;
     char c;
-    while (!stopped && read(0, &c, 1) == 1) {
+    // Asking first, because a standard input that does not wait would not wait for the shell either.
+    struct pollfd input = {.events = POLLIN};
+    while (!stopped && poll(&input, 1, 0) == 1 && read(0, &c, 1) == 1) {
         if (c != '\n') { if (length < sizeof line - 1) line[length++] = c; continue; }
         line[length] = 0;
         length = 0;
         if (line[strspn(line, " \t\r")] == 0) continue;
         if (!strcmp(line, "net off") || !strcmp(line, "net on")) { cut = line[5] == 'f'; news = true; continue; }
         int kept = 0;
-        for (int i = 0; i < step_count; i++) if (steps[i].to > frame) steps[kept++] = steps[i];
+        for (int i = 0; i < step_count; i++) if (steps[i].to >= frame) steps[kept++] = steps[i];
         step_count = kept;
         Step s = {.x = -1, .from = frame};
         if (step_count < 1024 && read_step(line, &s)) steps[step_count++] = s;
@@ -136,6 +139,11 @@ static int copy_one(const char *path, const struct stat *s, int kind, struct FTW
     off_t left = s->st_size;
     while (!stopped && from >= 0 && into >= 0 && left > 0) {
         ssize_t n = copy_file_range(from, NULL, into, NULL, left, 0);
+        if (n < 0) { // not every pair of file systems can
+            char part[65536];
+            n = read(from, part, sizeof part);
+            if (n > 0 && write(into, part, n) != n) break;
+        }
         if (n <= 0) break;
         left -= n;
     }
@@ -176,7 +184,6 @@ int main(int argc, char **argv) {
 
     if (live) {
         card_from = argv[5];
-        fcntl(0, F_SETFL, fcntl(0, F_GETFL) | O_NONBLOCK);
         if (!copy_card() || stopped) {
             remove_folder(folder);
             return stopped ? 128 + stopped : fail("cannot copy the folder of the SD card");
@@ -188,10 +195,12 @@ int main(int argc, char **argv) {
 
     uint32_t shown = 0;
     int last = 0;
+    bool lost = false;
     while (!stopped && frame < limit && box->state == EMU_RUNNING) {
         if (live) { keep_pace(); hear_steps(); }
         if (step_count || live) play_script();
         run_frame();
+        if ((lost = box_lost())) break;
         answer();
         if (box->frames != shown) { shown = box->frames; last = frame; }
         for (int i = 0; i < step_count; i++)
@@ -209,6 +218,7 @@ int main(int argc, char **argv) {
     fclose(log_file);
     if (stopped) return 128 + stopped;
     fprintf(stderr, "%.1f s on the DS, %u frames shown in %d\n", frame / RATE, shown, frame);
+    if (lost) { fprintf(stderr, "crashed: the game wrote over the runtime's memory, as endless recursion does\n"); return 1; }
     if (state == EMU_ENDED) return code ? 1 : 0;
     if (state == EMU_CRASHED) return 1;
     if (testing) { fprintf(stderr, "ran out of time\n"); return 3; }
