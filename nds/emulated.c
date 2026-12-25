@@ -18,7 +18,7 @@ static _Noreturn void give_up(const char *why) {
 }
 static void game_said(const char *line) { fprintf(stderr, "%s\n", line); }
 static void keep_shot(int number) {
-    const char *shots_folder = getenv("BLOOD_NDS_SHOTS");
+    const char *shots_folder = getenv("NDS_TEST_SHOTS");
     char path[1024];
     snprintf(path, sizeof path, "%s/%d-%d.png", shots_folder ? shots_folder : ".", (int)getpid(), number);
     if (save_screen(path)) fprintf(stderr, "saved %s\n", path);
@@ -93,7 +93,7 @@ void nds_canvas_paste(uint32_t screen, const uint16_t *from, size_t count, int32
 
 uint32_t nds_emu_on(void) {
     static char path[1024], temporary[1024];
-    const char *emulator = getenv("BLOOD_NDS_EMU"), *rom_path = getenv("BLOOD_NDS_CONSOLE"), *cards = getenv("NDS_TEST_CARDS");
+    const char *emulator = getenv("NDS_TEST_EMU"), *rom_path = getenv("NDS_TEST_CONSOLE"), *cards = getenv("NDS_TEST_CARDS");
     if (!emulator || !rom_path || !cards) give_up("run this test with `blood-nds test`, which builds the ROM it needs");
     if (box) give_up("one test cannot have two at a time");
     verbose = getenv("NDS_EMU_VERBOSE") != NULL;

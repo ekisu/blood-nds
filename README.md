@@ -258,7 +258,7 @@ The console finds an open network already in its settings, and this computer pas
 
 ### Tests that passed before
 
-Blood remembers the tests that passed and does not run them again until code they reach changes. `blood-nds` does the same for those on `nds.Console.Emulated` and in the ROM. It also counts itself, `nds.toml`, `assets/`, `c/` and the `BLOOD_*` variables, and says how many it kept. A test named with `-k` always runs, and `BLOOD_NO_VERDICT_CACHE=1` runs all of them: do that before a release. On this computer, tests that read files, the environment or the network run every time, and so do those that use `dbg` or `nds.Fake`. Keep them short: `--slowest 10` shows which are not.
+Blood remembers the tests that passed and does not run them again until code they reach changes. `blood-nds` does the same for those on `nds.Console.Emulated` and in the ROM. It counts the test tools, runtime, emulator, compiler, settings, `assets/` and `c/`, and says how many it kept. Another checkout can reuse those results and their pictures. Blood can give the same code a different digest when one checkout has seen earlier versions of it. Then those tests run again. Blood 0.0.21 keeps its own results in `.blood/`, so the other tests still run the first time there. A test named with `-k` always runs, and `BLOOD_NO_VERDICT_CACHE=1` runs all of them: do that before a release. On this computer, tests that read files, the environment or the network run every time, and so do those that use `dbg` or `nds.Fake`. Keep them short: `--slowest 10` shows which are not.
 
 ### What it cannot tell
 
@@ -327,7 +327,7 @@ The lab has no password. Anyone on your network can read ROMs and results in `/l
 
 Blood has no 32-bit ARM target. It does have wasm32, whose LLVM IR already has 32-bit pointers. `libexec/lower` rewrites the wasm parts of that IR and hands it to LLVM's ARM backend; no WebAssembly is involved. The C in `runtime/` boots the console and implements the services over libnds, Maxmod and DSWifi; what a game does not use is left out of its ROM.
 
-Compiled C is kept in `~/.cache/blood-nds` for all your games, and removed after 30 days without use. Deleting the folder is safe.
+All your games share `$XDG_CACHE_HOME/blood-nds` (by default `~/.cache/blood-nds`). Compiled C is removed after 30 days without use, test results after 7. Deleting the folder is safe.
 
 The rewrite edits text the compiler prints, so blood-nds accepts one Blood version. To move to a new one, change it in `bin/blood-nds`, `flake.nix` and every `workspace.blood`, then run `tests/run`.
 

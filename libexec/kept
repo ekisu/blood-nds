@@ -1,6 +1,7 @@
 #!/usr/bin/env perl
 # Which tests need not run again.
 #   kept common ROOT              the digest of what decides a test and Blood does not see
+#   kept console ROOT             the digest of what builds the console ROM
 #   kept key COMMON               the key of the tests on nds.Console.Emulated, or nothing
 #   kept others COMMON            when those tests are kept: how many they are, then the names of all others
 #   kept save COMMON KEY          keep them, after they passed; KEY is what `key` said before
@@ -15,25 +16,52 @@ use strict;
 use warnings;
 use Digest::SHA 'sha256_hex';
 use File::Find 'find';
-use File::Path 'make_path';
+use File::Path qw(make_path remove_tree);
+use FindBin;
+use lib $FindBin::Bin;
+use Verdicts;
 
-my $DIR = 'build/kept';
+sub files {
+    my ($sha, $base, @paths) = @_;
+    # File::Find with follow turns a single file into an absolute path.
+    my @existing = grep { -e } map { "$base/$_" } @paths;
+    my @files = grep { -f } @existing;
+    my @dirs = grep { -d } @existing;
+    find({ no_chdir => 1, follow => 1, follow_skip => 2, wanted => sub {
+        push @files, $_ if -f;
+    } }, @dirs) if @dirs;
+    for my $f (sort @files) {
+        my $name = substr $f, length($base) + 1;
+        next if $name =~ m{^nds(?:_ui)?/} && $name !~ m{^[^/]+/[^/]+\.(?:blood|c|h)$};
+        next if $name =~ m{^runtime/(?:lab\.c|lab_files\.h|md5\.h|arm7\.c)$|^nds(?:_ui)?/.*_tests\.blood$};
+        $sha->add("$name\0", -s $f, "\0");
+        $sha->addfile($f, 'b');
+    }
+}
 
 sub common {
-    my ($root) = @_;
+    my ($root, $console) = @_;
     my $sha = Digest::SHA->new(256);
-    my @files;
-    find({ no_chdir => 1, follow => 1, follow_skip => 2, wanted => sub { push @files, $_ if -f } },
-        grep { -e } 'nds.toml', 'assets', 'c', map { "$root/$_" } qw(bin libexec nds nds_ui runtime));
-    for my $f (sort @files) { $sha->add("$f\0" . (-s $f) . "\0"); $sha->addfile($f, 'b') }
-    chomp(my $llc = `readlink -f "\$(command -v llc)"`);
-    $sha->add(join "\0", $llc, map { "$_=" . ($ENV{$_} // '') } sort(grep { /^BLOOD_/ } keys %ENV), qw(BLOCKSDS WONDERFUL_TOOLCHAIN));
+    files($sha, $root, qw(bin/blood-nds libexec/link.sh libexec/calls libexec/assets runtime nds));
+    files($sha, '.', qw(nds.toml assets build/gen/assets.c build/gen/bank.bin build/gen/rom));
+    my @settings = qw(BLOCKSDS WONDERFUL_TOOLCHAIN BLOOD_NDS_TLS);
+    unless ($console) {
+        files($sha, $root, qw(libexec/kept libexec/Verdicts.pm libexec/lower libexec/romtests nds_ui));
+        files($sha, '.', qw(c workspace.blood package.lock));
+        files($sha, $ENV{BLOOD_NDS_EMU}, qw(bin/nds-emu lib/melondsds_libretro.so));
+        push @settings, qw(BLOOD_NDS_EMU BLOOD_NDS_WIFI BLOOD_NDS_LAB_EMU BLOOD_NDS_ASSETS NDS_EMU_PACE NDS_EMU_VERBOSE),
+            sort grep { /^BLOOD_(?!NDS_)/ } keys %ENV;
+        $sha->add(`for tool in blood llvm-link opt llc llvm-dis; do readlink -f "\$(command -v "\$tool")"; done`);
+    }
+    $sha->add("$_=$ENV{$_}\0") for grep { exists $ENV{$_} } @settings;
     $sha->hexdigest;
 }
 
 # The key of each test by name, or only of those that reach a definition. Nothing when Blood cannot say.
 sub tests {
     my ($common, @reached) = @_;
+    local %ENV = %ENV;
+    delete @ENV{grep { /^BLOOD_NDS_/ } keys %ENV};
     open my $in, '-|', 'blood', 'test', '--list', '--json', (@reached ? ('--all-reaching', @reached) : ()) or return;
     my ($said) = grep { /^\{.*"choices":\[/ } <$in>;
     my $ok = close $in;
@@ -52,13 +80,6 @@ sub tests {
     keys %keys == $count ? \%keys : undef;
 }
 
-# The pictures the tests left. They must still be there when the tests do not run.
-sub pictures {
-    my $sha = Digest::SHA->new(256);
-    for my $f (sort glob 'build/shots/*.png') { $sha->add("$f\0"); $sha->addfile($f, 'b') }
-    $sha->hexdigest;
-}
-
 sub emulated {
     my ($common) = @_;
     my $keys = tests($common, 'nds.Console.Emulated') or return;
@@ -66,14 +87,16 @@ sub emulated {
 }
 
 my ($what, $common, $before) = @ARGV;
-if ($what eq 'common') { print common($common), "\n" }
+if ($what eq 'common' || $what eq 'console') { print common($common, $what eq 'console'), "\n" }
 elsif ($what eq 'key') { my (undef, $key) = emulated($common); print "$key\n" if $key }
 elsif ($what eq 'others') {
     my ($keys, $key) = emulated($common) or exit 1;
-    open my $f, '<', "$DIR/emulated-$key" or exit 1;
-    chomp(my $pictures = <$f> // '');
-    exit 1 if $pictures ne pictures();
     my $all = tests($common) or exit 1;
+    my $lock = Verdicts::lock() or exit 1;
+    Verdicts::prune();
+    remove_tree('build/shots');
+    make_path('build/shots');
+    Verdicts::restore("emulated-$key", 'build/shots/') or exit 1;
     print scalar(keys %$keys), "\n", map { "$_\n" } grep { !$keys->{$_} } sort keys %$all;
 }
 elsif ($what eq 'save') {
@@ -81,10 +104,8 @@ elsif ($what eq 'save') {
     exit if $key ne $before; # the code changed meanwhile
     my $readers = tests($common, map { "std.sys.$_" } qw(SystemFs SystemProcess SystemEnv Net.Live)) or exit;
     exit if grep { $readers->{$_} } keys %$keys;
-    make_path($DIR);
-    unlink grep { -M $_ > 7 } glob "$DIR/emulated-*";
-    open my $f, '>', "$DIR/emulated-$key" or exit;
-    print $f pictures(), "\n";
+    my $lock = Verdicts::lock() or exit;
+    Verdicts::save("emulated-$key", 'build/shots/');
 }
 elsif ($what eq 'keys') { my $all = tests($common) or exit; print map { "$all->{$_}\t$_\n" } sort keys %$all }
 else { die "usage: kept common|key|others|save|keys ...\n" }

@@ -2,6 +2,7 @@
 # A game's tests inside a ROM, for `blood-nds test --rom`.
 #   romtests make ENTRY OUT        copy the game in this folder to OUT with a main that runs one test
 #   romtests kept OUT              whether all of them passed before: see libexec/kept
+#   romtests save OUT              publish the passes after checking the keys again
 #   romtests run EMU ROM OUT [TEXT] run each test listed by `make`, or those with TEXT in the name
 #
 # The `test` blocks are the ones that run on this computer, now as ARM code with the DS's memory.
@@ -12,6 +13,9 @@ use File::Find 'find';
 use File::Path qw(make_path remove_tree);
 use File::Temp 'tempdir';
 use POSIX ();
+use FindBin;
+use lib $FindBin::Bin;
+use Verdicts;
 
 my $SECONDS = 60; # on the DS, for each test
 sub fail { print STDERR "blood-nds: @_\n"; exit 1 }
@@ -95,26 +99,42 @@ END
     print "skip   $_\n" for @skipped;
 }
 
-# A test that passed leaves a folder named by its key, with its pictures.
-my $KEPT = 'build/kept/rom';
 sub tests {
     my ($out) = @_;
     my %keys = -f "$out/keys.tsv" ? map { chomp; my ($key, $name) = split /\t/, $_, 2; ($name => $key) } split(/^/, slurp("$out/keys.tsv")) : ();
     map { chomp; my ($name, $where, $full) = split /\t/; [$name, $where, $keys{$full}] } split /^/, slurp("$out/tests.tsv");
 }
-sub is_kept { my ($test) = @_; defined $test->[2] && -d "$KEPT/$test->[2]" }
+sub restore {
+    my ($out, @tests) = @_;
+    remove_tree("$out/shots");
+    make_path("$out/shots");
+    return unless -f "$out/keys.tsv";
+    my $lock = Verdicts::lock() or return;
+    Verdicts::prune();
+    for my $n (0 .. $#tests) {
+        my $key = $tests[$n][2] // next;
+        $tests[$n][3] = Verdicts::restore("rom-$key", "$out/shots/test-$n-");
+    }
+}
 
 sub kept {
     my ($out) = @_;
     my @tests = tests($out);
-    return if grep { !is_kept($_) } @tests;
-    remove_tree("$out/shots");
-    make_path("$out/shots");
-    restore($out, $_, $tests[$_][2]) for 0 .. $#tests;
+    restore($out, @tests);
+    return if grep { !$_->[3] } @tests;
     printf "%d passed, 0 failed, in a ROM: all before, with all they use as it is now\n", scalar @tests;
     1;
 }
-sub restore { my ($out, $n, $key) = @_; for my $p (glob "$KEPT/$key/*.png") { my ($k) = $p =~ /(\d+)\.png$/; copy($p, "$out/shots/test-$n-shot-$k.png") } }
+
+# The caller has checked that the keys still match.
+sub save {
+    my ($out) = @_;
+    my @tests = tests($out);
+    my $lock = Verdicts::lock() or return;
+    for my $n (slurp("$out/passed") =~ /^(\d+)\n/gm) {
+        Verdicts::save("rom-$tests[$n][2]", "$out/shots/test-$n-");
+    }
+}
 
 sub run {
     my ($emu, $rom, $out, $only) = @_;
@@ -122,13 +142,12 @@ sub run {
     my @todo = grep { !defined $only || index($tests[$_][0], $only) >= 0 } 0 .. $#tests;
     fail("no test has \"$only\" in its name") unless @todo;
     my $total = @todo;
-    my @before = grep { is_kept($tests[$_]) } @todo;
-    @todo = grep { !is_kept($tests[$_]) } @todo;
+    restore($out, @tests);
+    my @before = grep { $tests[$_][3] } @todo;
+    my @passed;
+    @todo = grep { !$tests[$_][3] } @todo;
     chomp(my $cores = `nproc 2>/dev/null` || 4);
     my $shots = "$out/shots";
-    remove_tree($shots);
-    make_path($shots);
-    restore($out, $_, $tests[$_][2]) for @before;
     my $tmp = tempdir(CLEANUP => 1);
     my $owner = $$;
     my (%busy, $failed);
@@ -158,17 +177,12 @@ sub run {
             if (copy("$tmp/$n/end.png", "$shots/test-$n.png")) { print "       $shots/test-$n.png\n" }
         }
         # Pictures a test asked for.
-        for my $p (glob "$tmp/$n/shot-*.png") { my ($k) = $p =~ /(\d+)\.png$/; copy($p, "$shots/test-$n-shot-$k.png") }
-        if ($status == 0 && defined $tests[$n][2]) {
-            my $new = "$KEPT/$tests[$n][2].$$";
-            make_path($new);
-            copy($_, $new) for glob "$tmp/$n/shot-*.png";
-            rename $new, "$KEPT/$tests[$n][2]" or remove_tree($new);
-        }
+        for my $p (glob "$tmp/$n/shot-*.png") { my ($k) = $p =~ /(\d+)\.png$/; copy($p, "$shots/test-$n-shot-$k.png") or fail("cannot save $p: $!") }
+        push @passed, $n if $status == 0 && defined $tests[$n][2];
         remove_tree("$tmp/$n");
     }
     $failed ||= 0;
-    remove_tree(grep { -M $_ > 7 } glob "$KEPT/*") if @tests && defined $tests[0][2];
+    spill("$out/passed", join '', map { "$_\n" } @passed) if -f "$out/keys.tsv";
     printf "%d passed, %d failed, in a ROM%s\n", $total - $failed, $failed,
         @before ? ': ' . @before . ' before, with all they use as it is now' : '';
     exit($failed ? 1 : 0);
@@ -177,5 +191,6 @@ sub run {
 my $what = shift // '';
 if ($what eq 'make' && @ARGV == 2) { make(@ARGV) }
 elsif ($what eq 'kept' && @ARGV == 1) { exit(kept(@ARGV) ? 0 : 1) }
+elsif ($what eq 'save' && @ARGV == 1) { save(@ARGV) }
 elsif ($what eq 'run' && @ARGV >= 3) { run(@ARGV) }
 else { fail('usage: romtests make ENTRY OUT | run EMU ROM OUT [TEXT]') }

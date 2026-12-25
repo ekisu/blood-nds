@@ -16,8 +16,37 @@ color=$(magick build/emu/end.png -crop 1x1+30+330 +repage -format '%[fx:r<0.3&&g
 [ "$color" = 1 ] || { echo "timer failed: see examples/timer/build/emu/end.png" >&2; exit 1; }
 echo "== new game"; "$tool" new "$tmp/fresh" --from "path:$root"; cd "$tmp/fresh"; "$tool" test; "$tool" test --rom; "$tool" build
 echo "== tests that passed are not run again"
+old_cache=${XDG_CACHE_HOME:-}
+export XDG_CACHE_HOME=$tmp/cache # start without other games' verdicts
 all=${BLOOD_NO_VERDICT_CACHE:-}; unset BLOOD_NO_VERDICT_CACHE # this part is about what it turns off
-"$tool" test --rom > /dev/null # what `new game` left
+says() { # WHAT IT SAYS, THEN THE COMMAND
+  local says=$1; shift
+  "$@" > "$tmp/said" 2>&1 && grep -q "$says" "$tmp/said" || { echo "not \"$says\": $*" >&2; cat "$tmp/said" >&2; exit 1; }
+}
+silent() { # WHAT IT MUST NOT SAY, THEN THE COMMAND
+  local says=$1; shift
+  "$@" > "$tmp/said" 2>&1 && ! grep -q "$says" "$tmp/said" || { echo "\"$says\": $*" >&2; cat "$tmp/said" >&2; exit 1; }
+}
+sed -i '/nds.Console.EmulatedControl.hold/a\        nds.Log.shot()' game/main_tests.blood
+"$tool" test; "$tool" test --rom
+# Another checkout has neither build/ nor Blood's own .blood. The tool moved too.
+mkdir "$tmp/other" "$tmp/tool"
+cp -r game assets workspace.blood nds.toml "$tmp/other/"
+cp -r "$root"/{bin,libexec,nds_ui,runtime} "$tmp/tool/"
+mkdir "$tmp/tool/nds"; cp "$root"/nds/*.{blood,c,h} "$tmp/tool/nds/"
+echo '# unrelated' >> "$tmp/tool/libexec/lab"
+echo '// unrelated' >> "$tmp/tool/runtime/lab.c"
+(
+  cd "$tmp/other"
+  export BLOOD_NDS_HOME=$tmp/tool
+  says "did not run" "$tool" test
+  cmp "$tmp/fresh"/build/shots/*.png build/shots/*.png
+  says "all before" "$tool" test --rom
+  echo '// changed runtime' >> "$tmp/tool/runtime/video.c"
+  silent "did not run" "$tool" test
+  silent "before" "$tool" test --rom
+)
+cp "$root/runtime/video.c" "$tmp/tool/runtime/video.c"
 cat > game/more.blood <<'END'
 namespace game
 
@@ -29,16 +58,8 @@ namespace game
 test "a sum" { let n = 2u32; assert twice(n) == 4u32 }
 test "an emulated DS" { provide { nds.Console.Emulated } { assert nds.Console.EmulatedControl.pixel(.Top, 0u32, 0u32) == nds.Color { r: 0u32, g: 0u32, b: 0u32 } && twice(1u32) == 2u32 } }
 END
-says() { # WHAT IT SAYS, THEN THE COMMAND
-  local says=$1; shift
-  "$@" > "$tmp/said" 2>&1 && grep -q "$says" "$tmp/said" || { echo "not \"$says\": $*" >&2; cat "$tmp/said" >&2; exit 1; }
-}
-silent() { # WHAT IT MUST NOT SAY, THEN THE COMMAND
-  local says=$1; shift
-  "$@" > "$tmp/said" 2>&1 && ! grep -q "$says" "$tmp/said" || { echo "\"$says\": $*" >&2; cat "$tmp/said" >&2; exit 1; }
-}
 silent "did not run" "$tool" test
-says "cached=[1-9]" "$tool" test
+says "cached=[1-9]" env BLOOD_NDS_HOME="$tmp/tool" "$tool" test
 says "2 tests on an emulated DS .* did not run" "$tool" test
 says "executed=1" "$tool" test -k "an emulated DS" # asked for by name, it runs
 says "2 passed, 0 failed, in a ROM: 1 before" "$tool" test --rom
@@ -73,6 +94,7 @@ printf abcd > told.txt
 if "$tool" test > "$tmp/said" 2>&1; then echo "it kept a test that reads a file" >&2; exit 1; fi
 rm game/kept_tests.blood game/more.blood told.txt
 [ -z "$all" ] || export BLOOD_NO_VERDICT_CACHE=$all
+if [ -n "$old_cache" ]; then export XDG_CACHE_HOME=$old_cache; else unset XDG_CACHE_HOME; fi
 echo "== tests that must fail"
 cat > game/wrong_tests.blood <<'END'
 namespace game
