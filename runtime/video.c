@@ -702,8 +702,9 @@ void canvas_frame(void) {
     // A canvas that moves in the middle of the screen would show half of each place, so it waits for the next.
     if (scrolls[TOP] || scrolls[BOTTOM])
         for (int i = 0; i < 2 && (REG_VCOUNT < 192 || REG_VCOUNT > 250); i++) cothread_yield_irq(IRQ_VBLANK);
+    // Both move before any pixels go out: a whole canvas takes 29 to 46 lines, and the other would move after them.
+    for (int s = 0; s < 2; s++) move_canvas(s);
     for (int s = 0; s < 2; s++) { // the bottom one first: it changes more
-        move_canvas(s);
         if (!sheet[s]) continue;
         for (u32 y = 0; y < 192;) {
             if (!changed[s][y / 32]) { y = (y | 31) + 1; continue; }
