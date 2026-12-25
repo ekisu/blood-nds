@@ -191,6 +191,12 @@ sub changed {
 sub run {
     my ($root) = @_;
     my $common = eval { common($root, 'run') } or changed($root);
+    # Raw OS services (e.g. std.sys.EnvSys.getenv) and native libraries can
+    # read the host without any of the layers in Host. A mention anywhere
+    # outside the kit, even in a comment, is enough to run the whole game.
+    my $raw = '\b(Libc|Argv|ExitCleanup|TrapChild|[[:alnum:]_]+Sys|c_sources|libs|frameworks|ld_flags)\b';
+    my $scan = system('grep', '-rqE', '--include=*.blood', '--exclude-dir=.nds', '--exclude-dir=build', $raw, '.');
+    all() unless $scan == (1 << 8); # grep found nothing and had no trouble reading
     my $list = query('test', '--list');
     my $keys = eval { tests($common, $list) } or all();
     my @names = previous($keys);
@@ -214,7 +220,8 @@ sub run {
     exit($status >> 8) if $status;
     unless ($others) {
         my $lock = Verdicts::lock() or return;
-        Verdicts::save(group($keys, @names), 'build/shots/');
+        eval { Verdicts::save(group($keys, @names), 'build/shots/') };
+        if ($@) { warn "blood-nds: cannot keep the results: $@"; return }
     }
     if (open my $out, '>', $hint) {
         print $out sha256_hex(join "\0", sort keys %$keys), "\n", map { "$_\n" } @names;

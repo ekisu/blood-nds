@@ -154,6 +154,15 @@ test "the host clock" { provide { std.sys.Clock.Live, nds.Console.Emulated } { n
 END
 "$tool" test
 silent "did not run" "$tool" test
+# Foreign services can read the host directly without providing SystemEnv.
+sed -i '/^test "the host clock"/d' game/kept_tests.blood
+sed -i '/^    caps: /a\    ffi: Ffi { symbols: ["getenv"] }' game/package.blood
+cat >> game/kept_tests.blood <<'END'
+test "a direct getenv" { provide { std.sys.EnvSys, nds.Console.Emulated } { nds.Log.line("read"); assert std.sys.EnvSys.getenv("ALLOW") == .Some("yes") } }
+END
+silent "did not run" env ALLOW=yes "$tool" test
+if ALLOW=no "$tool" test > "$tmp/said" 2>&1 || ! grep -q "failed=1" "$tmp/said"; then cat "$tmp/said" >&2; exit 1; fi
+sed -i '/^    ffi: /d' game/package.blood
 rm game/kept_tests.blood game/more.blood told.txt
 [ -z "$all" ] || export BLOOD_NO_VERDICT_CACHE=$all
 if [ -n "$old_cache" ]; then export XDG_CACHE_HOME=$old_cache; else unset XDG_CACHE_HOME; fi
