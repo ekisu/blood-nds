@@ -52,10 +52,13 @@
         blocksds = pkgs.callPackage ./nix/blocksds.nix { };
         mbedtls = pkgs.callPackage ./nix/mbedtls.nix { inherit blocksds; };
 
-        # The emulated DS of `emu run` and the tests: melonDS DS as a library, and what runs a game on it.
+        # melonDS DS with the open BIOS that melonDS has for the DSi, so dsi = true needs no files of a console.
+        melondsds = pkgs.libretro.melondsds.overrideAttrs (old: { patches = (old.patches or [ ]) ++ [ ./nix/melondsds.patch ]; });
+
+        # The emulated DS and DSi of `emu run` and the tests: that library, and what runs a game on it.
         emulator = pkgs.runCommandCC "blood-nds-emulator" { } ''
           mkdir -p $out/bin $out/lib
-          cp ${pkgs.libretro.melondsds}/lib/retroarch/cores/melondsds_libretro.so $out/lib/
+          cp ${melondsds}/lib/retroarch/cores/melondsds_libretro.so $out/lib/
           $CC -O2 -Wall -Wextra -Werror -I${./nds} -I${./runtime} -DNDS_EMU_CORE="\"$out/lib/melondsds_libretro.so\"" ${./libexec/emu.c} -o $out/bin/nds-emu -ldl
         '';
 
