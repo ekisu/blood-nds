@@ -215,8 +215,12 @@ priv fn moved(path: str, from: str, to: str) -> str {
     if path.starts_with("$from/") { "$to${path[from.len()..path.len()]}" } else { path.clone() }
 }
 
+// Begun apart, and so is fake_close, so that a test does not hold a copy of all this on its stack.
+@inline(never)
+priv fn new_files() -> std.sync.Shared<std.sync.Mutex<FilesState>> { std.sync.Shared.new_mutex<FilesState>(FilesState { files: Map.new(), folders: Vec.new(), dates: Map.new(), room: .None, copy: .None, lists: Map.new(), last_list: 0u32, written: 0u32, open: Vec.filled<str>(OPEN_FILES, "") }) }
+
 pub layer FakeFiles: Files, FakeFilesControl {
-    let state: std.sync.Shared<std.sync.Mutex<FilesState>> = std.sync.Shared.new_mutex<FilesState>(FilesState { files: Map.new(), folders: Vec.new(), dates: Map.new(), room: .None, copy: .None, lists: Map.new(), last_list: 0u32, written: 0u32, open: Vec.filled<str>(OPEN_FILES, "") })
+    let state: std.sync.Shared<std.sync.Mutex<FilesState>> = new_files()
     fn size(path: str) -> Option<u64> {
         state.with_mutex<FilesState, Option<u64>>(|mut s: FilesState| { match s.files.get_cloned(path) { .Some(d) => .Some(d.len()), .None => .None } })
     }
@@ -269,7 +273,7 @@ pub layer FakeFiles: Files, FakeFilesControl {
     }
     fn close(move file: Opened) {
         let Opened { id } = move file
-        state.with_mutex<FilesState, ()>(|mut s: FilesState| { s.open[id.to_u64() - 1] = "" })
+        fake_close(state, id)
     }
     fn write(path: str, data: [u8]) -> bool {
         state.with_mutex<FilesState, bool>(|mut s: FilesState| {
@@ -379,6 +383,10 @@ pub layer FakeFiles: Files, FakeFilesControl {
     fn count(path: str) -> u32 { self_list(state, path).len().to_u32() }
 }
 
+@inline(never)
+priv fn fake_close(state: std.sync.Shared<std.sync.Mutex<FilesState>>, id: u32) {
+    state.with_mutex<FilesState, ()>(|mut s: FilesState| { s.open[id.to_u64() - 1] = "" })
+}
 priv fn self_list(state: std.sync.Shared<std.sync.Mutex<FilesState>>, path: str) -> Vec<Entry> {
     state.with_mutex<FilesState, Vec<Entry>>(|mut s: FilesState| {
         let start = if path.ends_with("/") { path.clone() } else { "$path/" }
@@ -572,11 +580,16 @@ priv fn make_place(path: str, place: Place) -> bool needs { Files } {
     kept <= old.len() && Files.write(path, old[0..kept])
 }
 
-/// Files that travel come from and go to [[nds.Files]].
-pub layer FakeNet: Net, FakeNetControl needs { Files } {
-    let state: std.sync.Shared<std.sync.Mutex<NetState>> = std.sync.Shared.new_mutex<NetState>(NetState {
+@inline(never)
+priv fn new_net() -> std.sync.Shared<std.sync.Mutex<NetState>> {
+    std.sync.Shared.new_mutex<NetState>(NetState {
         online: false, pages: Map.new(), statuses: Map.new(), posted: Vec.new(), headers: "", refused: false, wires: Vec.new(), ports: Vec.new(), calls: .Done, pace: 0, joins: .Done, joining: false, problem: ""
     })
+}
+
+/// Files that travel come from and go to [[nds.Files]].
+pub layer FakeNet: Net, FakeNetControl needs { Files } {
+    let state: std.sync.Shared<std.sync.Mutex<NetState>> = new_net()
     fn connect(seconds: u32) -> bool {
         let _ = seconds
         state.with_mutex<NetState, ()>(|mut s: NetState| { s.online = true })
