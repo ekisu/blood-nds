@@ -16,7 +16,7 @@
 #include <unistd.h>
 using namespace llvm;
 
-static constexpr unsigned parts = 16;
+static constexpr unsigned parts = 24;
 static constexpr unsigned small = 80;
 using Owners = DenseMap<const GlobalValue *, unsigned>;
 
