@@ -232,19 +232,24 @@ emu() {
   return "$status"
 }
 
+# Blood keys its verdicts on every BLOOD_* variable. Keep the tool's own
+# settings and worktree paths out of that environment.
+blood_for_tests() (
+  unset "${!BLOOD_NDS_@}"
+  blood "$@"
+)
+
 # The game's tests on this computer. Those on nds.Console.Emulated need a ROM with the runtime and
 # the assets, but not the game, so it changes only when they do.
 test_here() {
   need_blood
   sync_packages
   # Blood test runs the rest even if it refused a test. Check the whole workspace, including *_tests.blood.
-  blood check > /dev/null
+  blood_for_tests check > /dev/null
   if grep -rqsF 'nds.Console.Emulated' --include='*.blood' --exclude-dir=.nds --exclude-dir=build --exclude-dir=.blood .; then
     need_emu
     build_console
-    # Blood remembers which tests passed, under every BLOOD_* variable: one that changes each time, or is not
-    # always there, makes it forget them all.
-    export BLOOD_NDS_EMU BLOOD_NDS_CONSOLE=$PWD/build/console/console.nds BLOOD_NDS_SHOTS=$PWD/build/shots
+    export NDS_TEST_EMU=$BLOOD_NDS_EMU NDS_TEST_CONSOLE=$PWD/build/console/console.nds NDS_TEST_SHOTS=$PWD/build/shots
     # With no arguments, the tests on an emulated DS run only when something they use has changed.
     local common="" key="" names=() name status=0
     if [ $# -eq 0 ] && [ -z "${BLOOD_NO_VERDICT_CACHE:-}" ]; then
@@ -253,7 +258,7 @@ test_here() {
       if [ ${#names[@]} -gt 0 ]; then
         echo "kept   ${names[0]} tests on an emulated DS passed before with all they use as it is now, and did not run"
         for name in "${names[@]:1}"; do set -- "$@" -k "$name"; done
-        [ $# -eq 0 ] || blood test "$@"
+        [ $# -eq 0 ] || blood_for_tests test "$@"
         return
       fi
       key=$("$home/libexec/kept" key "$common")
@@ -261,21 +266,18 @@ test_here() {
     rm -rf build/shots; mkdir -p build/shots
     cards=$(mktemp -d); trap 'rm -rf "$cards"' EXIT
     export NDS_TEST_CARDS=$cards
-    blood test "$@" || status=$?
-    [ "$status" -ne 0 ] || [ -z "$key" ] || "$home/libexec/kept" save "$common" "$key"
+    blood_for_tests test "$@" || status=$?
+    if [ "$status" -eq 0 ] && [ -n "$key" ] && [ "$common" = "$("$home/libexec/kept" common "$home")" ]; then
+      "$home/libexec/kept" save "$common" "$key"
+    fi
     return "$status"
   fi
-  blood test "$@"
+  blood_for_tests test "$@"
 }
 build_console() {
   need_blocksds
   local out=build/console sum
-  sum=$({
-    echo "$BLOCKSDS $https"
-    find build/gen "$home/runtime" "$home/libexec/link.sh" "$home/libexec/calls" "$home/nds/hardware.blood" \
-      $([ ! -d assets/files ] || echo assets/files) -type f \
-      ! -name config.h ! -name functions.h ! -name banner.txt ! -name icon.bmp ! -name roots.s -print0 | sort -z | xargs -0 sha256sum
-  } | sha256sum)
+  sum=$("$home/libexec/kept" console "$home")
   [ ! -f "$out/console.nds" ] || [ "$(cat "$out/sum" 2>/dev/null)" != "$sum" ] || return 0
   rm -rf "$out"; mkdir -p "$out"
   cp -r build/gen "$out/gen"
@@ -296,7 +298,7 @@ test_rom() {
   "$home/libexec/romtests" make "$entry" "$out" "${only[@]}"
   # The tests run only when something they use has changed, unless one is asked for.
   local common="" status=0
-  rm -f "$out/keys.tsv"
+  rm -f "$out/keys.tsv" "$out/passed"
   if [ ${#only[@]} -eq 0 ] && [ -z "${BLOOD_NO_VERDICT_CACHE:-}" ]; then
     need_blood; sync_packages
     common=$("$home/libexec/kept" common "$home")
@@ -306,7 +308,10 @@ test_rom() {
   (cd "$out" && emulated=1 name=tests heap=$test_heap build)
   "$home/libexec/romtests" run "$BLOOD_NDS_EMU/bin/nds-emu" "$out/build/tests.nds" "$out" || status=$?
   # What changed while they ran is not what passed.
-  [ -z "$common" ] || "$home/libexec/kept" keys "$common" | cmp -s - "$out/keys.tsv" || rm -rf build/kept/rom
+  if [ -n "$common" ] && [ -f "$out/passed" ] && [ "$common" = "$("$home/libexec/kept" common "$home")" ] &&
+     "$home/libexec/kept" keys "$common" | cmp -s - "$out/keys.tsv"; then
+    "$home/libexec/romtests" save "$out"
+  fi
   return "$status"
 }
 
