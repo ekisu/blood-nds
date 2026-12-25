@@ -85,11 +85,14 @@ sub tests {
     my $compiler = $list->{compiler_hash};
     my $choices = $list->{choices};
     return unless $list->{ok} && $list->{listing} && $list->{scope} eq 'Workspace' && $compiler =~ /^[0-9a-f]{64}$/
+        && $list->{head} =~ /^[0-9a-f]{64}$/ && $list->{head} eq $list->{evaluated}
+        && ref $list->{exclusions} eq 'ARRAY' && !@{$list->{exclusions}}
         && ref $choices eq 'ARRAY' && @$choices && @$choices == $list->{listed} && @$choices == $list->{picked}
         && !$list->{omitted} && ref $list->{refusals} eq 'ARRAY' && !@{$list->{refusals}};
     my %keys;
     for my $test (@$choices) {
         my ($name, $cone) = @$test{qw(name cone)};
+        return if $test->{refusal};
         return unless length($name) && $name !~ /[\0\r\n\t]/ && $cone =~ /^[0-9a-f]{64}$/;
         utf8::encode($name);
         return if exists $keys{$name};
@@ -103,7 +106,9 @@ sub tests {
 sub emulated {
     my ($keys) = @_;
     my $console = 'nds.Console.Emulated';
-    my @targets = ($console, map { "std.sys.$_" } qw(SystemFs SystemProcess SystemEnv Net.Live));
+    # A test can provide just one layer from std.sys.Host, including the real clock or random source.
+    my @targets = ($console, map { "std.sys.$_" } qw(SystemFs SystemProcess SystemEnv Net.Live
+        Clock.Live Unix.Live Dns.Live Poll.Live Signals.Live SystemStdio Tty.Live Random.Live TlsRoots.Live));
     my $said = query('show', '--callers', '--all', @targets) or return;
     my $reply = decode_json($said);
     my $items = $reply->{items};
@@ -115,7 +120,7 @@ sub emulated {
         return unless $item->{target} eq $target && $item->{binding} eq $target
             && $item->{mode} eq 'all' && $item->{edges} eq 'all'
             && ref $callers eq 'ARRAY' && @$callers && @$callers == $item->{count};
-        # All four system layers belong to Host. An empty or partial walk is no proof.
+        # An empty or partial walk is no proof.
         return unless $target eq $console || grep { $_->{name} eq 'std.sys.Host' } @$callers;
         for my $caller (@$callers) {
             my $name = $caller->{name};
@@ -131,6 +136,7 @@ sub emulated {
             }
         }
     }
+    return if grep { !exists $keys->{$_} } keys %reads;
     return if grep { !exists $keys->{$_} || $reads{$_} } keys %on_ds;
     sort keys %on_ds;
 }

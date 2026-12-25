@@ -133,7 +133,7 @@ END
 cat >> game/kept_tests.blood <<'END'
 test "a file and an emulated DS" { provide { std.sys.SystemFs, nds.Console.Emulated } { nds.Log.line("read"); assert told() == 3u64 } }
 END
-sed -i 's/^    caps: .*/&\n    test_caps: [.Fs, .Env]/' game/package.blood
+sed -i 's/^    caps: .*/&\n    test_caps: [.Fs, .Env, .Clock]/' game/package.blood
 printf abc > told.txt
 silent "did not run" "$tool" test
 silent "did not run" "$tool" test
@@ -147,6 +147,13 @@ test "the environment and an emulated DS" { provide { ReadEnv, nds.Console.Emula
 END
 silent "did not run" env ALLOW=yes "$tool" test
 if ALLOW=no "$tool" test > "$tmp/said" 2>&1 || ! grep -q "failed=1" "$tmp/said"; then cat "$tmp/said" >&2; exit 1; fi
+# The emulated DS starts at a fixed time, but this clock belongs to the host.
+sed -i '/^bundle ReadEnv/,$d' game/kept_tests.blood
+cat >> game/kept_tests.blood <<'END'
+test "the host clock" { provide { std.sys.Clock.Live, nds.Console.Emulated } { nds.Log.line("time"); assert std.sys.Clock.now() > 0u64 } }
+END
+"$tool" test
+silent "did not run" "$tool" test
 rm game/kept_tests.blood game/more.blood told.txt
 [ -z "$all" ] || export BLOOD_NO_VERDICT_CACHE=$all
 if [ -n "$old_cache" ]; then export XDG_CACHE_HOME=$old_cache; else unset XDG_CACHE_HOME; fi
