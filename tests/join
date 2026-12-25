@@ -1,0 +1,83 @@
+#!/usr/bin/env bash
+# tests/join: how joining a network behaves with a DSWifi that refuses, that is slow to let go, or that
+# keeps the old address: the code of runtime/net.c with a made-up DSWifi, where a frame takes no time.
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+{
+    cat <<'END'
+#include <stdbool.h>
+#include <stdio.h>
+typedef unsigned u32;
+enum { ASSOCSTATUS_DISCONNECTED, ASSOCSTATUS_SEARCHING, ASSOCSTATUS_ASSOCIATING, ASSOCSTATUS_ACQUIRINGDHCP, ASSOCSTATUS_ASSOCIATED, ASSOCSTATUS_CANNOTCONNECT };
+#define INIT_ONLY 0
+#define WIFI_ATTEMPT_DSI_MODE 0
+#define COTHREAD_DETACHED 0
+#define IRQ_VBLANK 0
+typedef int WifiWatch;
+static WifiWatch watch;
+static bool gone;
+static void (*net_frame)(void);
+// Frames so far; when the link on now goes off and when a new one comes, 0 is never
+static long now_at, off_at, on_at;
+static int refuses_after = -1, slow_off, joins_in = 60, links, link;
+static bool keeps_address, trying_now;
+static long tried_at;
+static void turn(void) {
+    now_at++;
+    if (off_at && now_at >= off_at) { off_at = 0; link = 0; }
+    if (on_at && now_at >= on_at) { on_at = 0; link = ++links; }
+}
+static void alive(void) {}
+static void cothread_yield_irq(int x) { (void)x; turn(); }
+static void cothread_yield(void) {}
+static int Wifi_CheckInit(void) { return 1; }
+static int Wifi_InitDefault(int x) { (void)x; return 1; }
+static void wifi_watch_end(WifiWatch *w) { (void)w; }
+static void watch_wifi(void) {}
+static void keep_name_servers(void) {}
+static u32 Wifi_GetIP(void) { return link || keeps_address; }
+static void Wifi_DisconnectAP(void) { trying_now = false; on_at = 0; if (link && !off_at) off_at = now_at + slow_off + 1; }
+static void Wifi_AutoConnect(void) { trying_now = true; tried_at = now_at; if (refuses_after < 0) on_at = now_at + joins_in; }
+static int Wifi_AssocStatus(void) {
+    if (link) return ASSOCSTATUS_ASSOCIATED;
+    if (!trying_now) return ASSOCSTATUS_DISCONNECTED;
+    return refuses_after >= 0 && now_at - tried_at >= refuses_after ? ASSOCSTATUS_CANNOTCONNECT : ASSOCSTATUS_ASSOCIATING;
+}
+END
+    sed -n '/^static bool online(void)/,/^\/\/ The same while the program goes on/p' "$root/runtime/net.c"
+    echo 'static void stop_joining(void) {}'
+    sed -n '/^void nds_net_leave(void) {/,/^}/p' "$root/runtime/net.c"
+    cat <<'END'
+static int bad;
+static void check(const char *name, bool good) { printf("%s     %s\n", good ? "ok" : "FAILED", name); bad += !good; }
+int main(void) {
+    char name[120];
+    for (int k = 0; k < 3; k++) for (int stays = 0; stays < 2; stays++) for (int seconds = 1; seconds < 21; seconds += 19) {
+        refuses_after = (int[]){0, 30, 120}[k]; keeps_address = stays; link = 0; gone = false;
+        long start = now_at;
+        u32 got = join(seconds, NULL);
+        snprintf(name, sizeof(name), "refused after %d frames, the address %s: join(%d) took %.1f s", refuses_after, stays ? "stays" : "goes", seconds, (now_at - start) / 60.0);
+        check(name, !got && now_at - start <= seconds * 60);
+    }
+    refuses_after = -1; keeps_address = false; gone = false; link = 0;
+    check("a network that is there is joined", join(20, NULL) && link && online());
+    for (slow_off = 0; slow_off < 1000; slow_off += 199) {
+        int old = link;
+        nds_net_leave();
+        bool off = !online();
+        long start = now_at;
+        u32 got = join(40, NULL);
+        snprintf(name, sizeof(name), "left, and the old link stays for %d frames: a new one after %.1f s", slow_off, (now_at - start) / 60.0);
+        check(name, off && got && link && link != old && online());
+    }
+    slow_off = 5000;
+    int old = link;
+    nds_net_leave();
+    check("a link that never ends is not taken for a new one", !join(20, NULL) && link == old && !online());
+    return bad != 0;
+}
+END
+} > "$tmp/join.c"
+cc -Wall -Wno-unused-function -Wno-unused-variable -o "$tmp/join" "$tmp/join.c"
+"$tmp/join"

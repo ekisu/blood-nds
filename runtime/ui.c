@@ -136,7 +136,13 @@ void nds_ui_text(s32 x, s32 y, u32 rgb15, u32 alpha, const char *text, u32 len) 
 void nds_ui_words(u32 id, s32 x, s32 y, u32 rgb15, u32 alpha, const char *text, u32 len) {
     if (!back || id >= nds_font_count || now->used + len > WORDS || !len) return;
     s32 w = 0;
-    for (u32 i = 0; i < len; i++) if (text[i] >= 32 && text[i] < 127) w += nds_fonts[id].wide[text[i] - 32];
+    s32 end = 0;
+    for (u32 i = 0; i < len; i++) {
+        if (text[i] < 32 || text[i] > 126) continue;
+        end = MAX(end, w + nds_fonts[id].cell[text[i] - 32]);
+        w += nds_fonts[id].wide[text[i] - 32];
+    }
+    w = MAX(w, end);
     Shape *s = add(x, y, w, nds_fonts[id].tall, rgb15, alpha);
     if (!s) return;
     memcpy(now->words + now->used, text, len);
@@ -163,7 +169,7 @@ static void draw_words(const Shape *s, Box b, u16 color) {
     for (u32 i = 0; i < s->len && pen < b.x1; i++) {
         u32 c = (u8)now->words[s->text + i] - 32;
         if (c > 94) continue;
-        s32 wide = f->wide[c], stride = (wide + 3) / 4;
+        s32 wide = f->cell[c], stride = (wide + 3) / 4;
         const u8 *glyph = f->pixels + f->at[c];
         s32 x0 = MAX(b.x0 - pen, 0), x1 = MIN(b.x1 - pen, wide);
         for (s32 y = b.y0; y < b.y1 && x0 < x1; y++) {
@@ -175,7 +181,7 @@ static void draw_words(const Shape *s, Box b, u16 color) {
                 if (ink) p[x] = ink == 3 && s->alpha == 32 ? color : mix(p[x], color, s->alpha * ink / 3);
             }
         }
-        pen += wide;
+        pen += f->wide[c];
     }
 }
 static void draw(const Shape *s, Box part) {
@@ -215,9 +221,13 @@ u32 nds_ui_show(void) {
     Box part[PARTS];
     u32 parts = 0;
     static const Box screen[2] = {{0, 0, W, 192}, {0, 192, W, H}};
-    u32 n = MAX(now->count, old->count), pixels = 0;
-    for (u32 i = 0; i < n; i++) {
-        const Shape *a = i < now->count ? &now->shapes[i] : NULL, *b = i < old->count ? &old->shapes[i] : NULL;
+    // What is the same at the start and at the end needs no look, so a shape that comes or goes in the
+    // middle does not make all after it look new.
+    u32 n = MAX(now->count, old->count), least = MIN(now->count, old->count), start = 0, end = 0, pixels = 0;
+    while (start < least && same(&now->shapes[start], &old->shapes[start])) start++;
+    while (end < least - start && same(&now->shapes[now->count - 1 - end], &old->shapes[old->count - 1 - end])) end++;
+    for (u32 i = start; i < n - end; i++) {
+        const Shape *a = i < now->count - end ? &now->shapes[i] : NULL, *b = i < old->count - end ? &old->shapes[i] : NULL;
         if (a && b && same(a, b)) continue;
         for (int s = 0; s < 2; s++) {
             if (a) change(part, &parts, cut(cut(a->at, a->clip), screen[s]));

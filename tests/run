@@ -6,6 +6,8 @@ tool=$root/bin/blood-nds
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 
 echo "== nds package"; (cd "$root/nds" && blood test)
+echo "== the computer's side of the lab"; "$root/tests/lab"
+echo "== joining a network"; "$root/tests/join"
 echo "== breakout"; (cd "$root/examples/breakout" && "$tool" test && "$tool" test --rom && "$tool" build)
 echo "== timer, with ui"; cd "$root/examples/timer"; "$tool" test; "$tool" test --rom; "$tool" build; "$tool" emu run 8
 # Its Start button is green.
@@ -27,6 +29,55 @@ must_fail() { # WHAT IT SAYS, THEN THE COMMAND
 must_fail "wrong_tests.blood:3" "$tool" test -k "wrong color"
 must_fail "assertion failed in game" "$tool" test --rom -k "wrong sum"
 must_fail "run this test with .blood-nds test" blood test -k "wrong color"
+rm game/wrong_tests.blood
+echo "== a program that needs a larger stack"
+cat > game/deep_tests.blood <<'END'
+namespace game
+
+fn deep(n: u32) -> u32 {
+    let room = [n; 64]
+    if n > 0u32 { room[(n % 64u32).to_u64()] = deep(n - 1u32) }
+    room[(n % 7u32).to_u64()] + room[(n % 64u32).to_u64()] % 9u32
+}
+test "deep" { assert deep(100u32) > 0u32 }
+END
+must_fail "the stack is full" "$tool" test --rom -k deep
+echo 'stack_kb = 64' >> nds.toml; "$tool" test --rom -k deep
+sed -i 's/stack_kb = 64/stack_kb = 13/' nds.toml; must_fail "multiple of 8" "$tool" build
+echo "== a slow program notices that the network is gone"
+"$tool" new "$tmp/offline" --from "path:$root" > /dev/null; cd "$tmp/offline"; rm -f game/*_tests.blood
+cat > game/main.blood <<'END'
+namespace game
+
+/// Shows a picture every five frames, while the script takes the network away.
+pub fn main() -> u8 {
+    let good = false
+    provide { nds.Console } {
+        if !nds.Net.connect(30u32) { nds.Log.line("no network"); return 1u8 }
+        let start = nds.Clock.micros()
+        // A router that never answered is not missed, so the network goes a while later
+        let cut = false
+        while nds.Net.online() && nds.Clock.micros() - start < 90000000 {
+            if !cut && nds.Clock.micros() - start > 10000000 { cut = true; nds.Log.line("cut") }
+            let _ = nds.Frame.next()
+            let end = nds.Clock.micros() + 70000
+            while nds.Clock.micros() < end {}
+        }
+        good = !nds.Net.online() && nds.Clock.micros() - start > 30000000
+        nds.Log.line("online ${nds.Net.online()} after ${(nds.Clock.micros() - start) / 1000000} s")
+        good = good && nds.Net.connect(40u32) && nds.Net.online()
+        nds.Log.line("back ${nds.Net.online()}")
+        // Who leaves is out at once, and does not find the old connection when it comes back
+        nds.Net.leave()
+        good = good && !nds.Net.online()
+        start = nds.Clock.micros()
+        good = good && nds.Net.connect(40u32) && nds.Clock.micros() - start > 900000
+        nds.Log.line("again ${nds.Net.online()} after ${(nds.Clock.micros() - start) / 1000} ms")
+    }
+    if good { 0u8 } else { 1u8 }
+}
+END
+echo '"cut" offline 3600' > script.txt; "$tool" emu run 180 script.txt
 echo "== self-test on the DS"; cd "$root/tests/selftest"; "$tool" test; "$tool" test --rom
 echo "== every feature on the DS"; cd "$root/tests/suite"; "$tool" test; "$tool" emu run
 "$root/tests/suite/against-dsi" build/emu

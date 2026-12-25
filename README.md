@@ -70,11 +70,11 @@ test "right moves the hero" {
 | `nds.Stream` | Sound your program computes |
 | `nds.Mic` | Loudness and samples from the microphone |
 | `nds.Save` | One save of up to 4 KB, as `NAME.sav` on the flashcard |
-| `nds.Files` | Files and folders on the SD card, and the game's own at `nitro:/` |
+| `nds.Files` | Files and folders on the SD card, with sizes, dates and copies in the background, and the game's own at `nitro:/` |
 | `nds.Memory` | Load a picture, texture or sound ahead of time and keep it |
 | `nds.Clock`, `nds.Machine` | Date, microseconds, battery, user name, DSi speed |
 | `nds.Camera` | The DSi's two cameras, onto the canvas |
-| `nds.Net` | Wi-Fi with the console's saved networks: HTTP, HTTPS, TCP both ways |
+| `nds.Net` | Wi-Fi with the console's saved networks: HTTP, HTTPS, TCP both ways, and connections and whole files that open and travel in the background |
 | `nds.Log` | Notes and screenshots for you while developing |
 
 `nds.Keyboard` is a ready-made stylus keyboard. `nds/nds.blood` documents every call, and `tests/suite` uses them all. `nds.Fake` covers the picture, sound, save and log in tests; put `nds.FakeDevice` inside or around it for the rest.
@@ -98,7 +98,11 @@ The build says what to change when a file does not fit these rules.
 
 ## Settings
 
-`nds.toml` takes `name`, `title`, `author`, `entry`, `heap_kb` (up to 3072), `dsi`, `https` and `ui`. With `dsi = true` the game opens only on a DSi, runs at 134 MHz and may use up to 12288 KB. Without it the game runs on every model, and `nds.Machine.is_dsi` tells them apart.
+`nds.toml` takes `name`, `title`, `author`, `entry`, `heap_kb` (up to 3072), `stack_kb`, `dsi`, `https` and `ui`. With `dsi = true` the game opens only on a DSi, runs at 134 MHz and may use up to 12288 KB. Without it the game runs on every model, and `nds.Machine.is_dsi` tells them apart.
+
+### Faster Wi-Fi with `dsi = true`
+
+A DSi has memory to spare, so its programs get their own build of [DSWifi](https://github.com/blocksds/dswifi), from `nix/dswifi.nix`: larger windows and queues, 19 connections instead of 7, and fewer copies of each packet. The changes are in `nix/dswifi.patch`. To move a file, use `nds.Net.send_file` and `receive_file` instead of reading and sending it in pieces.
 
 ### HTTPS
 
@@ -132,7 +136,7 @@ nds_ui.run<State, Msg>(nds_ui.Look { area: .Both, fonts: [assets.FONT_BODY_12, a
 
 - `ui` works only when something changed. That costs a DSi 15 to 50 ms, so one to three frames, and a DS more. Do not change its state on every frame: draw what moves with `nds.Surface`.
 - Sizes are in pixels. Text is ASCII. Boxes, borders, round corners, see-through colors and wrapped text are drawn; images, shadows, gradients and blur are not.
-- The program gets a stack of 64 KB, and the log says how much of it was used.
+- The program gets a stack of 64 KB, unless `stack_kb` says more, and the log says how much of it was used.
 ## Your own C
 
 For something `nds` does not have, or a loop that must be as fast as it gets, put `.c` files in `c/`. They can use [libnds](https://blocksds.skylyrac.net/docs/libnds/) with `#include <nds.h>`, and are compiled with the game for the main processor (ARM9). Blood declares what they have as a service:
@@ -201,6 +205,8 @@ A script plays the game: `blood-nds emu run 10 tests/start.txt`. Each line start
 120 touch 60 140 5     # x and y on the bottom screen, and for how many frames
 200 RIGHT 30           # hold a key for 30 frames
 240 shot               # save both screens as frame-240.png
+300 offline 600        # nothing on the network answers for 600 frames
+"halfway" offline 600  # the same, from when the game writes this line with nds.Log.line
 ```
 
 ### Your tests as ARM code: `test --rom`
@@ -213,7 +219,8 @@ The emulator is [melonDS DS](https://github.com/JesseTG/melonds-ds). Its picture
 
 - **Speed.** It has no data cache, so a frame that fits here may not fit there. In `tests/suite`, 3D takes a third to a half less time than on a DSi, and canvas lines a quarter to a third more. Under `nds.Console.Emulated`, times mean nothing.
 - **Your own C.** Forgetting `DC_FlushRange` before a DMA works here and fails on a DS.
-- **What only a DSi has** (`dsi = true`), cameras, the microphone and Wi-Fi.
+- **What only a DSi has** (`dsi = true`), cameras and the microphone.
+- **Wi-Fi's speed.** Without `dsi = true` it does work, through your computer, which programs find at `10.64.0.1`: a server that listens on `127.0.0.1` is enough to test a client.
 
 ## On a real DS
 
@@ -233,7 +240,7 @@ blood-nds lab run
 
 `lab run` builds the game, sends it, restarts the DSi into it and waits for `main` to return. Then it prints what `nds.Log.line` wrote, saves each `nds.Log.shot` as a PNG in `build/lab/`, and exits with 1 if the game crashed or returned anything but 0. A game that shows no frame for 60 seconds is stopped.
 
-It looks for the lab at its last address and then on the rest of your network; to name it yourself, use `lab run HOST`. The lab pings the router to notice when Wi-Fi goes away and joins again, and keeps the times in `/lab/lab.log`. After you update blood-nds, `blood-nds lab update` replaces the open lab app over Wi-Fi.
+Without a host, `lab run` and `lab update` look for the lab at its last address and then on the rest of your network. With one, as in `lab run 192.168.0.7`, they call only that address, and fail if no lab answers there. `lab build` makes the ROM that `lab run` sends, in `build/`, and calls nobody. The lab pings the router to notice when Wi-Fi goes away and joins again, and keeps the times in `/lab/lab.log`. After you update blood-nds, `blood-nds lab update` replaces the open lab app over Wi-Fi.
 
 The lab has no password. Anyone on your network can read and write `/lab` on the card, and run ROMs, while it is open.
 
@@ -246,7 +253,8 @@ The lab has no password. Anyone on your network can read and write `/lab` on the
 - 3D textures share 128 KB. A pixel takes 2 bits with up to 3 colors, 4 with 15, 8 with 255 and 16 with more.
 - No local multiplayer between consoles, and no slot-2 accessories such as the Rumble Pak.
 - A DS joins only open and WEP networks. A DSi also joins WPA2.
-- The stack has 16 KB, or 64 KB with `ui = true`, so avoid deep recursion. Data in `Vec` and `str` lives in the heap (`heap_kb`).
+- The stack has about 9 KB, all of it in fast memory. `stack_kb = 64` in `nds.toml` gives a larger one, in main memory; `ui = true` does so by itself. A program with much state in structs may need it: they live on the stack until they are put in a `Vec`. When the stack ends, the program stops with "the stack is full"; under `emu run` and `lab run`, the log says how much of a larger one was used, and how much each thread of the runtime used of its own.
+- When `main` returns 0, the console goes back to the loader that opened the program, or restarts if there is none. Any other number stays on the screen. Data in `Vec` and `str` lives in the heap (`heap_kb`).
 - The DS has no floating point unit. Use integers, like the 1/256 pixels in `examples/breakout/game/rules.blood`.
 - In hot loops, a `u32` counter is faster than `u64`.
 - `std` services for files, network, processes and threads do not work; use the ones above.
@@ -261,8 +269,8 @@ The rewrite edits text the compiler prints, so blood-nds accepts one Blood versi
 
 ## Tests
 
-`nix develop .#dev --command tests/run` tests the `nds` package, the examples and a new game, on this computer and in ROMs. `tests/selftest` does the same text, 64-bit, float and heap work on both and compares the results. `tests/suite` then uses every service, checks that `nds.Fake` and `nds.Console.Emulated` keep the same rules, and `tests/suite/against-dsi` compares its pictures and times with those a real DSi left in `tests/suite/dsi`. For what an emulator lacks, such as Wi-Fi, cameras and the microphone, run it on a DSi: `cd tests/suite && ../../bin/blood-nds lab run HOST`. It plays sounds and listens for them, so leave the volume up.
+`nix develop .#dev --command tests/run` tests the `nds` package, the examples and a new game, on this computer and in ROMs. `tests/lab` tests the computer's side of the lab against a made-up one, in a network namespace where no console can be reached. `tests/selftest` does the same text, 64-bit, float and heap work on both and compares the results. `tests/suite` then uses every service, checks that `nds.Fake` and `nds.Console.Emulated` keep the same rules, and `tests/suite/against-dsi` compares its pictures and times with those a real DSi left in `tests/suite/dsi`. For what an emulator lacks, such as Wi-Fi, cameras and the microphone, run it on a DSi: `cd tests/suite && ../../bin/blood-nds lab run HOST`. It plays sounds and listens for them, so leave the volume up.
 
 ## License
 
-[MIT](LICENSE). ROMs also contain parts of [BlocksDS](https://blocksds.skylyrac.net/docs/guides/licenses/), under their own licenses, and with `https = true` parts of [Mbed TLS](https://github.com/Mbed-TLS/mbedtls) (Apache 2.0).
+[MIT](LICENSE). ROMs also contain parts of [BlocksDS](https://blocksds.skylyrac.net/docs/guides/licenses/), under their own licenses (`runtime/arm7.c` and `nix/dswifi.patch` change parts of it), and with `https = true` parts of [Mbed TLS](https://github.com/Mbed-TLS/mbedtls) (Apache 2.0).

@@ -4,7 +4,8 @@
 #                                     Exits 1 on a crash or no answer.
 #   lab update HOST ROM               replace the lab app with ROM
 #   lab find HOST                     print where the lab is
-# HOST may be empty: then the last address is tried, and after it the rest of the network.
+# A HOST that is given is the only address called. When it is empty, the last address is tried, and
+# after it the rest of the network.
 use strict;
 use warnings;
 use Errno 'EINPROGRESS';
@@ -14,6 +15,7 @@ use IO::Select;
 use IO::Socket::INET;
 
 my ($what, $host, @rest) = @ARGV;
+my $named = length($host // '');
 my $port = 5050;
 my $memory = ($ENV{XDG_STATE_HOME} || "$ENV{HOME}/.local/state") . '/blood-nds/lab';
 $| = 1;
@@ -62,8 +64,9 @@ sub scan {
     return grep { scalar dial($_) } @open;
 }
 
-# Connects to the lab, wherever it is now, and remembers the address.
+# Connects to the lab. Without a HOST, wherever it is now.
 sub reach {
+    return dial($host) if $named;
     my $last = do { local (@ARGV, $/) = -e $memory ? $memory : '/dev/null'; <> } // '';
     my %tried;
     for my $at (grep { length && !$tried{$_}++ } $host, $last) {
@@ -124,7 +127,7 @@ sub again {
     return;
 }
 
-my ($s, $version) = reach() or fail(($host ? "no lab at $host or" : 'no lab') . " on this network: open lab.nds on the DSi (blood-nds lab install puts it there)");
+my ($s, $version) = reach() or fail(($named ? "no lab at $host" : 'no lab on this network') . ": open lab.nds on the DSi (blood-nds lab install puts it there)");
 keep();
 
 if ($what eq 'find') { print "$host\n"; exit 0 }

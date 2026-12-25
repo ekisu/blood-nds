@@ -6,7 +6,7 @@ set -e
 src=$BLOOD_NDS_RUNTIME
 gcc=$WONDERFUL_TOOLCHAIN/toolchain/gcc-arm-none-eabi/bin/arm-none-eabi-gcc
 sdk=$BLOCKSDS
-arm7=$sdk/sys/arm7/main_core/arm7_dswifi_maxmod.elf
+arm7=$sdk/sys/arm7/main_core/arm7_dswifi_maxmod.elf wifi=$sdk/libs/dswifi
 runtime="$src/runtime.c $src/video.c $src/space.c $src/audio.c $src/device.c $src/net.c $src/ui.c gen/assets.c"
 case $1 in
   game) inputs="$runtime blood.o" icon=gen/icon.bmp banner=$(cat gen/banner.txt) ;;
@@ -21,14 +21,17 @@ if [ "$1" != lab ] && [ -n "${BLOOD_NDS_TLS:-}" ]; then
   https="-DNDS_HTTPS -I$BLOOD_NDS_TLS/include -DMBEDTLS_USER_CONFIG_FILE=\"mbedtls_nds.h\""
 fi
 specs=ds_arm9 pack=
-if [ -n "${BLOOD_NDS_DSI:-}" ]; then specs=dsi_arm9 pack="-uc 3"; fi # 15 MB of memory, and only a DSi opens it
+if [ -n "${BLOOD_NDS_DSI:-}" ]; then
+  # 15 MB of memory, and only a DSi opens it
+  specs=dsi_arm9 pack="-uc 3" wifi=$BLOOD_NDS_WIFI arm7=$BLOOD_NDS_WIFI/arm7.elf
+fi
 # What nitro:/ has: the game's files and what gen/ puts there.
 dirs=
 if [ "$1" != lab ]; then for d in "${BLOOD_NDS_ASSETS:-../assets}/files" gen/rom; do [ ! -d "$d" ] || dirs="$dirs $d"; done; fi
 [ -z "$dirs" ] || pack="$pack -d$dirs"
 [ -f "$icon" ] || icon=$sdk/sys/icon.bmp
 flags="-marm -mcpu=arm946e-s+nofp -std=gnu17 -O2 -Wall -ffunction-sections -fdata-sections \
-  -D__NDS__ -DARM9 -Igen -I$src -I$sdk/libs/libnds/include -I$sdk/libs/dswifi/include -I$sdk/libs/maxmod/include \
+  -D__NDS__ -DARM9 -Igen -I$src -I$sdk/libs/libnds/include -I$wifi/include -I$sdk/libs/maxmod/include \
   -specs=$sdk/sys/crts/$specs.specs $https"
 
 # Most C is the same in every ROM, so its objects are kept, for all games. The key is everything that
@@ -70,6 +73,6 @@ for p in $waiting; do wait "$p" || failed=1; done
 [ -z "$cache" ] || find "$cache" -type f -mtime +30 -delete 2>/dev/null || true
 
 # shellcheck disable=SC2086 # flags, objects and pack are lists
-"$gcc" $flags $objects -L"$sdk/libs/libnds/lib" -L"$sdk/libs/dswifi/lib" -L"$sdk/libs/maxmod/lib" \
+"$gcc" $flags $objects -L"$sdk/libs/libnds/lib" -L"$wifi/lib" -L"$sdk/libs/maxmod/lib" \
   -Wl,--gc-sections -Wl,--start-group -ldswifi9 -lmm9 -lnds9 -lc -Wl,--end-group -o "$1.elf"
 "$sdk/tools/ndstool/ndstool" -c "$1.nds" -9 "$1.elf" -7 "$arm7" -b "$icon" "$banner" $pack > /dev/null

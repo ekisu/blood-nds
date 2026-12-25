@@ -57,13 +57,24 @@ pub extern service Shim {
     fn mic_read(mut out: [i16]) -> u32 = "nds_mic_read";
     fn save_read(mut out: [u8]) -> u32 = "nds_save_read";
     fn save_write(data: [u8]) -> u32 = "nds_save_write";
-    fn file_size(path: [u8]) -> i32 = "nds_file_size";
     fn file_read(path: [u8], start: u32, mut out: [u8]) -> u32 = "nds_file_read";
     fn file_write(path: [u8], data: [u8], append: u32) -> u32 = "nds_file_write";
     fn file_remove(path: [u8]) -> u32 = "nds_file_remove";
     fn file_folder(path: [u8]) -> u32 = "nds_file_folder";
+    fn file_rename(from: [u8], to: [u8]) -> u32 = "nds_file_rename";
+    fn file_about(path: [u8], mut out: [u32]) -> u32 = "nds_file_about";
+    fn file_date(path: [u8], date: u32) -> u32 = "nds_file_date";
+    fn file_copy(from: [u8], to: [u8]) -> u32 = "nds_file_copy";
+    fn file_copied(mut out: [u32]) -> u32 = "nds_file_copied";
+    fn file_copy_stop() = "nds_file_copy_stop";
+    fn file_room() -> u64 = "nds_file_room";
+    fn file_count(path: [u8]) -> u32 = "nds_file_count";
     fn list(path: [u8]) -> u32 = "nds_list";
     fn list_next(mut out: [u8]) -> u32 = "nds_list_next";
+    fn list_start(path: [u8]) -> u32 = "nds_list_start";
+    fn list_on(list: u32, mut out: [u8]) -> u32 = "nds_list_on";
+    fn list_stop(list: u32) = "nds_list_stop";
+    fn file_short_name(path: [u8], mut out: [u8]) -> u32 = "nds_file_short_name";
     fn time(mut out: [u32]) = "nds_time";
     fn micros() -> u64 = "nds_micros";
     fn is_dsi() -> u32 = "nds_is_dsi";
@@ -74,16 +85,25 @@ pub extern service Shim {
     fn camera_shoot() -> u32 = "nds_camera_shoot";
     fn camera_close() = "nds_camera_close";
     fn net_connect(seconds: u32) -> u32 = "nds_net_connect";
+    fn net_join(seconds: u32) = "nds_net_join";
+    fn net_joining() -> u32 = "nds_net_joining";
     fn net_online() -> u32 = "nds_net_online";
     fn net_leave() = "nds_net_leave";
     fn net_address() -> u32 = "nds_net_address";
     fn net_problem(mut out: [u8]) -> u32 = "nds_net_problem";
     fn net_open(host: [u8], port: u32, secure: u32) -> u32 = "nds_net_open";
+    fn net_open_soon(host: [u8], port: u32, seconds: u32) -> u32 = "nds_net_open_soon";
     fn net_send(connection: u32, data: [u8]) -> u32 = "nds_net_send";
+    fn net_send_some(connection: u32, data: [u8]) -> i32 = "nds_net_send_some";
     fn net_receive(connection: u32, mut out: [u8]) -> i32 = "nds_net_receive";
     fn net_close(connection: u32) = "nds_net_close";
     fn net_listen(port: u32) -> u32 = "nds_net_listen";
-    fn net_accept() -> u32 = "nds_net_accept";
+    fn net_deafen(port: u32) = "nds_net_deafen";
+    fn net_accept(port: u32) -> u32 = "nds_net_accept";
+    fn net_peer(connection: u32) -> u32 = "nds_net_peer";
+    fn net_travel(connection: u32, path: [u8], start: u32, how: u32) -> u32 = "nds_net_travel";
+    fn net_travelled(connection: u32, mut out: [u32]) -> u32 = "nds_net_travelled";
+    fn net_wait() -> u32 = "nds_net_wait";
     fn http(url: [u8], body: [u8], post: u32) -> u32 = "nds_http";
     fn http_size() -> u32 = "nds_http_size";
     fn http_body(mut out: [u8]) -> u32 = "nds_http_body";
@@ -211,13 +231,13 @@ pub layer HardwareSave: Save needs { Shim } {
 
 pub layer HardwareFiles: Files needs { Shim } {
     fn size(path: str) -> Option<u64> {
-        let n = Shim.file_size(std.bytes.of_str(path))
-        if n < 0i32 { .None } else { .Some(n.to_u64()) }
+        let out: [u32; 2] = [0u32; 2]
+        if Shim.file_about(std.bytes.of_str(path), mut out) == 1u32 { .Some(out[0].to_u64()) } else { .None }
     }
     fn read(path: str) -> Option<Vec<u8>> {
-        let size = Shim.file_size(std.bytes.of_str(path))
-        if size < 0i32 { return .None }
-        let out: Vec<u8> = Vec.filled<u8>(size.to_u64(), 0u8)
+        let about: [u32; 2] = [0u32; 2]
+        if Shim.file_about(std.bytes.of_str(path), mut about) != 1u32 { return .None }
+        let out: Vec<u8> = Vec.filled<u8>(about[0].to_u64(), 0u8)
         let n = Shim.file_read(std.bytes.of_str(path), 0u32, mut out)
         if n.to_u64() == out.len() { .Some(out) } else { .None }
     }
@@ -233,15 +253,85 @@ pub layer HardwareFiles: Files needs { Shim } {
     fn list(path: str) -> Vec<Entry> {
         let found: Vec<Entry> = Vec.new()
         if Shim.list(std.bytes.of_str(path)) == 0u32 { return found }
-        let room: [u8; 256] = [0u8; 256]
+        let room: [u8; 264] = [0u8; 264]
         while true {
             let n = Shim.list_next(mut room)
             if n == 0u32 { break }
-            let end = (n & 65535u32).to_u64()
-            found.push(Entry { name: std.text.from_utf8_lossy(room[0..end]), folder: n >= 65536u32 })
+            found.push(entry_in(room, n))
         }
         found
     }
+    fn start_list(path: str) -> Option<u32> { let n = Shim.list_start(std.bytes.of_str(path)); if n == 0u32 { .None } else { .Some(n) } }
+    fn list_on(list: u32, most: u32) -> Option<Vec<Entry>> {
+        let found: Vec<Entry> = Vec.new()
+        let room: [u8; 264] = [0u8; 264]
+        while found.len() < most.to_u64() {
+            let n = Shim.list_on(list, mut room)
+            if n == 4294967295u32 { return .None }
+            if n == 0u32 { return .Some(found) }
+            found.push(entry_in(room, n))
+        }
+        .Some(found)
+    }
+    fn stop_list(list: u32) { Shim.list_stop(list) }
+    fn short_name(path: str) -> Option<str> {
+        let room: [u8; 16] = [0u8; 16]
+        let n = Shim.file_short_name(std.bytes.of_str(path), mut room).to_u64()
+        if n == 0 { .None } else { .Some(std.text.from_utf8_lossy(room[0..n])) }
+    }
+    fn about(path: str) -> Option<Entry> {
+        let out: [u32; 2] = [0u32; 2]
+        let what = Shim.file_about(std.bytes.of_str(path), mut out)
+        if what == 0u32 { return .None }
+        .Some(Entry { name: last_name(path), folder: what == 2u32, size: out[0], changed: time_of_fat(out[1]) })
+    }
+    fn rename(from: str, to: str) -> bool { Shim.file_rename(std.bytes.of_str(from), std.bytes.of_str(to)) != 0u32 }
+    fn copy(from: str, to: str) -> bool { Shim.file_copy(std.bytes.of_str(from), std.bytes.of_str(to)) != 0u32 }
+    fn copied() -> Option<Progress> {
+        let out: [u32; 1] = [0u32]
+        let state = Shim.file_copied(mut out)
+        progress_of(state, out[0])
+    }
+    fn stop_copy() { Shim.file_copy_stop() }
+    fn count(path: str) -> u32 { Shim.file_count(std.bytes.of_str(path)) }
+    fn room() -> Option<u64> { let n = Shim.file_room(); if n == 18446744073709551615 { .None } else { .Some(n) } }
+    fn set_changed(path: str, time: Time) -> bool { Shim.file_date(std.bytes.of_str(path), fat_of_time(time)) != 0u32 }
+}
+
+priv fn entry_in(room: [u8; 264], n: u32) -> Entry {
+    let end = 8 + (n & 65535u32).to_u64()
+    Entry { name: std.text.from_utf8_lossy(room[8..end]), folder: n >= 65536u32, size: word_at(room[0..4]), changed: time_of_fat(word_at(room[4..8])) }
+}
+
+// The numbers are MOVES and those after it, in `runtime/runtime.h`.
+priv fn progress_of(state: u32, bytes: u32) -> Option<Progress> {
+    match state {
+        0u32 => .None,
+        1u32 => .Some(Progress { bytes, state: .Moving }),
+        2u32 => .Some(Progress { bytes, state: .Done }),
+        4u32 => .Some(Progress { bytes, state: .Full }),
+        _ => .Some(Progress { bytes, state: .Broken }),
+    }
+}
+priv fn word_at(b: [u8]) -> u32 { b[0].to_u32() | b[1].to_u32() << 8u32 | b[2].to_u32() << 16u32 | b[3].to_u32() << 24u32 }
+
+// FAT keeps a date in one number: years from 1980, and seconds in pairs.
+priv fn time_of_fat(d: u32) -> Option<Time> {
+    if d >> 16u32 == 0u32 { return .None }
+    let year = (d >> 25u32) + 1980u32
+    let month = (d >> 21u32) & 15u32
+    let day = (d >> 16u32) & 31u32
+    .Some(Time { year, month, day, hour: (d >> 11u32) & 31u32, minute: (d >> 5u32) & 63u32, second: (d & 31u32) * 2u32, weekday: weekday(year, month, day) })
+}
+priv fn fat_of_time(t: Time) -> u32 {
+    (t.year - 1980u32) << 25u32 | t.month << 21u32 | t.day << 16u32 | t.hour << 11u32 | t.minute << 5u32 | t.second / 2u32
+}
+// Zeller's rule: January and February belong to the year before.
+priv fn weekday(year: u32, month: u32, day: u32) -> u32 {
+    let early = month < 3u32
+    let y = if early { year - 1u32 } else { year }
+    let m = if early { month + 12u32 } else { month }
+    (day + 13u32 * (m + 1u32) / 5u32 + y + y / 4u32 - y / 100u32 + y / 400u32 + 6u32) % 7u32
 }
 
 pub layer HardwareMachine: Clock, Machine needs { Shim } {
@@ -289,15 +379,19 @@ priv fn reply(status: u32) -> Option<Reply> needs { Shim } {
     let _ = Shim.http_body(mut body)
     .Some(Reply { status, body })
 }
+priv fn dotted(a: u32) -> str {
+    if a == 0u32 { "" } else { "${a >> 24u32}.${(a >> 16u32) & 255u32}.${(a >> 8u32) & 255u32}.${a & 255u32}" }
+}
 priv fn some_connection(c: u32) -> Option<u32> { if c == 0u32 { .None } else { .Some(c) } }
 
 pub layer HardwareNet: Net needs { Shim } {
     fn connect(seconds: u32) -> bool { Shim.net_connect(seconds) != 0u32 }
+    fn join(seconds: u32) { Shim.net_join(seconds) }
+    fn joining() -> bool { Shim.net_joining() != 0u32 }
     fn online() -> bool { Shim.net_online() != 0u32 }
     fn leave() { Shim.net_leave() }
     fn address() -> str {
-        let a = Shim.net_address()
-        if a == 0u32 { "" } else { "${a >> 24u32}.${(a >> 16u32) & 255u32}.${(a >> 8u32) & 255u32}.${a & 255u32}" }
+        dotted(Shim.net_address())
     }
     fn get(url: str) -> Option<Reply> { reply(Shim.http(std.bytes.of_str(url), b"", 0u32)) }
     fn post(url: str, body: [u8]) -> Option<Reply> { reply(Shim.http(std.bytes.of_str(url), body, 1u32)) }
@@ -308,7 +402,12 @@ pub layer HardwareNet: Net needs { Shim } {
     }
     fn open(host: str, port: u32) -> Option<u32> { some_connection(Shim.net_open(std.bytes.of_str(host), port, 0u32)) }
     fn open_secure(host: str, port: u32) -> Option<u32> { some_connection(Shim.net_open(std.bytes.of_str(host), port, 1u32)) }
+    fn open_soon(host: str, port: u32, seconds: u32) -> Option<u32> { some_connection(Shim.net_open_soon(std.bytes.of_str(host), port, seconds)) }
     fn send(connection: u32, data: [u8]) -> bool { Shim.net_send(connection, data) != 0u32 }
+    fn send_some(connection: u32, data: [u8]) -> Option<u32> {
+        let n = Shim.net_send_some(connection, data)
+        if n < 0i32 { .None } else { .Some(n.to_u32()) }
+    }
     fn receive(connection: u32) -> Option<Vec<u8>> {
         let room: [u8; 2048] = [0u8; 2048]
         let n = Shim.net_receive(connection, mut room)
@@ -316,7 +415,22 @@ pub layer HardwareNet: Net needs { Shim } {
     }
     fn close(connection: u32) { Shim.net_close(connection) }
     fn listen(port: u32) -> bool { Shim.net_listen(port) != 0u32 }
-    fn accept() -> Option<u32> { some_connection(Shim.net_accept()) }
+    fn stop_listening(port: u32) { Shim.net_deafen(port) }
+    fn accept() -> Option<u32> { some_connection(Shim.net_accept(0u32)) }
+    fn accept_from(port: u32) -> Option<u32> { some_connection(Shim.net_accept(port)) }
+    fn peer(connection: u32) -> str { dotted(Shim.net_peer(connection)) }
+    fn send_file(connection: u32, path: str, start: u32) -> bool { Shim.net_travel(connection, std.bytes.of_str(path), start, 0u32) != 0u32 }
+    fn receive_file(connection: u32, path: str, place: Place) -> bool {
+        let start = 0u32
+        let how = match place { .New => 1u32, .From(at) => { start = at; 2u32 }, .End => 3u32 }
+        Shim.net_travel(connection, std.bytes.of_str(path), start, how) != 0u32
+    }
+    fn progress(connection: u32) -> Option<Progress> {
+        let out: [u32; 1] = [0u32]
+        let state = Shim.net_travelled(connection, mut out)
+        progress_of(state, out[0])
+    }
+    fn wait() -> bool { Shim.net_wait() != 0u32 }
 }
 
 /// The console itself: `provide { nds.Console } { .. }` in `main`.

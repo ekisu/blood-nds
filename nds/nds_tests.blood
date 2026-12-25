@@ -120,8 +120,38 @@ test "fake files come and go" {
         assert Files.read("/a/b.txt") is .None
         assert Files.write("/a/b.txt", b"one") && Files.append("/a/b.txt", b"two")
         assert Files.size("/a/b.txt") == .Some(6) && Files.read_part("/a/b.txt", 2u32, 9u32) == b"etwo".to_vec()
-        assert Files.list("/a") == [Entry { name: "b.txt", folder: false }]
+        // Every change is a second after the one before
+        let first = Files.about("/a/b.txt")
+        assert Files.list("/a") == [Entry { name: "b.txt", folder: false, size: 6u32, changed: .Some(Time { year: 2004u32, month: 11u32, day: 21u32, hour: 12u32, minute: 0u32, second: 2u32, weekday: 0u32 }) }]
+        assert Files.write("/a/b.txt", b"onetwo") && Files.about("/a/b.txt") != first
+        let day = Time { year: 2026u32, month: 12u32, day: 24u32, hour: 9u32, minute: 30u32, second: 8u32, weekday: 4u32 }
+        assert Files.set_changed("/a/b.txt", day) && Files.about("/a/b.txt") == .Some(Entry { name: "b.txt", folder: false, size: 6u32, changed: .Some(day) })
+        assert Files.about("/a") == .Some(Entry { name: "a", folder: true }) && Files.about("/none") is .None
+        assert Files.make_folder("/c") && Files.rename("/a/b.txt", "/c/d.txt") && !Files.rename("/a/b.txt", "/e") && !Files.remove("/c")
+        assert Files.rename("/c", "/a") && Files.rename("/a/d.txt", "/a/b.txt") && !Files.rename("/a", "/a/c")
         assert Files.remove("/a/b.txt") && Files.list("/a").is_empty()
+    }
+}
+
+test "a folder is read in pieces" {
+    provide { FakeDevice } {
+        assert Files.start_list("/a") is .None
+        for n in 0..5 { assert Files.write("/a/$n", b"x") }
+        let whole = Files.list("/a")
+        let list = Files.start_list("/a") ?? 0u32
+        let first = Files.list_on(list, 3u32) ?? Vec.new()
+        let rest = Files.list_on(list, 3u32) ?? Vec.new()
+        assert first.len() == 3 && rest.len() == 2 && first[2] == whole[2] && rest[1] == whole[4]
+        // It is over, and another is given up
+        assert Files.list_on(list, 3u32) is .None
+        let other = Files.start_list("/a") ?? 0u32
+        Files.stop_list(other)
+        assert Files.list_on(other, 3u32) is .None
+        // The oldest leaves when there are too many
+        let old = Files.start_list("/a") ?? 0u32
+        for _ in 0..23 { let _ = Files.start_list("/a") }
+        assert Files.list_on(old, 3u32) is .None
+        assert Files.short_name("/a/1") is .None
     }
 }
 
@@ -135,6 +165,8 @@ test "the fake network serves pages and carries bytes" {
         let .Some(c) = Net.open("pc", 80u32) else { assert false; return }
         FakeNetControl.arrive(c, b"yo")
         assert Net.send(c, b"abc") && FakeNetControl.sent(c) == b"abc".to_vec()
+        FakeNetControl.set_takes(c, 2u32)
+        assert Net.send_some(c, b"def") == .Some(2u32) && Net.send_some(c, b"f") == .Some(0u32) && FakeNetControl.sent(c) == b"abcde".to_vec() && Net.send_some(99u32, b"x") is .None
         let .Some(got) = Net.receive(c) else { assert false; return }
         assert got == b"yo".to_vec()
         Net.close(c)
@@ -183,4 +215,108 @@ test "the fake surface keeps the last picture shown" {
 test "a font measures text" {
     let f = Font { id: 0u32, tall: 9i32, base: 8i32, wide: [5u8; 95] }
     assert f.width("abc") == 15i32 && f.width("") == 0i32
+}
+
+test "files travel between connections and the card" {
+    provide { FakeDevice } {
+        assert FakeNetControl.knock(21u32) is .None
+        assert Net.connect(1u32) && Net.listen(21u32) && Net.listen(22u32)
+        let .Some(c) = FakeNetControl.knock(22u32) else { assert false; return }
+        assert Net.accept_from(21u32) is .None && Net.accept_from(22u32) == .Some(c) && Net.accept() is .None
+        assert Net.peer(c) == "192.168.0.9" && Net.progress(c) is .None
+        assert Net.receive_file(c, "/up", .New)
+        FakeNetControl.arrive(c, b"hello")
+        assert Net.progress(c) == .Some(Progress { bytes: 5u32, state: .Moving })
+        FakeNetControl.hang_up(c)
+        assert Net.progress(c) == .Some(Progress { bytes: 5u32, state: .Done }) && Files.read("/up") == .Some(b"hello".to_vec())
+        Net.close(c)
+        let .Some(d) = Net.open("pc", 9u32) else { assert false; return }
+        assert Net.send_file(d, "/up", 2u32) && FakeNetControl.sent(d) == b"llo".to_vec() && !Net.send_file(d, "/none", 0u32)
+        assert Net.receive_file(d, "/up", .From(1u32)) && Files.read("/up") == .Some(b"h".to_vec())
+    }
+}
+
+test "a full fake card keeps what fits" {
+    provide { FakeDevice } {
+        assert Files.write("/a", b"12345")
+        FakeFilesControl.set_room(8)
+        assert !Files.write("/b", b"12345") && Files.read("/b") == .Some(b"123".to_vec()) && !Files.append("/a", b"6")
+        assert Files.remove("/b") && Files.write("/b", b"123")
+    }
+}
+
+test "a fake copy takes its time" {
+    provide { FakeDevice } {
+        assert Files.write("/a", Vec.filled<u8>(100000, 7u8)) && Files.copied() is .None
+        assert Files.copy("/a", "/b") && !Files.copy("/a", "/c") && !Files.copy("/none", "/c")
+        assert Files.copied() == .Some(Progress { bytes: 65536u32, state: .Moving })
+        Files.stop_copy()
+        assert Files.copied() == .Some(Progress { bytes: 65536u32, state: .Broken }) && Files.size("/b") == .Some(65536)
+        assert !Files.copy("/a", "/b") && Files.copy("/a", "/c")
+        FakeFilesControl.set_room(240000)
+        let _ = Files.copied()
+        assert Files.copied() == .Some(Progress { bytes: 65536u32, state: .Full })
+    }
+}
+
+test "the fake network joins later, and the fake card knows its room" {
+    provide { FakeDevice } {
+        FakeNetControl.answer_join(.Moving)
+        Net.join(5u32)
+        assert !Net.online() && Net.joining()
+        FakeNetControl.answer_join(.Done)
+        assert Net.online() && !Net.joining()
+        Net.leave()
+        FakeNetControl.answer_join(.Broken)
+        Net.join(5u32)
+        assert !Net.online() && !Net.joining()
+        FakeFilesControl.set_room(100)
+        assert Files.write("/a", b"12345") && Files.room() == .Some(95) && Files.count("/") == 1u32
+    }
+}
+
+test "the fake network opens later, breaks, and reaches the program itself" {
+    provide { FakeDevice } {
+        assert Net.open_soon("pc", 21u32, 5u32) is .None && Net.connect(1u32) && Net.listen(21u32)
+        FakeNetControl.answer_calls(.Moving)
+        let .Some(never) = Net.open_soon("pc", 21u32, 5u32) else { assert false; return }
+        assert Net.progress(never) == .Some(Progress { bytes: 0u32, state: .Moving })
+        Net.close(never)
+        assert Net.progress(never) is .None
+        FakeNetControl.answer_calls(.Done)
+        let .Some(near) = Net.open_soon("192.168.0.2", 21u32, 5u32) else { assert false; return }
+        let .Some(far) = Net.accept_from(21u32) else { assert false; return }
+        assert Net.progress(near) == .Some(Progress { bytes: 0u32, state: .Done }) && Net.peer(far) == "192.168.0.2"
+        assert Files.write("/a", b"hello") && Net.receive_file(near, "/b", .New) && Net.send_file(far, "/a", 0u32)
+        Net.close(far)
+        assert Net.progress(near) == .Some(Progress { bytes: 5u32, state: .Done }) && Files.read("/b") == .Some(b"hello".to_vec())
+        let .Some(nobody) = Net.open_soon("192.168.0.2", 22u32, 5u32) else { assert false; return }
+        assert Net.progress(nobody) == .Some(Progress { bytes: 0u32, state: .Broken }) && Net.open("192.168.0.2", 22u32) is .None
+
+        FakeNetControl.set_pace(2u32)
+        let .Some(sender) = Net.open("192.168.0.2", 21u32) else { assert false; return }
+        let .Some(getter) = Net.accept_from(21u32) else { assert false; return }
+        assert Net.receive_file(getter, "/slow", .New) && Net.send_file(sender, "/a", 0u32)
+        assert Net.progress(sender) == .Some(Progress { bytes: 2u32, state: .Moving }) && Net.progress(getter) == .Some(Progress { bytes: 2u32, state: .Moving })
+        assert Net.progress(sender) == .Some(Progress { bytes: 4u32, state: .Moving }) && Net.progress(sender) == .Some(Progress { bytes: 5u32, state: .Done })
+        Net.close(sender)
+        assert Files.read("/slow") == .Some(b"hello".to_vec()) && Files.remove("/slow")
+        // Nobody answered before the program stopped listening
+        let .Some(late) = Net.open("192.168.0.2", 21u32) else { assert false; return }
+        Net.stop_listening(21u32)
+        assert Net.receive(late) is .None && Net.accept_from(21u32) is .None
+
+        let .Some(c) = Net.open("pc", 9u32) else { assert false; return }
+        FakeNetControl.arrive(c, b"hel")
+        assert Net.receive_file(c, "/c", .New)
+        FakeNetControl.cut(c)
+        assert Net.progress(c) == .Some(Progress { bytes: 3u32, state: .Broken }) && Files.read("/c") == .Some(b"hel".to_vec())
+        assert Net.problem() == "the connection broke"
+        let .Some(d) = Net.open("pc", 9u32) else { assert false; return }
+        FakeFilesControl.set_room(14)
+        FakeNetControl.arrive(d, b"hel")
+        assert Net.receive_file(d, "/d", .New)
+        FakeNetControl.hang_up(d)
+        assert Net.progress(d) == .Some(Progress { bytes: 3u32, state: .Full }) && Files.read("/d") == .Some(b"h".to_vec())
+    }
 }

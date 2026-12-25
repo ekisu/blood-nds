@@ -33,6 +33,8 @@ static const char *const options[][2] = {
     {"melonds_start_time_absolute_second", "0"},
 };
 
+static bool offline, offline_told; // the network is gone: the router is there, and nothing answers
+
 // ---- controls ----
 
 static uint32_t held; // the DS's key bits
@@ -71,11 +73,12 @@ static bool on_environment(unsigned what, void *data) {
     case 15: {
         Variable *v = data;
         v->value = NULL;
+        if (!strcmp(v->key, "melonds_network_mode")) { v->value = offline ? "disabled" : "indirect"; return true; }
         for (size_t i = 0; i < sizeof options / sizeof *options; i++)
             if (!strcmp(options[i][0], v->key)) v->value = options[i][1];
         return v->value != NULL;
     }
-    case 17: *(bool *)data = false; return true;
+    case 17: *(bool *)data = offline != offline_told; offline_told = offline; return true;
     case 27: *(void **)data = (void *)on_log; return true;
     case 52: *(unsigned *)data = 0; return true;
     case 11: case 16: case 18: case 32: case 37: return true;
@@ -215,7 +218,7 @@ static const char *console_on(const char *core_path, const char *rom_path) {
     if (!good) return "cannot read the ROM";
     frame = shots = 0;
     held = 0;
-    touching = false;
+    touching = offline = offline_told = false;
     pixels = NULL;
     CORE(void (*)(void *), "set_environment")(on_environment);
     CORE(void (*)(void *), "set_video_refresh")(on_video);

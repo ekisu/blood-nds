@@ -36,6 +36,40 @@ priv fn rules_of_files() needs { nds.Files } {
     assert nds.Files.read("/rules.txt") == .Some(b"hello world".to_vec())
     assert nds.Files.remove("/rules.txt") && !nds.Files.remove("/rules.txt")
     assert nds.Files.read("/rules.txt") is .None
+
+    let day = nds.Time { year: 2026u32, month: 12u32, day: 24u32, hour: 21u32, minute: 45u32, second: 58u32, weekday: 4u32 }
+    assert nds.Files.make_folder("/rules") && nds.Files.write("/rules/a.txt", b"hello") && !nds.Files.remove("/rules")
+    assert nds.Files.set_changed("/rules/a.txt", day)
+    let file = nds.Entry { name: "a.txt", folder: false, size: 5u32, changed: .Some(day) }
+    assert nds.Files.about("/rules/a.txt") == .Some(file.clone()) && nds.Files.list("/rules") == [file]
+    let .Some(folder) = nds.Files.about("/rules") else { assert false; return }
+    assert folder.folder && folder.name == "rules" && folder.size == 0u32
+    let .Some(root) = nds.Files.about("/") else { assert false; return }
+    assert root.folder && nds.Files.about("/none") is .None
+    assert nds.Files.write("/rules/b.txt", b"x") && !nds.Files.rename("/rules/a.txt", "/rules/b.txt") && !nds.Files.rename("/none", "/some")
+    // A folder has many names: none of them is a way into itself
+    for inside in ["/rules/in", "/RULES/in", "/x/../rules/in", "/rules /in"] { assert !nds.Files.rename("/rules", inside) }
+    assert nds.Files.rename("/rules/a.txt", "/c.txt") && nds.Files.rename("/rules", "/moved")
+    assert nds.Files.read("/c.txt") == .Some(b"hello".to_vec()) && nds.Files.read("/moved/b.txt") == .Some(b"x".to_vec())
+    assert nds.Files.remove("/c.txt") && nds.Files.remove("/moved/b.txt") && !nds.Files.make_folder("/moved") && nds.Files.remove("/moved")
+    assert nds.Files.about("/moved") is .None
+
+    // More than one piece of the background copy, and not a whole number of them
+    let long: Vec<u8> = Vec.new()
+    for i in 0u32..150001u32 { long.push((i % 251u32).to_u8()) }
+    assert nds.Files.write("/long", long) && !nds.Files.copy("/none", "/twin") && nds.Files.copied() is .None
+    assert nds.Files.copy("/long", "/twin") && !nds.Files.copy("/long", "/third")
+    let now = nds.Files.copied()
+    for _ in 0..100000 {
+        if now is .Some(p) { if p.state != .Moving { break } }
+        now = nds.Files.copied()
+    }
+    assert now == .Some(nds.Progress { bytes: 150001u32, state: .Done }) && nds.Files.read("/twin") == .Some(long)
+    assert !nds.Files.copy("/long", "/twin") && nds.Files.copy("/long", "/third")
+    nds.Files.stop_copy()
+    let .Some(end) = nds.Files.copied() else { assert false; return }
+    assert end.state == .Broken && end.bytes < 150001u32
+    for f in ["/long", "/twin", "/third"] { assert nds.Files.remove(f) }
 }
 
 priv fn rules_of_tiles() needs { nds.Layer } {

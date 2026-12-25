@@ -26,6 +26,7 @@ usage: blood-nds COMMAND
   lab install HOST:PORT   put the lab app on a DSi running an FTP server
   lab run [HOST] [SECONDS]
                           run the game on a DSi with the lab app open, and bring back its log
+  lab build               only build the ROM that lab run sends
   lab update [HOST]       replace an open lab app with this version's
   clean                   remove build/ and .nds/
 
@@ -64,6 +65,11 @@ enter_game() {
     false) ui= ;;
     *) die "nds.toml: ui is true or false" ;;
   esac
+  # Empty is the DS's own stack, in fast memory: about 9 KB of it are free.
+  stack=$(setting stack_kb "${ui:+64}")
+  [ -z "$stack" ] || { [[ $stack =~ ^[0-9]+$ ]] && ((stack % 8 == 0 && stack >= 16 && stack <= 512)); } ||
+    die "nds.toml: stack_kb is a multiple of 8, from 16 to 512"
+  [ -z "$ui" ] || ((stack >= 64)) || die "nds.toml: ui needs a stack_kb of at least 64"
   heap=$(setting heap_kb 2048)
   [[ $name =~ ^[a-z0-9_-]{1,24}$ ]] || die "nds.toml: name takes 1 to 24 of a-z 0-9 _ -"
   [[ $heap =~ ^[0-9]+$ ]] && ((heap % 64 == 0 && heap >= 64 && heap <= most)) ||
@@ -109,6 +115,8 @@ build() {
   sync_packages
   [ -z "$https" ] || [ -f "${BLOOD_NDS_TLS:-}/roots.bin" ] ||
     die "https = true needs Mbed TLS: point BLOOD_NDS_TLS to this flake's mbedtls package (nix develop does)"
+  [ -z "$dsi" ] || [ -f "${BLOOD_NDS_WIFI:-}/arm7.elf" ] ||
+    die "dsi = true needs its own DSWifi: point BLOOD_NDS_WIFI to this flake's dswifi package (nix develop does)"
   rm -rf build/ir
   echo "blood  $entry"
   BLOOD_CPU=-mno-simd128 blood build "$entry" --target wasm32-unknown-unknown --emit ir -o build/ir > build/blood.log 2>&1 ||
@@ -125,7 +133,7 @@ build() {
     echo "$sum" > build/blood.sum
   fi
   printf '#define NDS_HEAP_KB %s\n#define NDS_SAVE_NAME "%s"\n#define NDS_DSI %s\n' "$heap" "$name" "${dsi:-false}" > build/gen/config.h
-  [ -z "$ui" ] || echo '#define NDS_STACK_KB 64' >> build/gen/config.h
+  [ -z "$stack" ] || echo "#define NDS_STACK_KB $stack" >> build/gen/config.h
   [ -z "${lab_seconds:-}" ] || printf '#define NDS_LAB\n#define NDS_LAB_SECONDS %s\n' "$lab_seconds" >> build/gen/config.h
   [ -z "${emulated:-}" ] || echo '#define NDS_EMU' >> build/gen/config.h
   printf '%s' "$title${author:+;$author}" > build/gen/banner.txt
@@ -153,15 +161,17 @@ lab() {
       build_lab
       "$home/libexec/lab" update "${1:-}" "$tmp/lab.nds"
       rm -rf "$tmp" ;;
-    run)
+    build | run)
+      [ "$verb" = run ] || [ $# -eq 0 ] || die "usage: blood-nds lab build"
       if [ $# -gt 0 ] && [[ ! $1 =~ ^[0-9]+$ ]]; then host=$1; shift; fi
       if [ $# -gt 0 ]; then lab_seconds=$1; shift; fi
       [ $# -eq 0 ] || die "usage: blood-nds lab run [HOST] [SECONDS]"
       [[ $lab_seconds =~ ^[0-9]{1,4}$ ]] || die "SECONDS is how long the game may go without a frame"
       enter_game
       name=$name-lab build
+      [ "$verb" = run ] || return 0
       "$home/libexec/lab" run "$host" "build/$name-lab.nds" build/lab "$lab_seconds" ;;
-    *) die "usage: blood-nds lab install HOST:PORT | lab run [HOST] [SECONDS] | lab update [HOST]" ;;
+    *) die "usage: blood-nds lab install HOST:PORT | lab run [HOST] [SECONDS] | lab build | lab update [HOST]" ;;
   esac
 }
 build_lab() {

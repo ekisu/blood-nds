@@ -51,6 +51,7 @@
 
         blocksds = pkgs.callPackage ./nix/blocksds.nix { };
         mbedtls = pkgs.callPackage ./nix/mbedtls.nix { inherit blocksds; };
+        dswifi = pkgs.callPackage ./nix/dswifi.nix { inherit blocksds; };
 
         # The emulated DS of `emu run` and the tests: melonDS DS as a library, and what runs a game on it.
         emulator = pkgs.runCommandCC "blood-nds-emulator" { } ''
@@ -72,6 +73,7 @@
               --set-default BLOCKSDS ${blocksds.variables.BLOCKSDS} \
               --set-default WONDERFUL_TOOLCHAIN ${blocksds.variables.WONDERFUL_TOOLCHAIN} \
               --set-default BLOOD_NDS_TLS ${mbedtls} \
+              --set-default BLOOD_NDS_WIFI ${dswifi} \
               --set-default BLOOD_NDS_EMU ${emulator} \
               --prefix PATH : ${pkgs.lib.makeBinPath [ blood pkgs.llvmPackages_21.llvm pkgs.imagemagick pkgs.perl pkgs.curl pkgs.git ]}
           '';
@@ -90,10 +92,11 @@
         # For tests/run in this repository: the tool from the checkout.
         dev = pkgs.mkShellNoCC {
           inputsFrom = [ self.devShells.${system}.default ];
-          packages = [ pkgs.llvmPackages_21.llvm pkgs.imagemagick pkgs.perl ];
+          packages = [ pkgs.llvmPackages_21.llvm pkgs.imagemagick pkgs.perl pkgs.util-linux ]; # unshare, for tests/lab
           BLOOD_CC = "${self.packages.${system}.clang}/bin/clang";
           inherit (self.packages.${system}.blocksds.variables) BLOCKSDS WONDERFUL_TOOLCHAIN;
           BLOOD_NDS_TLS = self.packages.${system}.mbedtls;
+          BLOOD_NDS_WIFI = self.packages.${system}.dswifi;
           BLOOD_NDS_EMU = self.packages.${system}.emulator;
         };
       });

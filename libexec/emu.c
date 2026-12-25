@@ -6,6 +6,7 @@
 #define _GNU_SOURCE
 #include "emulator.h"
 
+#include <signal.h>
 #include <strings.h>
 #include <unistd.h>
 
@@ -16,7 +17,9 @@ static const char *out;
 static FILE *log_file;
 static int said; // standard output, which the core would also print to
 
+static void begin_steps(const char *line);
 static void game_said(const char *line) {
+    begin_steps(line);
     dprintf(said, "%s\n", line);
     if (log_file) fprintf(log_file, "%s\n", line);
 }
@@ -31,11 +34,13 @@ static void keep_shot(int number) { save_as("shot", number); }
 // ---- scripts ----
 
 static const char *const key_names[12] = {"A", "B", "SELECT", "START", "RIGHT", "LEFT", "UP", "DOWN", "R", "L", "X", "Y"};
-typedef struct { int from, to, x, y; uint32_t keys; bool shot; } Step;
+typedef struct { int from, to, length, x, y; uint32_t keys; bool shot, offline; char after[64]; } Step;
 static Step steps[1024];
 static int step_count;
 
-// A script has one step per line: `FRAME KEY FRAMES`, `FRAME touch X Y FRAMES` or `FRAME shot`.
+// A script has one step per line: `FRAME KEY FRAMES`, `FRAME touch X Y FRAMES`,
+// `FRAME offline FRAMES`, when nothing on the network answers, or `FRAME shot`. Instead of the frame,
+// `"WORDS"` waits for the game to write that line in its log, each time it does.
 static bool read_script(const char *path) {
     FILE *f = fopen(path, "r");
     if (!f) { fprintf(stderr, "nds-emu: cannot read %s\n", path); return false; }
@@ -45,30 +50,42 @@ static bool read_script(const char *path) {
         Step s = {.x = -1};
         int at = 0, length = 0;
         if (line[strspn(line, " \t\r")] == 0) continue;
-        bool good = sscanf(line, "%d %15s %n", &s.from, what, &at) == 2 && step_count < 1024;
+        bool good = step_count < 1024;
+        if (sscanf(line, " \"%63[^\"]\" %15s %n", s.after, what, &at) == 2) s.from = -1;
+        else good = good && sscanf(line, "%d %15s %n", &s.from, what, &at) == 2;
         if (good && !strcasecmp(what, "shot")) s.shot = true;
         else if (good && !strcasecmp(what, "touch"))
             good = sscanf(line + at, "%d %d %d", &s.x, &s.y, &length) == 3 && s.x >= 0 && s.x < 256 && s.y >= 0 && s.y < 192;
         else if (good) {
             good = sscanf(line + at, "%d", &length) == 1;
             for (int i = 0; i < 12; i++) if (!strcasecmp(what, key_names[i])) s.keys = 1u << i;
-            good = good && s.keys;
+            s.offline = !strcasecmp(what, "offline");
+            good = good && (s.keys || s.offline);
         }
-        if (!good) { fprintf(stderr, "nds-emu: %s:%d: want FRAME KEY FRAMES, FRAME touch X Y FRAMES or FRAME shot\n", path, n); fclose(f); return false; }
-        s.to = s.from + length;
+        if (!good) { fprintf(stderr, "nds-emu: %s:%d: want FRAME KEY FRAMES, FRAME touch X Y FRAMES, FRAME offline FRAMES or FRAME shot\n", path, n); fclose(f); return false; }
+        s.to = s.after[0] ? s.from : s.from + length; // one that waits has not begun
+        s.length = length;
         steps[step_count++] = s;
     }
     fclose(f);
     return true;
 }
 
+static void begin_steps(const char *line) {
+    for (int i = 0; i < step_count; i++) {
+        Step *s = &steps[i];
+        if (s->after[0] && !strcmp(s->after, line)) s->to = (s->from = frame + 1) + s->length;
+    }
+}
+
 static void play_script(void) {
     held = 0;
-    touching = false;
+    touching = offline = false;
     for (int i = 0; i < step_count; i++) {
         const Step *s = &steps[i];
         if (frame < s->from || frame >= s->to) continue;
         held |= s->keys;
+        offline |= s->offline;
         if (s->x >= 0) { touching = true; touch_x = s->x; touch_y = s->y; }
     }
 }
@@ -80,6 +97,7 @@ int main(int argc, char **argv) {
     out = argv[2];
     verbose = getenv("NDS_EMU_VERBOSE") != NULL;
     said = dup(1);
+    signal(SIGPIPE, SIG_IGN); // the emulated network writes to connections that the other side has closed
     if (!verbose && !freopen("/dev/null", "w", stdout)) return fail("no /dev/null");
     int limit = (int)(atof(argv[3]) * RATE);
     bool testing = argc > 4 && strcmp(argv[4], "-");

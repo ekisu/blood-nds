@@ -178,6 +178,46 @@ _Noreturn void nds_trap(const Trap *t) {
     stop(trap_names[kind], where);
 }
 
+// ---- the stacks ----
+
+// Running past the end of a stack writes over other memory without a word. So the last words of each
+// hold a pattern, and what finds it changed stops the program and says so.
+#define UNTOUCHED 0xB100D5AF
+#define GUARD 8 // words
+static bool guard_broken(const u32 *low) {
+    for (u32 i = 0; i < GUARD; i++) if (low[i] != UNTOUCHED) return true;
+    return false;
+}
+#ifdef NDS_STACK_KB
+static u32 stack[NDS_STACK_KB * 256] __attribute__((aligned(32)));
+#else
+#define stack ((u32 *)__dtcm_start)
+#endif
+static void check_stack(void) {
+    if (guard_broken(stack)) stop("the stack is full", "set a larger stack_kb\n in nds.toml");
+}
+// For a thread of `size` bytes, the first thing it does. The bytes above it are taken for used.
+u32 *thread_paint(u32 size) {
+    u32 here = (u32)__builtin_frame_address(0);
+    u32 *low = (u32 *)((here - size + 512) & ~3);
+    for (u32 *p = low; p < (u32 *)(here - 256); p++) *p = UNTOUCHED;
+    return low;
+}
+// The last thing it does. `most` is the most any of its kind has used.
+void thread_check(const char *name, const u32 *low, u32 size, u32 *most) {
+    if (guard_broken(low)) stop("a thread's stack is full", name);
+    u32 spare = 0;
+    while (spare < size / 4 && low[spare] == UNTOUCHED) spare++;
+    u32 used = size - spare * 4;
+    if (used <= *most) return;
+    *most = used;
+#if defined(NDS_EMU) || defined(NDS_LAB)
+    char how[64];
+    snprintf(how, sizeof(how), "stack of %s: used %lu of %lu", name, used, size);
+    nds_log((const u8 *)how, strlen(how));
+#endif
+}
+
 // ---- frame and controls ----
 
 // Put what the game drew on the screens.
@@ -189,6 +229,7 @@ static void show_frame(void) {
     video_frame();
 }
 u32 nds_frame(void) {
+    check_stack();
     show_frame();
 #ifdef NDS_EMU
     box->frames++;
@@ -235,10 +276,8 @@ u32 nds_save_write(const u8 *data, u32 len) {
 }
 
 #ifdef NDS_STACK_KB
-// The stack is 16 KB of fast memory, and running past it writes over other data without a word. A
-// deep library such as `ui` needs more, so the program gets a stack of its own in main memory.
-static u32 stack[NDS_STACK_KB * 256] __attribute__((aligned(32)));
-#define UNTOUCHED 0xB100D5AF
+// The DS's own stack is what is left of 16 KB of fast memory. A program that needs more, or a deep
+// library such as `ui`, gets one in main memory.
 __attribute__((naked, noinline)) static int run_on(void *top, int argc, char **argv) {
     __asm__("push {r4, lr}\n mov r4, sp\n mov sp, r0\n mov r0, r1\n mov r1, r2\n mov r2, #0\n"
             "bl blood_main\n mov sp, r4\n pop {r4, pc}\n");
@@ -246,6 +285,7 @@ __attribute__((naked, noinline)) static int run_on(void *top, int argc, char **a
 static int run_program(int argc, char **argv) {
     for (u32 i = 0; i < NDS_STACK_KB * 256; i++) stack[i] = UNTOUCHED;
     int code = run_on(stack + NDS_STACK_KB * 256, argc, argv);
+    check_stack();
     u32 spare = 0;
     while (spare < NDS_STACK_KB * 256 && stack[spare] == UNTOUCHED) spare++;
     char how[48];
@@ -254,7 +294,12 @@ static int run_program(int argc, char **argv) {
     return code;
 }
 #else
-static int run_program(int argc, char **argv) { return blood_main(argc, argv, NULL); }
+static int run_program(int argc, char **argv) {
+    for (u32 i = 0; i < GUARD; i++) stack[i] = UNTOUCHED;
+    int code = blood_main(argc, argv, NULL);
+    check_stack();
+    return code;
+}
 #endif
 int main(int argc, char **argv) {
     defaultExceptionHandler();
@@ -270,8 +315,18 @@ int main(int argc, char **argv) {
     char how[32];
     snprintf(how, sizeof(how), "end: %d", code);
     finish(how, false, code);
+#ifndef NDS_EMU
+    // Back to the loader that opened this, or to the console's menu.
+    if (code == 0) exit(0);
+#endif
     snprintf(how, sizeof(how), "program ended (%d)", code);
-    text_put(TOP, 22, 1, how, strlen(how));
+    if (!ui_frame) text_put(TOP, 22, 1, how, strlen(how));
+    else if (code != 0) { // a screen of points has no letters of the console
+        crash_screen();
+        printf("\n %s", how);
+        fflush(stdout);
+        while (1) swiWaitForVBlank();
+    }
     while (1) nds_frame();
 }
 
