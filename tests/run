@@ -26,6 +26,7 @@ END
 cat > game/kept_tests.blood <<'END'
 namespace game
 
+/// A test with a doc comment.
 test "a sum" { let n = 2u32; assert twice(n) == 4u32 }
 test "an emulated DS" { provide { nds.Console.Emulated } { assert nds.Console.EmulatedControl.pixel(.Top, 0u32, 0u32) == nds.Color { r: 0u32, g: 0u32, b: 0u32 } && twice(1u32) == 2u32 } }
 END
@@ -43,7 +44,20 @@ says "2 tests on an emulated DS .* did not run" "$tool" test
 says "executed=1" "$tool" test -k "an emulated DS" # asked for by name, it runs
 says "2 passed, 0 failed, in a ROM: 1 before" "$tool" test --rom
 says "2 passed, 0 failed, in a ROM: all before" "$tool" test --rom
-silent "before" "$tool" test --rom -k "a sum"
+echo "== a ROM with just the tests asked for"
+touch build/rom/shots/untouched
+sha256sum build/rom/{tests.tsv,keys.tsv,build/tests.nds} > "$tmp/full"
+for _ in 1 2; do
+  says "ok     the hero follows" "$tool" test --rom -k "hero follows"
+  [ "$(wc -l < build/rom-k/tests.tsv)" = 1 ]
+  [ "$(grep -h 'pub fn nds_rom_test_' build/rom-k/game/*.blood | wc -l)" = 1 ]
+done
+if "$tool" test --rom -k "no such test" > "$tmp/said" 2>&1 || ! grep -q 'no test has "no such test"' "$tmp/said"; then
+  cat "$tmp/said" >&2; exit 1
+fi
+sha256sum -c "$tmp/full"
+[ -f build/rom/shots/untouched ]
+says "2 passed, 0 failed, in a ROM: all before" "$tool" test --rom
 silent "did not run" env BLOOD_NO_VERDICT_CACHE=1 "$tool" test
 silent "before" env BLOOD_NO_VERDICT_CACHE=1 "$tool" test --rom
 echo "// settings" >> nds.toml; sed -i '$ s/.*/# another setting/' nds.toml
@@ -95,8 +109,15 @@ must_fail() { # WHAT IT SAYS, THEN THE COMMAND
   if "$@" > "$tmp/said" 2>&1; then echo "it passed: $*" >&2; exit 1; fi
   grep -q "$says" "$tmp/said" || { cat "$tmp/said" >&2; exit 1; }
 }
+echo "== a type error stops every test, even one in another file"
+printf 'namespace game\n\ntest "bad type" { assert 1u32 }\n' > game/broken_tests.blood
+for args in "" "-k wrong"; do
+  must_fail "broken_tests.blood:3" "$tool" test $args
+  if grep -Eq 'executed=[1-9]|wrong_tests.blood' "$tmp/said"; then cat "$tmp/said" >&2; exit 1; fi
+done
+rm game/broken_tests.blood
 must_fail "wrong_tests.blood:3" "$tool" test -k "wrong color"
-must_fail "assertion failed in game" "$tool" test --rom -k "wrong sum"
+must_fail "assertion failed in game" "$tool" test --rom
 # libexec/lower cuts the wait for a Mutex, and with it Blood's thread pool.
 cat > game/lock_tests.blood <<'END'
 namespace game
@@ -118,7 +139,7 @@ test "a lock taken again" {
 END
 must_fail "crash: requires not met" "$tool" test --rom -k "a lock taken twice"
 says "1 passed, 0 failed" "$tool" test --rom -k "a lock taken again"
-llvm-nm build/rom/build/blood.o > "$tmp/names"
+llvm-nm build/rom-k/build/blood.o > "$tmp/names"
 grep -q 'std\.sync\.mutex_lock_slow_inner\$' "$tmp/names" || { echo "Blood locks a Mutex in another way: see no_wait in libexec/lower" >&2; exit 1; }
 ! grep -E 'std\.rt\.(pool|blocking)_' "$tmp/names" >&2 || { echo "the thread pool is in the ROM" >&2; exit 1; }
 must_fail "stack overflow" "$tool" test --rom -k "too deep"

@@ -237,6 +237,8 @@ emu() {
 test_here() {
   need_blood
   sync_packages
+  # Blood test runs the rest even if it refused a test. Check the whole workspace, including *_tests.blood.
+  blood check > /dev/null
   if grep -rqsF 'nds.Console.Emulated' --include='*.blood' --exclude-dir=.nds --exclude-dir=build --exclude-dir=.blood .; then
     need_emu
     build_console
@@ -288,10 +290,10 @@ build_console() {
 # The game's tests as a ROM, one emulator for each.
 test_rom() {
   local only=() out=build/rom
-  if [ "${1:-}" = -k ] && [ $# -eq 2 ]; then only=("$2"); shift 2; fi
+  if [ "${1:-}" = -k ] && [ $# -eq 2 ]; then only=("$2"); out=build/rom-k; shift 2; fi
   [ $# -eq 0 ] || die "usage: blood-nds test --rom [-k TEXT]"
   need_emu
-  "$home/libexec/romtests" make "$entry" "$out"
+  "$home/libexec/romtests" make "$entry" "$out" "${only[@]}"
   # The tests run only when something they use has changed, unless one is asked for.
   local common="" status=0
   rm -f "$out/keys.tsv"
@@ -302,7 +304,7 @@ test_rom() {
     if "$home/libexec/romtests" kept "$out"; then return; fi
   fi
   (cd "$out" && emulated=1 name=tests heap=$test_heap build)
-  "$home/libexec/romtests" run "$BLOOD_NDS_EMU/bin/nds-emu" "$out/build/tests.nds" "$out" "${only[@]}" || status=$?
+  "$home/libexec/romtests" run "$BLOOD_NDS_EMU/bin/nds-emu" "$out/build/tests.nds" "$out" || status=$?
   # What changed while they ran is not what passed.
   [ -z "$common" ] || "$home/libexec/kept" keys "$common" | cmp -s - "$out/keys.tsv" || rm -rf build/kept/rom
   return "$status"

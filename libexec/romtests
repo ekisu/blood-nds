@@ -1,8 +1,8 @@
 #!/usr/bin/env perl
 # A game's tests inside a ROM, for `blood-nds test --rom`.
-#   romtests make ENTRY OUT        copy the game in this folder to OUT with a main that runs one test
+#   romtests make ENTRY OUT [TEXT] copy the game to OUT with just the tests with TEXT in the name
 #   romtests kept OUT              whether all of them passed before: see libexec/kept
-#   romtests run EMU ROM OUT [TEXT] run each test listed by `make`, or those with TEXT in the name
+#   romtests run EMU ROM OUT       run each test listed by `make`
 #
 # The `test` blocks are the ones that run on this computer, now as ARM code with the DS's memory.
 use strict;
@@ -19,7 +19,7 @@ sub slurp { my ($p) = @_; open my $f, '<', $p or fail("cannot read $p"); local $
 sub spill { my ($p, $t) = @_; open my $f, '>', $p or fail("cannot write $p"); print $f $t; close $f }
 
 sub make {
-    my ($entry, $out) = @_;
+    my ($entry, $out, $only) = @_;
     my ($space, $main) = $entry =~ /^(.+)\.(\w+)$/ or fail("nds.toml: entry is NAMESPACE.FUNCTION");
     my ($list) = slurp('workspace.blood') =~ /members:\s*\[(.*?)\]/s or fail('workspace.blood has no members');
     my @members = grep { !/^\.nds\// } $list =~ /"([^"]+)"/g;
@@ -47,18 +47,21 @@ sub make {
             if ($ours) {
                 my $made = '';
                 my $at = 0;
-                while ($text =~ /^test\s+"((?:[^"\\]|\\.)*)"\s*(\(([^)]*)\))?\s*\{/mg) {
-                    my ($from, $open, $name, $takes) = ($-[0], $+[0], $1, $3 // '');
+                while ($text =~ m{^((?:///.*\n)*)test\s+"((?:[^"\\]|\\.)*)"\s*(\(([^)]*)\))?\s*\{}mg) {
+                    my ($from, $open, $doc, $name, $takes) = ($-[0], $+[0], $1, $2, $4 // '');
                     # A top-level block ends at the first } in the first column, or on its own line.
                     my $rest = substr $text, $open;
                     my $line_end = index $rest, "\n";
                     my $one = $line_end < 0 ? $rest : substr $rest, 0, $line_end;
                     my $end = $one =~ /\}\s*$/ ? $open + length($one) : $rest =~ /^\}/m ? $open + $+[0] : length $text;
                     my $body = substr $text, $open, $end - $open;
-                    my $where = "$path:" . $line->($from);
+                    my $where = "$path:" . $line->($from + length $doc);
                     $made .= substr $text, $at, $from - $at;
                     $at = $end;
                     pos($text) = $end;
+                    # A /// comment cannot stand on its own when the test it documents goes away.
+                    $made .= "\n" x ($doc =~ tr/\n//);
+                    if (defined $only && index($name, $only) < 0) { $made .= "\n" x ($body =~ tr/\n//); next }
                     my $seeded = $takes =~ /^\s*seed:\s*u64\s*$/;
                     my $why = $takes =~ /\S/ && !$seeded ? 'it takes a tape'
                         : $body =~ /[\w)\]]\?(?![?\w])/ ? 'it uses ?'
@@ -78,6 +81,8 @@ sub make {
         } }, $member);
     }
     fail("cannot find fn $main in $home") unless $found;
+    print "skip   $_\n" for @skipped;
+    fail("no test has \"$only\" in its name") if defined $only && !@tests && !@skipped;
     fail('no tests that can run in a ROM') unless @tests;
     my $picks = join '', map { "        if pick == ${_}u32 { $tests[$_][3] }\n" } 0 .. $#tests;
     spill("$out/$home/nds_rom_main.blood", <<"END");
@@ -92,7 +97,6 @@ $picks    }
 }
 END
     spill("$out/tests.tsv", join '', map { "$_->[0]\t$_->[1]\t$_->[2]\n" } @tests);
-    print "skip   $_\n" for @skipped;
 }
 
 # A test that passed leaves a folder named by its key, with its pictures.
@@ -117,10 +121,9 @@ sub kept {
 sub restore { my ($out, $n, $key) = @_; for my $p (glob "$KEPT/$key/*.png") { my ($k) = $p =~ /(\d+)\.png$/; copy($p, "$out/shots/test-$n-shot-$k.png") } }
 
 sub run {
-    my ($emu, $rom, $out, $only) = @_;
+    my ($emu, $rom, $out) = @_;
     my @tests = tests($out);
-    my @todo = grep { !defined $only || index($tests[$_][0], $only) >= 0 } 0 .. $#tests;
-    fail("no test has \"$only\" in its name") unless @todo;
+    my @todo = 0 .. $#tests;
     my $total = @todo;
     my @before = grep { is_kept($tests[$_]) } @todo;
     @todo = grep { !is_kept($tests[$_]) } @todo;
@@ -175,7 +178,7 @@ sub run {
 }
 
 my $what = shift // '';
-if ($what eq 'make' && @ARGV == 2) { make(@ARGV) }
+if ($what eq 'make' && (@ARGV == 2 || @ARGV == 3)) { make(@ARGV) }
 elsif ($what eq 'kept' && @ARGV == 1) { exit(kept(@ARGV) ? 0 : 1) }
-elsif ($what eq 'run' && @ARGV >= 3) { run(@ARGV) }
-else { fail('usage: romtests make ENTRY OUT | run EMU ROM OUT [TEXT]') }
+elsif ($what eq 'run' && @ARGV == 3) { run(@ARGV) }
+else { fail('usage: romtests make ENTRY OUT [TEXT] | run EMU ROM OUT') }
