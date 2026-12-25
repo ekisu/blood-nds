@@ -19,8 +19,8 @@ usage: blood-nds COMMAND
   test --rom [-k TEXT]    run the tests themselves on an emulated DS, as ARM code
   build                   make build/NAME.nds
   emu run [SECONDS] [SCRIPT]
-                          run the game on an emulated DS as fast as this computer can, without a
-                          window; SCRIPT plays keys and stylus
+                          run the game on an emulated DS, or DSi with dsi = true, as fast as this
+                          computer can, without a window; SCRIPT plays keys and stylus
   run                     build and open it in melonDS or DeSmuME
   send HOST:PORT [DIR]    build and copy it to a DS running an FTP server
   lab install HOST:PORT   put the lab app on a DSi running an FTP server
@@ -173,9 +173,6 @@ build_lab() {
 need_emu() {
   [ -x "${BLOOD_NDS_EMU:-}/bin/nds-emu" ] || die "BLOOD_NDS_EMU must point to this flake's emulator package (nix develop does)"
 }
-need_ds_game() {
-  [ -z "$dsi" ] || die "the emulator is a DS, and this game has dsi = true: use blood-nds lab run"
-}
 
 emu() {
   local verb=${1:-} seconds=60 script=- out=build/emu status=0
@@ -186,7 +183,6 @@ emu() {
   [ $# -eq 0 ] || die "usage: blood-nds emu run [SECONDS] [SCRIPT]"
   enter_game
   need_emu
-  need_ds_game
   emulated=1 name=$name-emu build
   rm -rf "$out"; mkdir -p "$out"
   if [ "$script" = - ]; then set --; else set -- "$script"; fi
@@ -235,7 +231,6 @@ test_rom() {
   if [ "${1:-}" = -k ] && [ $# -eq 2 ]; then only=("$2"); shift 2; fi
   [ $# -eq 0 ] || die "usage: blood-nds test --rom [-k TEXT]"
   need_emu
-  need_ds_game
   "$home/libexec/romtests" make "$entry" "$out"
   (cd "$out" && emulated=1 name=tests build)
   "$home/libexec/romtests" run "$BLOOD_NDS_EMU/bin/nds-emu" "$out/build/tests.nds" "$out" "${only[@]}"

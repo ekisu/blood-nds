@@ -1,0 +1,31 @@
+melonDS has an open BIOS and a made-up firmware for the DSi, and starts without a NAND. This lets melonDS DS
+use them for homebrew when its system files are the built-in ones.
+
+--- a/src/libretro/config/console.cpp	2026-12-25 00:53:34.485887199 -0300
++++ b/src/libretro/config/console.cpp	2026-12-25 00:53:34.523889736 -0300
+@@ -487,6 +487,25 @@
+     using namespace MelonDsDs::config::system;
+     using namespace MelonDsDs::config::firmware;
+ 
++    if (config.SysfileMode() == SysfileMode::BuiltIn && ndsInfo) {
++        // Homebrew in the cart slot needs no dumps: open BIOS, generated firmware and no NAND.
++        unique_ptr<melonDS::NDSCart::CartCommon> cart = LoadNdsCart(config, *ndsInfo);
++        if (!RequiresNandInstall(cart->GetHeader())) {
++            Firmware firmware(static_cast<int>(ConsoleType::DSi));
++            CustomizeFirmware(config, firmware);
++            DSiArgs dsiargs {};
++            dsiargs.args.ARM9BIOS = make_unique<melonDS::ARM9BIOSImage>(melonDS::FreeBIOSGetNtrArm9());
++            dsiargs.args.ARM7BIOS = make_unique<melonDS::ARM7BIOSImage>(melonDS::FreeBIOSGetNtrArm7());
++            dsiargs.args.ARM9iBIOS = make_unique<melonDS::DSiBIOSImage>(melonDS::FreeBIOSGetTwlArm9());
++            dsiargs.args.ARM7iBIOS = make_unique<melonDS::DSiBIOSImage>(melonDS::FreeBIOSGetTwlArm7());
++            dsiargs.args.Firmware = std::move(firmware);
++            dsiargs.args.DSiSDCard = LoadDSiSDCardImage(config);
++            dsiargs.ndsCart = std::move(cart);
++            ApplyCommonArgs(config, dsiargs.args);
++            return dsiargs;
++        }
++    }
++
+     string_view nandName = config.DsiNandPath();
+     const bool isAutoNand = (nandName == config::values::DSI_NAND_AUTO);
+ 

@@ -20,12 +20,13 @@ static int frame;          // frames the console has run
 
 // ---- the core's settings ----
 
-// The same console every time: fixed clock and interpreter, so two runs give the same frames.
+// The same console every time, with a fixed clock. It is a DSi for ROMs with dsi = true, and a DS for others.
 static const char *const options[][2] = {
-    {"melonds_console_mode", "ds"}, {"melonds_sysfile_mode", "builtin"}, {"melonds_boot_mode", "direct"},
-    {"melonds_jit_enable", "disabled"}, {"melonds_render_mode", "software"}, {"melonds_threaded_renderer", "disabled"},
+    {"melonds_console_mode", "auto"}, {"melonds_sysfile_mode", "builtin"}, {"melonds_boot_mode", "direct"},
+    {"melonds_jit_enable", "enabled"}, {"melonds_render_mode", "software"}, {"melonds_threaded_renderer", "disabled"},
     {"melonds_show_cursor", "disabled"}, {"melonds_touch_mode", "touch"}, {"melonds_screen_layout1", "top-bottom"},
     {"melonds_number_of_screen_layouts", "1"}, {"melonds_screen_gap", "0"},
+    {"melonds_dsi_sdcard", "enabled"}, {"melonds_dsi_sdcard_sync_sdcard_to_host", "disabled"},
     {"melonds_homebrew_sdcard", "enabled"}, {"melonds_homebrew_sync_sdcard_to_host", "disabled"},
     {"melonds_start_time_mode", "absolute"}, {"melonds_start_time_absolute_year", "2026"},
     {"melonds_start_time_absolute_month", "1"}, {"melonds_start_time_absolute_day", "1"},

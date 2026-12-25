@@ -162,7 +162,7 @@ pub fn main() -> u8 {
 
 ## On an emulated DS
 
-`blood-nds` has a DS without a window, which runs as fast as your computer can: often 8 to 12 times faster than the console. There are three ways to use it.
+`blood-nds` has a DS without a window, which runs as fast as your computer can: often 8 to 14 times faster than the console, and less for a program that never rests. With `dsi = true` it is a DSi, with its memory and its 134 MHz, and needs no files from a real one. There are three ways to use it.
 
 ### In a test: `nds.Console.Emulated`
 
@@ -205,7 +205,7 @@ A script plays the game: `blood-nds emu run 10 tests/start.txt`. Each line start
 
 ### Your tests as ARM code: `test --rom`
 
-`blood-nds test --rom` puts the `test` blocks themselves in a ROM and runs each on a DS of its own, several at a time. They get the DS's processor, memory and stack. `-k TEXT` picks those with TEXT in the name. Tests that use `?`, a `std.Tape` or `nds.Console.Emulated` are skipped, and it says so.
+`blood-nds test --rom` puts the `test` blocks themselves in a ROM and runs each on a DS of its own, several at a time. They get the console's processor, memory and stack. `-k TEXT` picks those with TEXT in the name. Tests that use `?`, a `std.Tape` or `nds.Console.Emulated` are skipped, and it says so.
 
 ### What it cannot tell
 
@@ -213,7 +213,7 @@ The emulator is [melonDS DS](https://github.com/JesseTG/melonds-ds). Its picture
 
 - **Speed.** It has no data cache, so a frame that fits here may not fit there. In `tests/suite`, 3D takes a third to a half less time than on a DSi, and canvas lines a quarter to a third more. Under `nds.Console.Emulated`, times mean nothing.
 - **Your own C.** Forgetting `DC_FlushRange` before a DMA works here and fails on a DS.
-- **What only a DSi has** (`dsi = true`), cameras, the microphone and Wi-Fi.
+- **What comes from outside.** The microphone hears nothing and the cameras see a made-up picture. The Wi-Fi is an open network that goes through your computer, so WPA2, the radio and its speed are not there. The console's time runs faster than the network's, so a wait of 18 seconds may be over in two.
 
 ## On a real DS
 
@@ -261,7 +261,7 @@ The rewrite edits text the compiler prints, so blood-nds accepts one Blood versi
 
 ## Tests
 
-`nix develop .#dev --command tests/run` tests the `nds` package, the examples and a new game, on this computer and in ROMs. `tests/selftest` does the same text, 64-bit, float and heap work on both and compares the results. `tests/suite` then uses every service, checks that `nds.Fake` and `nds.Console.Emulated` keep the same rules, and `tests/suite/against-dsi` compares its pictures and times with those a real DSi left in `tests/suite/dsi`. For what an emulator lacks, such as Wi-Fi, cameras and the microphone, run it on a DSi: `cd tests/suite && ../../bin/blood-nds lab run HOST`. It plays sounds and listens for them, so leave the volume up.
+`nix develop .#dev --command tests/run` tests the `nds` package, the examples and a new game, on this computer and in ROMs. `tests/selftest` does the same text, 64-bit, float and heap work on both and compares the results. `tests/suite` then uses every service, checks that `nds.Fake` and `nds.Console.Emulated` keep the same rules, and `tests/suite/against-dsi` compares its pictures and times with those a real DSi left in `tests/suite/dsi`. For what an emulator lacks, such as WPA2, cameras and the microphone, run it on a DSi: `cd tests/suite && ../../bin/blood-nds lab run HOST`. It plays sounds and listens for them, so leave the volume up.
 
 ## License
 

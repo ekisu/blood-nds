@@ -28,6 +28,10 @@ must_fail "wrong_tests.blood:3" "$tool" test -k "wrong color"
 must_fail "assertion failed in game" "$tool" test --rom -k "wrong sum"
 must_fail "run this test with .blood-nds test" blood test -k "wrong color"
 echo "== self-test on the DS"; cd "$root/tests/selftest"; "$tool" test; "$tool" test --rom
+echo "== self-test on a DSi"
+cp -r "$root/tests/selftest" "$tmp/selftest"; cd "$tmp/selftest"; rm -rf build .nds; echo 'dsi = true' >> nds.toml
+sed -i 's/^heap_kb = .*/heap_kb = 8192/' nds.toml # more than a DS has
+"$tool" test --rom
 echo "== every feature on the DS"; cd "$root/tests/suite"; "$tool" test; "$tool" emu run
 "$root/tests/suite/against-dsi" build/emu
 echo "all passed"
