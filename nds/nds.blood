@@ -453,7 +453,7 @@ pub service Machine {
     /// 0 to 15.
     fn battery() -> u32;
     /// The most bytes of stack the program has used so far. The first 11 KB are fast memory, past
-    /// 27 KB the next frame stops the game with "stack overflow". It counts them, so ask once in a while and
+    /// 27 KB the game stops with "stack overflow". It counts them, so ask once in a while and
     /// not in every frame. 0 with nds.Fake.
     fn stack_used() -> u32;
     /// Run a DSi at 134 MHz instead of 67. A game starts slow, or fast with `dsi = true` in its

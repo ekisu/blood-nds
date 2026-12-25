@@ -118,7 +118,25 @@ llvm-link -S "$tmp"/*.ll -o "$tmp/all.ll"
 opt -mcpu=arm946e-s -mattr=+strict-align -passes='internalize,globaldce,lower-atomic,default<O2>' \
   -internalize-public-api-list=blood_main "$tmp/arm.ll" -o "$tmp/arm.bc"
 llc -mcpu=arm946e-s -mattr=+strict-align -float-abi=soft -O2 -function-sections -data-sections -frame-pointer=none \
-  -filetype=obj "$tmp/arm.bc" -o "$out"
+  -asm-verbose=0 -filetype=asm "$tmp/arm.bc" -o "$tmp/arm.s"
+# A function with 256 bytes of locals or more could pass over the marks that tell of a stack overflow and leave
+# them as they were. So once it has made its room, it looks whether that is still in the stack: see check_stack in
+# runtime/runtime.c. ip and the flags hold nothing yet, and a call that does not return needs no lr.
+perl -ne '
+  if (/^\t\.fnstart/) { ($name, $room, $sub) = ($#out, 0, undef) }
+  elsif (/^\t\.pad\t#(\d+)/) { $room += $1 }
+  elsif (/^\tsub\tsp, sp, #/ && $out[-1] =~ /^\t\.pad/) { $sub = @out }
+  elsif (/^\t\.fnend/ && $room >= 256) {
+    die "blood-nds: this llc makes room in the stack in another way: see libexec/lower\n"
+      unless defined $sub && $out[$name] =~ /^[^\t].*:$/ && $out[$name - 2] . $out[$name - 1] =~ /^\t\.p2align\t2$/m;
+    $n++;
+    $out[$name] = ".Lnds_end$n:\n\t.long\tnds_stack_end\n$out[$name]";
+    $out[$sub] .= "\tldr\tip, .Lnds_end$n\n\tcmp\tsp, ip\n\tbllo\tnds_too_deep\n";
+  }
+  push @out, $_;
+  END { print @out }
+' "$tmp/arm.s" > "$tmp/checked.s"
+llvm-mc -triple=armv5te-none-unknown-eabi -mcpu=arm946e-s -mattr=+strict-align -filetype=obj "$tmp/checked.s" -o "$out"
 
 # Blood names a crash site by a hash. Match the hashes still in the program to their functions.
 llvm-dis "$tmp/arm.bc" -o "$tmp/final.ll"
