@@ -133,13 +133,18 @@ int main(int argc, char **argv) {
     inferAttributes(m, pb);
     auto part = assign(m);
     // LLVMContext is mutable. Fork so each worker has its own copy on write.
+    constexpr unsigned workers = 8;
     unsigned started = 0;
-    for (; started < parts; ++started) {
+    for (; started < workers; ++started) {
         pid_t pid = fork();
         if (pid < 0) { perror("blood-nds-split: fork"); break; }
-        if (!pid) _exit(emit(m, part, started));
+        if (!pid) {
+            for (unsigned p = started; p < parts; p += workers)
+                if (emit(m, part, p)) _exit(1);
+            _exit(0);
+        }
     }
-    bool failed = started != parts;
+    bool failed = started != workers;
     for (unsigned i = 0; i < started; ++i) {
         int status;
         if (wait(&status) < 0 || status) failed = true;
