@@ -6,6 +6,8 @@ tool=$root/bin/blood-nds
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 
 echo "== nds package"; (cd "$root/nds" && blood test)
+echo "== the computer's side of the lab"; "$root/tests/lab"; "$root/tests/lab-old"
+echo "== the lab on an emulated DSi"; "$root/tests/lab-emu"
 echo "== breakout"; (cd "$root/examples/breakout" && "$tool" test && "$tool" test --rom && "$tool" build)
 echo "== timer, with ui"; cd "$root/examples/timer"; "$tool" test; "$tool" test --rom; "$tool" build; "$tool" emu run 8
 # Its Start button is green.

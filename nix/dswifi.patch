@@ -1,0 +1,810 @@
+diff --git a/source/arm7/twl/card.h b/source/arm7/twl/card.h
+index 67ebf31..003ee89 100644
+--- a/source/arm7/twl/card.h
++++ b/source/arm7/twl/card.h
+@@ -81,4 +81,7 @@ void wifi_card_send_command_alt(wifi_sdio_command cmd, u32 args);
+ void wifi_card_setclk(u32 data);
+ void wifi_card_stop(void);
+ 
++void data_send_frame(const u8 *frame, u32 len);
++void wifi_card_poll(void);
++
+ #endif // DSWIFI_ARM7_TWL_CARD_H__
+diff --git a/source/arm7/twl/card.twl.c b/source/arm7/twl/card.twl.c
+index c38bedc..72c4432 100644
+--- a/source/arm7/twl/card.twl.c
++++ b/source/arm7/twl/card.twl.c
+@@ -39,7 +39,7 @@ static int wifi_card_wlan_init(void);
+ #define AR6002_HOST_INTEREST_ADDRESS (0x00500400)
+ #define AR601x_HOST_INTEREST_ADDRESS (0x00520000)
+ 
+-#define MBOX_TMPBUF_SIZE (0x600)
++#define MBOX_TMPBUF_SIZE (0x800)
+ #define DATA_BUF_LEN (0x600)
+ 
+ // TODO: Allocate from wifi_card_init()?
+@@ -512,6 +512,7 @@ static void wifi_card_mbox0_sendbytes(const u8 *data, u32 len)
+     }
+     else
+         wifi_card_write_func1_block(send_addr, (void*)data, len);
++#ifdef DSWIFI_LOGS // four commands on the bus for each packet, only to say this
+     u32 intval = wifi_card_read_func1_u32(F1_HOST_INT_STATUS);
+     if (intval & 0x00010000) // tx overflow
+     {
+@@ -520,10 +521,19 @@ static void wifi_card_mbox0_sendbytes(const u8 *data, u32 len)
+                     (unsigned int)wifi_card_read_func1_u8(F1_RX_LOOKAHEAD_VALID));
+         WLOG_FLUSH();
+     }
++#endif
+ 
+     //wifi_card_bmi_wait_count4();
+ }
+ 
++// A frame the ARM9 left whole in the shared buffer, header and padding included.
++void data_send_frame(const u8 *frame, u32 len)
++{
++    int lock = enterCriticalSection();
++    wifi_card_mbox0_sendbytes(frame, len);
++    leaveCriticalSection(lock);
++}
++
+ void wifi_card_mbox0_send_packet(u8 type, u8 ack_type, const u8* data, u16 len, u16 idk)
+ {
+     //memset(mbox_out_buffer, 0x0, round_up(len, 0x80));
+@@ -551,7 +561,8 @@ void wifi_card_mbox0_send_packet(u8 type, u8 ack_type, const u8* data, u16 len,
+     wifi_card_mbox0_sendbytes(mbox_out_buffer, len); // len
+ }
+ 
+-static void data_handle_pkt(u8 *pkt_data, u32 len)
++// True when the packet is for the ARM9.
++static bool data_handle_pkt(u8 *pkt_data, u32 len)
+ {
+     struct __attribute__((packed)) {
+         s16 rssi;
+@@ -576,6 +587,7 @@ static void data_handle_pkt(u8 *pkt_data, u32 len)
+     {
+         data_handle_auth(data_snap->body, &pkt_data[len] - data_snap->body,
+                          data_hdr->dst_bssid, data_hdr->src_bssid);
++        return false;
+     }
+     else
+     {
+@@ -594,11 +606,7 @@ static void data_handle_pkt(u8 *pkt_data, u32 len)
+         WLOG_FLUSH();
+ #endif
+ 
+-        if (Wifi_TWL_RxAddPacketToQueue(pkt_data, len) != 0)
+-        {
+-            WLOG_PUTS("T: RX queue full\n");
+-            WLOG_FLUSH();
+-        }
++        return true;
+     }
+ }
+ 
+@@ -696,12 +704,14 @@ static u16 wifi_card_mbox0_readbytes(u8 *read_buffer, u32 sz_buf, u32 len_read)
+     return actual_len;
+ }
+ 
+-u16 wifi_card_mbox0_readpkt(void)
++static u16 wifi_card_mbox0_readpkt_tries(int timeout);
++u16 wifi_card_mbox0_readpkt(void) { return wifi_card_mbox0_readpkt_tries(100); }
++
++static u16 wifi_card_mbox0_readpkt_tries(int timeout)
+ {
+     //memset(mbox_buffer, 0, MBOX_TMPBUF_SIZE);
+ 
+     // Try and wait for mailbox data to arrive
+-    int timeout = 100;
+     for (; timeout > 0; --timeout)
+     {
+         u8 sts = wifi_card_read_func1_u8(F1_HOST_INT_STATUS);
+@@ -750,6 +760,15 @@ u16 wifi_card_mbox0_readpkt(void)
+         return 0;
+     }
+ 
++    // Data goes straight to the buffer the ARM9 reads. If it is full, the packet still has to leave
++    // the card, and is lost.
++    bool is_data = pkt_type >= 2 && pkt_type <= 5;
++    u8 *shared = is_data ? Wifi_TWL_RxReserve(full_len) : NULL;
++    if (shared)
++        read_buffer = shared;
++    else if (full_len > MBOX_TMPBUF_SIZE)
++        full_len = MBOX_TMPBUF_SIZE;
++
+     u16 actual_len = wifi_card_mbox0_readbytes(read_buffer, MBOX_TMPBUF_SIZE, full_len);
+ 
+     if (!actual_len)
+@@ -767,6 +786,7 @@ u16 wifi_card_mbox0_readpkt(void)
+     wifi_ndma_wait();
+ #endif
+ 
++    bool give = false;
+     u8 ack_len = read_buffer[4];
+     if (!ack_present)
+     {
+@@ -788,7 +808,7 @@ u16 wifi_card_mbox0_readpkt(void)
+     }
+     else if (pkt_type == 2 || pkt_type == 3 || pkt_type == 4 || pkt_type == 5) // one of my routers sends 0x04 for some reason
+     {
+-        data_handle_pkt(pkt_data - 2, len_pkt);
++        give = data_handle_pkt(pkt_data - 2, len_pkt) && shared && 6 + len_pkt <= full_len;
+     }
+     else
+     {
+@@ -829,6 +849,10 @@ u16 wifi_card_mbox0_readpkt(void)
+         ack_idx += len_;
+     }
+ 
++    // Only now: the ARM9 takes the room after the data, where the ack was
++    if (give)
++        Wifi_TWL_RxCommit(shared, 6 + len_pkt);
++
+     if (ack_present != MBOXPKT_RETACK)
+     {
+         // WLOG_PRINTF("T: %x %x %x %x\n", pkt_type, ack_present, len, actual_len);
+@@ -1081,11 +1105,25 @@ static int wifi_card_device_init_bmi(void)
+ 
+ static void wifi_card_process_pkts(void)
+ {
+-    // Ack the interrupts
++    // Ack the interrupts. "There is a packet" goes away by reading it, and is the only one most
++    // times. The others, such as "too much was sent" in bit 16, would interrupt for ever.
+     u32 int_sts = wifi_card_read_func1_u32(F1_HOST_INT_STATUS);
+-    wifi_card_write_func1_u32(F1_HOST_INT_STATUS, int_sts);
++    if (int_sts & ~1)
++        wifi_card_write_func1_u32(F1_HOST_INT_STATUS, int_sts);
+ 
+-    while (wifi_card_mbox0_readpkt());
++    while (wifi_card_mbox0_readpkt_tries(3));
++}
++
++// The interrupt looks for more packets only for a moment, so look again now and then.
++void wifi_card_poll(void)
++{
++    if (!wifi_card_bInitted)
++        return;
++
++    int lock = enterCriticalSection();
++    if (wifi_card_read_func1_u8(F1_HOST_INT_STATUS) & 1)
++        wifi_card_process_pkts();
++    leaveCriticalSection(lock);
+ }
+ 
+ static void wifi_card_irq(void)
+diff --git a/source/arm7/twl/rx_queue.h b/source/arm7/twl/rx_queue.h
+index 57aa8db..1c8e0a4 100644
+--- a/source/arm7/twl/rx_queue.h
++++ b/source/arm7/twl/rx_queue.h
+@@ -7,6 +7,7 @@
+ 
+ #include <nds/ndstypes.h>
+ 
+-int Wifi_TWL_RxAddPacketToQueue(const void *src, size_t size);
++u8 *Wifi_TWL_RxReserve(size_t size);
++void Wifi_TWL_RxCommit(u8 *frame, size_t size);
+ 
+ #endif // DSWIFI_ARM7_TWL_RX_QUEUE_H__
+diff --git a/source/arm7/twl/rx_queue.twl.c b/source/arm7/twl/rx_queue.twl.c
+index 86b4335..fe2a024 100644
+--- a/source/arm7/twl/rx_queue.twl.c
++++ b/source/arm7/twl/rx_queue.twl.c
+@@ -3,64 +3,45 @@
+ // Copyright (C) 2025 Antonio Niño Díaz
+ 
+ #include <assert.h>
+-#include <string.h>
+ 
+ #include "arm7/debug.h"
+ #include "arm7/ipc.h"
+ #include "arm7/twl/card.h"
+-#include "common/common_twl_defs.h"
++#include "arm7/twl/rx_queue.h"
+ 
+-int Wifi_TWL_RxAddPacketToQueue(const void *src, size_t size)
+-{
+-    // Before the packet we will store a u32 with the total data size, so we
+-    // need to check that everything fits. Also, we need to ensure that a new
+-    // size will fit after this packet.
+-    size_t total_size = sizeof(u32) + round_up_32(size) + sizeof(u32);
+-
+-    // TODO: Replace this by a mutex?
+-    int oldIME = enterCriticalSection();
++// The card writes each packet where the ARM9 reads it. Only the ARM7's packet reader uses these two,
++// always one after the other, so they need no lock.
+ 
+-    int alloc_idx = Wifi_RxBufferAllocBuffer(total_size);
++// Room for a frame of size bytes, a multiple of 4. NULL when the ARM9 is behind.
++u8 *Wifi_TWL_RxReserve(size_t size)
++{
++    // The size goes before the frame, and the mark of the next one after it.
++    int alloc_idx = Wifi_RxBufferAllocBuffer(sizeof(u32) + size + sizeof(u32));
+     if (alloc_idx == -1)
+     {
+         WifiData->stats[WSTAT_RXQUEUEDLOST]++;
+-        leaveCriticalSection(oldIME);
+-        return -1;
++        return NULL;
+     }
++    return (u8 *)WifiData->rxbufData + alloc_idx + sizeof(u32);
++}
+ 
+-    u32 write_idx = alloc_idx;
+-
+-    u8 *rxbufData = (u8 *)WifiData->rxbufData;
+-
+-    // Skip writing the size until we've finished the packet
+-    u32 size_idx = write_idx;
+-    write_idx += sizeof(u32);
+-
+-    // Write data
+-    memcpy(rxbufData + write_idx, src, size);
+-    write_idx += size;
+-
+-    // Mark the next block as empty, but don't move pointer so that the size of
+-    // the next block is written here eventually.
+-    write_idx = round_up_32(write_idx);
+-    write_u32(rxbufData + write_idx, 0);
++// Gives the first size bytes of the frame to the ARM9. What came after them is lost.
++void Wifi_TWL_RxCommit(u8 *frame, size_t size)
++{
++    // The ARM9 looks for the next packet right after this one
++    u32 next = frame + round_up_32(size) - (u8 *)WifiData->rxbufData;
+ 
+-    assert(write_idx <= (WIFI_RXBUFFER_SIZE - sizeof(u32)));
++    assert(next <= (WIFI_RXBUFFER_SIZE - sizeof(u32)));
+ 
+-    WifiData->rxbufWrite = write_idx;
++    write_u32((u8 *)WifiData->rxbufData + next, 0);
++    WifiData->rxbufWrite = next;
+ 
+     COMPILER_MEMORY_BARRIER();
+ 
+-    // Now that the packet is finished, write real size of data without padding
+-    // or the size of the size tags
+-    write_u32(rxbufData + size_idx, size);
+-
+-    leaveCriticalSection(oldIME);
++    write_u32(frame - sizeof(u32), size);
+ 
+     WifiData->stats[WSTAT_RXQUEUEDPACKETS]++;
+     WifiData->stats[WSTAT_RXQUEUEDBYTES] += size;
+ 
+     Wifi_CallSyncHandler();
+-
+-    return 0;
+ }
+diff --git a/source/arm7/twl/tx_queue.twl.c b/source/arm7/twl/tx_queue.twl.c
+index ba8fcb3..d5d9e00 100644
+--- a/source/arm7/twl/tx_queue.twl.c
++++ b/source/arm7/twl/tx_queue.twl.c
+@@ -34,8 +34,7 @@ void Wifi_TWL_TxArm9QueueFlush(void)
+         }
+         read_idx += sizeof(uint32_t);
+ 
+-        // Read packet data
+-        data_send_pkt_idk(txbufData + read_idx, size);
++        data_send_frame(txbufData + read_idx, size);
+         read_idx += round_up_32(size);
+ 
+         assert(read_idx <= (WIFI_TXBUFFER_SIZE - sizeof(u32)));
+diff --git a/source/arm7/twl/update.twl.c b/source/arm7/twl/update.twl.c
+index ca720cf..7a7c4e6 100644
+--- a/source/arm7/twl/update.twl.c
++++ b/source/arm7/twl/update.twl.c
+@@ -196,7 +196,8 @@ void Wifi_TWL_Update(void)
+             break;
+     }
+ 
+-    // TODO: Check if there are RX packets left to send to the ARM9?
++    if (WifiData->curMode == WIFIMODE_CONNECTED)
++        wifi_card_poll();
+ 
+     // Check if we need to transfer anything
+     Wifi_TWL_TxArm9QueueFlush();
+diff --git a/source/arm9/lwip/chksum.c b/source/arm9/lwip/chksum.c
+new file mode 100644
+index 0000000..5e6be0d
+--- /dev/null
++++ b/source/arm9/lwip/chksum.c
+@@ -0,0 +1,54 @@
++// SPDX-License-Identifier: MIT
++
++#ifdef DSWIFI_ENABLE_LWIP
++
++#include <nds.h>
++
++#include "arm9/lwip/lwip_nds.h"
++
++// The sum of 16-bit words that TCP and IP use, 32 bytes at a time. Every byte sent or received goes
++// through here.
++__attribute__((section(".itcm"), target("arm"))) u16 dswifi_chksum(const void *data, int len)
++{
++    const u8 *at = data;
++    bool odd = (uintptr_t)at & 1;
++    u32 sum = 0;
++
++    if (odd && len > 0)
++    {
++        sum = *at++ << 8;
++        len--;
++    }
++    if (((uintptr_t)at & 2) && len >= 2)
++    {
++        sum += *(const u16 *)at;
++        at += 2;
++        len -= 2;
++    }
++    u32 blocks = len > 0 ? len >> 5 : 0;
++    if (blocks)
++    {
++        asm volatile("adds %0, %0, #0\n"
++                     "1: ldmia %1!, {r3-r10}\n"
++                     "adcs %0, %0, r3\n adcs %0, %0, r4\n adcs %0, %0, r5\n adcs %0, %0, r6\n"
++                     "adcs %0, %0, r7\n adcs %0, %0, r8\n adcs %0, %0, r9\n adcs %0, %0, r10\n"
++                     "sub %2, %2, #1\n"
++                     "teq %2, #0\n"
++                     "bne 1b\n"
++                     "adc %0, %0, #0\n"
++                     : "+r"(sum), "+r"(at), "+r"(blocks)
++                     :
++                     : "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "cc", "memory");
++        len &= 31;
++    }
++    u32 total = (sum & 0xFFFF) + (sum >> 16);
++    for (; len >= 2; len -= 2, at += 2)
++        total += *(const u16 *)at;
++    if (len > 0)
++        total += *at;
++    total = (total & 0xFFFF) + (total >> 16);
++    total = (total & 0xFFFF) + (total >> 16);
++    return odd ? (total & 0xFF) << 8 | total >> 8 : total;
++}
++
++#endif // DSWIFI_ENABLE_LWIP
+\ No newline at end of file
+diff --git a/source/arm9/lwip/include/lwipopts.h b/source/arm9/lwip/include/lwipopts.h
+index decab16..7a76496 100644
+--- a/source/arm9/lwip/include/lwipopts.h
++++ b/source/arm9/lwip/include/lwipopts.h
+@@ -53,9 +53,9 @@ void sys_check_core_locking(void);
+ 
+ #define MEMP_NUM_PBUF               1024
+ #define MEMP_NUM_UDP_PCB            20
+-#define MEMP_NUM_TCP_PCB            20
++#define MEMP_NUM_TCP_PCB            64
+ #define MEMP_NUM_TCP_PCB_LISTEN     16
+-#define MEMP_NUM_TCP_SEG            128
++#define MEMP_NUM_TCP_SEG            512
+ #define MEMP_NUM_REASSDATA          32
+ #define MEMP_NUM_ARP_QUEUE          10
+ 
+@@ -117,9 +117,10 @@ void sys_check_core_locking(void);
+ 
+ #define LWIP_RAW                    1
+ 
+-#define TCP_WND                     (4 * TCP_MSS)
++#define TCP_WND                     (44 * TCP_MSS)
+ #define TCP_MSS                     1460
+-#define TCP_SND_BUF                 (8 * TCP_MSS)
++// More than this at once overflows the DSi's Wi-Fi card, which then drops packets
++#define TCP_SND_BUF                 (16 * TCP_MSS)
+ #define TCP_LISTEN_BACKLOG          1
+ 
+ #define LWIP_TCP_KEEPALIVE          1
+@@ -142,13 +143,15 @@ void sys_check_core_locking(void);
+ #define LWIP_NETCONN_FULLDUPLEX     0
+ 
+ // Maxmimum number of sockets
+-#define MEMP_NUM_NETCONN            8
++#define MEMP_NUM_NETCONN            28
+ 
+ // Skip values 0, 1 and 2 because they are used for stdin, stdout and stderr.
+ #define LWIP_SOCKET_OFFSET          3
+ 
+ #define SO_REUSE                    1
+ #define LWIP_SO_RCVBUF              1
++#define LWIP_SO_RCVTIMEO            1
++#define LWIP_SO_SNDTIMEO            1
+ 
+ // lwIP system integration settings
+ // ================================
+@@ -164,10 +167,10 @@ void sys_check_core_locking(void);
+ #define TCPIP_THREAD_STACKSIZE      4096
+ 
+ // Sizes of all mailboxes
+-#define TCPIP_MBOX_SIZE             10
++#define TCPIP_MBOX_SIZE             64
+ #define DEFAULT_RAW_RECVMBOX_SIZE   10
+ #define DEFAULT_UDP_RECVMBOX_SIZE   10
+-#define DEFAULT_TCP_RECVMBOX_SIZE   10
++#define DEFAULT_TCP_RECVMBOX_SIZE   100
+ #define DEFAULT_ACCEPTMBOX_SIZE     10
+ 
+ // Disable statistics
+@@ -178,7 +181,8 @@ void sys_check_core_locking(void);
+ #define LINK_STATS                  0
+ 
+ // Checksum algorithm used by lwIP
+-#define LWIP_CHKSUM_ALGORITHM       2
++uint16_t dswifi_chksum(const void *data, int len);
++#define LWIP_CHKSUM                 dswifi_chksum
+ 
+ // Debug options
+ // =============
+diff --git a/source/arm9/lwip/lwip_nds.h b/source/arm9/lwip/lwip_nds.h
+index 42f2c68..d8a099f 100644
+--- a/source/arm9/lwip/lwip_nds.h
++++ b/source/arm9/lwip/lwip_nds.h
+@@ -19,7 +19,9 @@ typedef struct
+ }
+ EthernetFrameHeader;
+ 
+-int Wifi_TransmitFunctionLink(const void *src, size_t size);
++struct pbuf;
++int Wifi_TransmitPbuf(const struct pbuf *p);
++void dswifi_send_pbuf_to_lwip(struct pbuf *p);
+ // Not const, we need to overwrite the data for speed
+ void Wifi_SendPacketToLwip(u8 *packet, size_t size);
+ 
+diff --git a/source/arm9/lwip/netif.c b/source/arm9/lwip/netif.c
+index fcd90a8..91bc899 100644
+--- a/source/arm9/lwip/netif.c
++++ b/source/arm9/lwip/netif.c
+@@ -46,48 +46,17 @@ static err_t dswifi_link_output(struct netif *netif, struct pbuf *p)
+     if (p->tot_len == 0)
+         return ERR_OK;
+ 
+-    // We're going to iterate in the pbuf array, and the only element that has
+-    // the full size of the packet is the first element. Save the size, we will
+-    // need it later.
+-    size_t total_size = p->tot_len;
+-
+-    if (p->tot_len == p->len)
+-    {
+-        // If we get a list with one element pass it directly.
+-        if (Wifi_TransmitFunctionLink(p->payload, p->tot_len) != 0)
+-            return ERR_MEM;
++    return Wifi_TransmitPbuf(p) == 0 ? ERR_OK : ERR_MEM;
++}
+ 
+-        return ERR_OK;
+-    }
+-    else
+-    {
+-        // We have a split buffer, we need to reconstruct it.
+-        uint8_t *buf = malloc(total_size);
+-        if (buf == NULL)
+-            return ERR_MEM;
+-
+-        uint8_t *wr_ptr = buf;
+-        while (1)
+-        {
+-            memcpy(wr_ptr, p->payload, p->len);
+-            wr_ptr += p->len;
+-
+-            // This is the last node in the list
+-            if (p->tot_len == p->len)
+-                break;
+-
+-            p = p->next;
+-        }
+-
+-        if (Wifi_TransmitFunctionLink(buf, total_size) != 0)
+-        {
+-            free(buf);
+-            return ERR_MEM;
+-        }
+-
+-        free(buf);
+-        return ERR_OK;
+-    }
++void dswifi_send_pbuf_to_lwip(struct pbuf *p)
++{
++    // If it doesn't return ERR_OK it means that the packet wasn't handled and
++    // we need to free it ourselves.
++    sys_lock_tcpip_core();
++    if (dswifi_netif.input(p, &dswifi_netif) != ERR_OK)
++        pbuf_free(p);
++    sys_unlock_tcpip_core();
+ }
+ 
+ void dswifi_send_data_to_lwip(void *data, u32 len)
+@@ -141,12 +110,7 @@ void dswifi_send_data_to_lwip(void *data, u32 len)
+     // Make sure all data has been copied
+     assert(len == 0);
+ 
+-    // If it doesn't return ERR_OK it means that the packet wasn't handled and
+-    // we need to free it ourselves.
+-    sys_lock_tcpip_core();
+-    if (dswifi_netif.input(p, &dswifi_netif) != ERR_OK)
+-        pbuf_free(p);
+-    sys_unlock_tcpip_core();
++    dswifi_send_pbuf_to_lwip(p);
+ }
+ 
+ static err_t dswifi_init_fn(struct netif *netif)
+@@ -156,7 +120,7 @@ static err_t dswifi_init_fn(struct netif *netif)
+ 
+     netif->linkoutput = dswifi_link_output; // Low level output callback
+ 
+-    netif->mtu = 1300; // GBATEK mentions that this is 1500 max
++    netif->mtu = 1500;
+ 
+     netif->name[0] = 'w'; // wlan
+     netif->name[1] = 'l';
+diff --git a/source/arm9/lwip/rx_tx.c b/source/arm9/lwip/rx_tx.c
+index de7d413..98ac8b2 100644
+--- a/source/arm9/lwip/rx_tx.c
++++ b/source/arm9/lwip/rx_tx.c
+@@ -5,6 +5,7 @@
+ 
+ #ifdef DSWIFI_ENABLE_LWIP
+ 
++#include <stdlib.h>
+ #include <string.h>
+ 
+ #include <nds.h>
+@@ -18,6 +19,7 @@
+ #include "common/common_twl_defs.h"
+ #include "common/ieee_defs.h"
+ #include "common/mac_addresses.h"
++#include "lwip/pbuf.h"
+ 
+ static int Wifi_NTR_TransmitFunctionLink(const void *src, size_t size)
+ {
+@@ -150,44 +152,40 @@ static int Wifi_NTR_TransmitFunctionLink(const void *src, size_t size)
+     return 0;
+ }
+ 
+-TWL_CODE static int Wifi_TWL_TransmitFunctionLink(const void *src, size_t size)
++// Writes the packet for the card, with its headers, where the ARM7 can send it from. The ARM9
++// writes through its cache, which is much faster than the uncached mirror.
++TWL_CODE static int Wifi_TWL_TransmitPbuf(const struct pbuf *p)
+ {
+-    // We receive Ethernet frames. The following two variables contain the size
+-    // of the actual data without the Ethernet header, and the pointer to the
+-    // beginning of the data skipping the header.
+-    size_t data_size = size - sizeof(EthernetFrameHeader);
+-    const void *data_src = ((u8 *)src) + sizeof(EthernetFrameHeader);
+-
+-    // Convert ethernet frame into mailbox header
+-    // ==========================================
++    const EthernetFrameHeader *eth = p->payload;
++    size_t data_size = p->tot_len - sizeof(EthernetFrameHeader);
+ 
+-    const EthernetFrameHeader *eth = src;
+-
+-    mbox_hdr_tx_data_packet tx_header = { 0 };
++    struct __attribute__((packed))
++    {
++        u8 type, ack;
++        u16 length, control;
++        mbox_hdr_tx_data_packet data;
++    }
++    header = { 0 };
+ 
+-    Wifi_CopyMacAddr(&tx_header.dst_mac[0], eth->dest_mac);
+-    Wifi_CopyMacAddr(&tx_header.src_mac[0], eth->src_mac);
+-    size_t len_in_header = data_size + 6 + 2; // Data + LLC + ethernet type
+-    tx_header.length = (len_in_header >> 8) | ((len_in_header & 0xFF) << 8);
+-    tx_header.llc[0] = 0xAAAA;
+-    tx_header.llc[1] = 0x0003;
+-    tx_header.llc[2] = 0x0000;
+-    tx_header.ether_type = eth->ether_type;
++    if (p->len < sizeof(EthernetFrameHeader))
++        return -1;
+ 
+-    // Copy data to buffer
+-    // ===================
++    header.type = 2; // Data
++    header.length = sizeof(mbox_hdr_tx_data_packet) + data_size;
++    header.control = 0x2008;
++    memcpy(header.data.dst_mac, eth->dest_mac, 6);
++    memcpy(header.data.src_mac, eth->src_mac, 6);
++    header.data.length = __builtin_bswap16(data_size + 6 + 2); // Data + LLC + ethernet type
++    header.data.llc[0] = 0xAAAA;
++    header.data.llc[1] = 0x0003;
++    header.data.ether_type = eth->ether_type;
+ 
+-    // Before the packet we will store a u32 with the total data size, so we
+-    // need to check that everything fits. Also, we need to ensure that a new
+-    // size will fit after this packet.
+-    size_t total_size = sizeof(u32)
+-                      + round_up_32(sizeof(tx_header) + data_size)
+-                      + sizeof(u32);
++    // The card takes whole blocks
++    size_t frame_size = (sizeof(header) + data_size + 0x7F) & ~0x7F;
+ 
+-    // TODO: Replace this by a mutex?
+     int oldIME = enterCriticalSection();
+ 
+-    int alloc_idx = Wifi_TxBufferAllocBuffer(total_size);
++    int alloc_idx = Wifi_TxBufferAllocBuffer(sizeof(u32) + frame_size + sizeof(u32));
+     if (alloc_idx == -1)
+     {
+         WifiData->stats[WSTAT_TXQUEUEDREJECTED]++;
+@@ -195,54 +193,55 @@ TWL_CODE static int Wifi_TWL_TransmitFunctionLink(const void *src, size_t size)
+         return -1;
+     }
+ 
+-    u32 write_idx = alloc_idx;
+-
+     u8 *txbufData = (u8 *)WifiData->txbufData;
++    u8 *frame = (u8 *)memCached(txbufData) + alloc_idx + sizeof(u32);
+ 
+-    // Skip writing the size until we've finished the packet
+-    u32 size_idx = write_idx;
+-    write_idx += sizeof(u32);
+-
+-    // Write data
+-    memcpy(txbufData + write_idx, &tx_header, sizeof(tx_header));
+-    write_idx += sizeof(tx_header);
+-    memcpy(txbufData + write_idx, data_src, data_size);
+-    write_idx += data_size;
+-
+-    // Mark the next block as empty, but don't move pointer so that the size of
+-    // the next block is written here eventually.
+-    write_idx = round_up_32(write_idx); // Pad to 32 bit
+-    write_u32(txbufData + write_idx, 0);
+-
+-    assert(write_idx <= (WIFI_TXBUFFER_SIZE - sizeof(u32)));
++    memcpy(frame, &header, sizeof(header));
++    u8 *at = frame + sizeof(header);
++    size_t skip = sizeof(EthernetFrameHeader);
++    for (const struct pbuf *q = p; q != NULL; q = q->next)
++    {
++        memcpy(at, (const u8 *)q->payload + skip, q->len - skip);
++        at += q->len - skip;
++        skip = 0;
++        if (q->tot_len == q->len)
++            break;
++    }
++    CP15_CleanAndFlushDCacheRange(frame, frame_size);
+ 
+-    WifiData->txbufWrite = write_idx;
++    u32 next = alloc_idx + sizeof(u32) + frame_size;
++    write_u32(txbufData + next, 0);
++    WifiData->txbufWrite = next;
+ 
+     COMPILER_MEMORY_BARRIER();
+ 
+-    // Now that the packet is finished, write real size of data without padding
+-    // or the size of the size tags
+-    write_u32(txbufData + size_idx, sizeof(tx_header) + data_size);
++    write_u32(txbufData + alloc_idx, frame_size);
+ 
+     leaveCriticalSection(oldIME);
+ 
+     WifiData->stats[WSTAT_TXQUEUEDPACKETS]++;
+-    WifiData->stats[WSTAT_TXQUEUEDBYTES] += size;
++    WifiData->stats[WSTAT_TXQUEUEDBYTES] += p->tot_len;
+ 
+     Wifi_CallSyncHandler();
+ 
+     return 0;
+ }
+ 
+-// This function needs to get an Ethernet frame
+-int Wifi_TransmitFunctionLink(const void *src, size_t size)
++int Wifi_TransmitPbuf(const struct pbuf *p)
+ {
+     if (WifiData->reqFlags & WFLAG_REQ_DSI_MODE)
+-        return Wifi_TWL_TransmitFunctionLink(src, size);
+-    else
+-        return Wifi_NTR_TransmitFunctionLink(src, size);
+-}
++        return Wifi_TWL_TransmitPbuf(p);
++    if (p->tot_len == p->len)
++        return Wifi_NTR_TransmitFunctionLink(p->payload, p->len);
+ 
++    u8 *whole = malloc(p->tot_len);
++    if (whole == NULL)
++        return -1;
++    pbuf_copy_partial(p, whole, p->tot_len, 0);
++    int ret = Wifi_NTR_TransmitFunctionLink(whole, p->tot_len);
++    free(whole);
++    return ret;
++}
+ // =============================================================================
+ 
+ static void Wifi_NTR_SendPacketToLwip(u8 *packet, size_t size)
+@@ -315,28 +314,35 @@ static void Wifi_NTR_SendPacketToLwip(u8 *packet, size_t size)
+ 
+ TWL_CODE static void Wifi_TWL_SendPacketToLwip(u8 *packet, size_t size)
+ {
+-    // Build Ethernet header from MBOX header
+-
+-    mbox_hdr_rx_data_packet *mbox_hdr = (void *)packet;
+-
+-    EthernetFrameHeader eth_hdr;
+-    memcpy(&eth_hdr.dest_mac[0], mbox_hdr->dst_mac, 6);
+-    memcpy(&eth_hdr.src_mac[0], mbox_hdr->src_mac, 6);
+-    eth_hdr.ether_type = mbox_hdr->ether_type;
+-
+-    // Overwrite MBOX header with Ethernet header before sending it to lwIP
+-
+-    void *lwip_buffer = (u8*)packet + sizeof(mbox_hdr_rx_data_packet)
+-                      - sizeof(EthernetFrameHeader);
+-
+-    memcpy(lwip_buffer, &eth_hdr, sizeof(EthernetFrameHeader));
++    // Only the ARM7 writes to this buffer, so what the cache has of it is only old
++    const u8 *cached = memCached(packet);
++    uintptr_t start = (uintptr_t)cached & ~31, end = ((uintptr_t)cached + size + 31) & ~31;
++    CP15_FlushDCacheRange((void *)start, end - start);
++
++    const mbox_hdr_rx_data_packet *mbox_hdr = (const void *)(cached + 6);
++    if (size < 6 + sizeof(*mbox_hdr))
++        return;
++    size_t data_size = size - 6 - sizeof(*mbox_hdr);
++
++    // Two bytes before the Ethernet header leave IP, TCP and the data at multiples of 4
++    struct pbuf *p = pbuf_alloc(PBUF_RAW, 2 + sizeof(EthernetFrameHeader) + data_size, PBUF_POOL);
++    if (p == NULL)
++        return;
++    if (p->len != p->tot_len) // Larger than any packet should be
++    {
++        pbuf_free(p);
++        return;
++    }
++    pbuf_remove_header(p, 2);
+ 
+-    size_t lwip_buffer_size = size - sizeof(mbox_hdr_rx_data_packet)
+-                            + sizeof(EthernetFrameHeader);
++    EthernetFrameHeader *eth = p->payload;
++    memcpy(eth->dest_mac, mbox_hdr->dst_mac, 6);
++    memcpy(eth->src_mac, mbox_hdr->src_mac, 6);
++    eth->ether_type = mbox_hdr->ether_type;
++    memcpy(eth + 1, mbox_hdr + 1, data_size);
+ 
+-    dswifi_send_data_to_lwip(lwip_buffer, lwip_buffer_size);
++    dswifi_send_pbuf_to_lwip(p);
+ }
+-
+ void Wifi_SendPacketToLwip(u8 *packet, size_t size)
+ {
+     if (WifiData->reqFlags & WFLAG_REQ_DSI_MODE)
+diff --git a/source/arm9/lwip/sys.c b/source/arm9/lwip/sys.c
+index 7f9d7d8..51dbf0e 100644
+--- a/source/arm9/lwip/sys.c
++++ b/source/arm9/lwip/sys.c
+@@ -51,7 +51,7 @@ void sys_arch_unprotect(sys_prot_t pval)
+ 
+ // ============================================================================
+ 
+-#define MBOX_NUMBER 10
++#define MBOX_NUMBER 64
+ #define MBOX_MAGIC  0xB10C4500 // Leave the low byte empty to fit an index
+ 
+ typedef struct
+diff --git a/source/common/wifi_shared.h b/source/common/wifi_shared.h
+index af95412..c29dbaa 100644
+--- a/source/common/wifi_shared.h
++++ b/source/common/wifi_shared.h
+@@ -13,8 +13,8 @@
+ #include <dswifi_common.h>
+ 
+ // Space reserved for incoming and outgoing packets
+-#define WIFI_RXBUFFER_SIZE  (1024 * 12)
+-#define WIFI_TXBUFFER_SIZE  (1024 * 24)
++#define WIFI_RXBUFFER_SIZE  (1024 * 96)
++#define WIFI_TXBUFFER_SIZE  (1024 * 80)
+ 
+ // Value written in RX/TX buffers to restart the pointer to the beginning
+ #define WIFI_SIZE_WRAP      0xFFFFFFFF
+@@ -231,13 +231,13 @@ typedef struct WIFI_MAINSTRUCT
+     // to the ARM9.
+     u32 rxbufWrite; // We will write starting from this entry in rxbufData[]
+     u32 rxbufRead;  // And we will read starting from this entry in rxbufData[]
+-    ALIGN(4) u8 rxbufData[WIFI_RXBUFFER_SIZE];
++    ALIGN(32) u8 rxbufData[WIFI_RXBUFFER_SIZE];
+ 
+     // TX buffer. It is used to send packets from the ARM9 to the ARM7 to be
+     // transferred to other devices.
+     u32 txbufWrite; // We will write starting from this entry in txbufData[]
+     u32 txbufRead;  // And we will read starting from this entry in txbufData[]
+-    ALIGN(4) u8 txbufData[WIFI_TXBUFFER_SIZE];
++    ALIGN(32) u8 txbufData[WIFI_TXBUFFER_SIZE];
+ 
+     // Local multiplay information (NTR mode only)
+     // ---------------------------

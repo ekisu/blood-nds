@@ -3,23 +3,34 @@
 #   lab run HOST ROM OUTDIR SECONDS   run ROM; print its log and leave it in OUTDIR, with its screens.
 #                                     Exits 1 on a crash or no answer.
 #   lab update HOST ROM               replace the lab app with ROM
+#   lab send HOST FILE PATH [--replace] [--mkdir] [--check]
+#                                     put FILE at PATH, anywhere on the card, and read back what was
+#                                     written. Sends only what the file there does not have, and goes on
+#                                     after a break. --check reads all of the file, also what stayed.
 #   lab find HOST                     print where the lab is
-# HOST may be empty: then the last address is tried, and after it the rest of the network.
+# A HOST that is given is the only address called. When it is empty, the last address is tried, and
+# after it the rest of the network.
 use strict;
 use warnings;
-use Errno 'EINPROGRESS';
+use Digest::MD5 'md5';
+use Errno qw(EINPROGRESS EAGAIN EWOULDBLOCK EINTR);
 use File::Basename 'dirname';
 use File::Path 'make_path';
 use IO::Select;
 use IO::Socket::INET;
+use Time::HiRes 'time';
 
 my ($what, $host, @rest) = @ARGV;
+my $named = length($host // '');
 my $port = 5050;
 my $memory = ($ENV{XDG_STATE_HOME} || "$ENV{HOME}/.local/state") . '/blood-nds/lab';
 $| = 1;
 $SIG{PIPE} = 'IGNORE';
 
 sub fail { print STDERR "blood-nds: @_\n"; exit 1 }
+# The connection is gone. While $patient, whoever set it tries again.
+our $patient;
+sub lost { die "lost: @_\n" if $patient; fail(@_) }
 
 # Whoever answers INFO as a lab, or undef. The connection stays open.
 sub dial {
@@ -62,8 +73,9 @@ sub scan {
     return grep { scalar dial($_) } @open;
 }
 
-# Connects to the lab, wherever it is now, and remembers the address.
+# Connects to the lab. Without a HOST, wherever it is now.
 sub reach {
+    return dial($host) if $named;
     my $last = do { local (@ARGV, $/) = -e $memory ? $memory : '/dev/null'; <> } // '';
     my %tried;
     for my $at (grep { length && !$tried{$_}++ } $host, $last) {
@@ -83,19 +95,56 @@ sub keep {
     print $m $host;
 }
 
-sub ask {
-    my ($s, $line, $data) = @_;
-    local $SIG{ALRM} = sub { fail("the lab stopped answering") };
-    alarm 180;
-    $s->binmode;
-    print $s "$line\n";
-    print $s $data if defined $data;
-    $s->flush;
+# "12.3 MB", and how fast
+sub size_of { my ($n) = @_; $n < 1024 * 1024 ? sprintf('%d KB', ($n + 1023) / 1024) : sprintf('%.1f MB', $n / 1024 / 1024) }
+sub speed_of { my ($n, $took) = @_; sprintf '%d KB/s', $n / 1024 / ($took > 0.01 ? $took : 0.01) }
+
+# How far something long is, once a second on a terminal and every 15 seconds elsewhere.
+my ($told, $began) = (0, 0);
+sub progress {
+    my ($what, $done, $all) = @_;
+    my $now = time;
+    if (!defined $done) { $told = $began = $now; return }
+    return if $now - $told < (-t STDOUT ? 1 : 15);
+    $told = $now;
+    my $line = sprintf '%-6s %s of %s, %s', $what, size_of($done), size_of($all), speed_of($done, $now - $began);
+    print -t STDOUT ? "\r$line\e[K" : "$line\n";
+}
+sub progress_end { print "\r\e[K" if -t STDOUT }
+
+# All of $$data from $from on. The lab may refuse the rest halfway, and then its answer is waiting.
+sub pour {
+    my ($s, $data, $from) = @_;
+    my ($all, $at) = (length $$data, $from);
+    my ($to, $back) = (IO::Select->new($s), IO::Select->new($s));
+    progress('sent');
+    $s->blocking(0);
+    while ($at < $all) {
+        if ($back->can_read(0)) { last }
+        if (!$to->can_write(30)) { $s->blocking(1); lost("the lab takes no more bytes") }
+        my $n = syswrite $s, $$data, ($all - $at < 65536 ? $all - $at : 65536), $at;
+        if (defined $n) { $at += $n; progress('sent', $at - $from, $all - $from) }
+        elsif ($! != EAGAIN && $! != EWOULDBLOCK && $! != EINTR) { last } # the answer, if any, says why
+    }
+    $s->blocking(1);
+    progress_end();
+}
+sub answer {
+    my ($s, $seconds) = @_;
+    local $SIG{ALRM} = sub { lost("the lab stopped answering") };
+    alarm($seconds // 180);
     my $answer = <$s>;
     alarm 0;
-    fail("the lab closed the connection") unless defined $answer;
-    chomp $answer;
+    lost("the lab closed the connection") unless defined $answer && $answer =~ s/\n\z//;
     return $answer;
+}
+sub ask {
+    my ($s, $line, $data) = @_;
+    $s->binmode;
+    print $s "$line\n";
+    $s->flush;
+    pour($s, \$data, 0) if defined $data;
+    return answer($s);
 }
 sub want { my $a = ask(@_); fail("$_[1]: $a") unless $a =~ /^OK/; $a }
 sub fetch {
@@ -111,6 +160,280 @@ sub fetch {
 }
 sub slurp { my ($path) = @_; open my $f, '<:raw', $path or fail("$path: $!"); local $/; <$f> }
 
+my ($s, $version);
+
+# ---- lab send ----
+
+my $piece = 65536;
+my $most_pieces = 32768;
+# Bytes a second of a DSi, to choose the shortest way and nothing else. Measured on one, with 50 MB.
+my ($net_speed, $read_speed, $write_speed) = (1.47e6, 7.2e6, 2.4e6);
+
+# What the lab's SUM says of bytes on this computer: of each piece, its MD5 and, when it is whole, its first 32 bytes.
+sub sums_of {
+    my ($data) = @_;
+    my $sums = '';
+    for (my $at = 0; $at < length $$data; $at += $piece) {
+        my $one = substr $$data, $at, $piece;
+        $sums .= md5($one) . (length $one == $piece ? substr $one, 0, 32 : "\0" x 32);
+    }
+    return $sums;
+}
+sub sums_there {
+    my ($s, $path, $from, $count, $what) = @_;
+    my $answer = want($s, "SUM $from $count $path");
+    my ($n) = $answer =~ /^OK \d+ (\d+)$/ or lost("SUM: $answer");
+    my $sums = '';
+    progress($what);
+    local $SIG{ALRM} = sub { lost("the lab stopped answering") };
+    while (length $sums < $n * 48) {
+        alarm 60;
+        my $left = $n * 48 - length $sums;
+        my $got = read $s, $sums, ($left < 1536 ? $left : 1536), length $sums;
+        lost("the lab closed the connection") unless $got;
+        progress($what, length($sums) / 48 * $piece, $n * $piece);
+    }
+    alarm 0;
+    progress_end();
+    return $sums;
+}
+
+# Where the pieces of the old file are in the new one: [place in the new, length, place in the old], in order.
+# What came before a piece usually moved as far as the piece did, so looking for one is rare.
+sub kept {
+    my ($data, $old, $sums) = @_;
+    my ($all, $shift, $end, @found) = (length $$data, 0, time + 20);
+    for (my $at = 0; $at < $old; $at += $piece) {
+        my ($sum, $head) = unpack 'x' . ($at / $piece * 48) . 'a16 a32', $sums;
+        my $n = $old - $at < $piece ? $old - $at : $piece;
+        my $is = sub { $_[0] >= 0 && $_[0] + $n <= $all && md5(substr $$data, $_[0], $n) eq $sum };
+        my $to = $at + $shift;
+        if (!$is->($to)) {
+            next if $head =~ /\A(.)\1*\z/s || time > $end;
+            $to = index $$data, $head, $to > 0 && $to < $all ? $to : 0;
+            $to = index $$data, $head if $to < 0;
+            next unless $is->($to);
+            $shift = $to - $at;
+        }
+        push @found, [$to, $n, $at];
+    }
+    my @runs;
+    for my $f (sort { $a->[0] <=> $b->[0] } @found) {
+        my $last = $runs[-1];
+        next if $last && $f->[0] < $last->[0] + $last->[1];
+        if ($last && $f->[0] == $last->[0] + $last->[1] && $f->[2] == $last->[2] + $last->[1]) { $last->[1] += $f->[1] }
+        else { push @runs, [@$f] }
+    }
+    return @runs;
+}
+
+# The patch of lab_files.h. pieces are [to, length, place in the old file or undef].
+sub patch_of {
+    my ($data, $path, $in_place, $old, $time, @pieces) = @_;
+    my $start = 288 + 32 * @pieces;
+    $start += -$start % $piece;
+    my ($table, $new) = ('', '');
+    for my $p (@pieces) {
+        my ($to, $n, $from) = @$p;
+        my $sum = Digest::MD5->new;
+        for (my $at = 0; $at < $n; $at += 1 << 20) { $sum->add(substr $$data, $to + $at, $n - $at < 1 << 20 ? $n - $at : 1 << 20) }
+        $table .= pack('V4', $to, $n, defined $from ? 1 : 0, $from // $start + length $new) . $sum->digest;
+        $new .= substr $$data, $to, $n unless defined $from;
+    }
+    my $head = pack('a8 V6 a256', 'LABPAT01', $in_place, $old, $time, length $$data, scalar @pieces, $start, $path) . $table;
+    return $head . "\0" x ($start - length $head) . $new;
+}
+
+# Leaves $$data in PATH.lab-part, going on from what is there of it. Returns the piece it began at.
+sub upload {
+    my ($s, $path, $data, $sums) = @_;
+    my $all = length $$data;
+    my $from = 0;
+    if (ask($s, "STAT $path.lab-part") =~ /^OK (\d+) \d+$/ && $1 >= $piece) {
+        my $have = $1;
+        my $there = sums_there($s, "$path.lab-part", 0, 0, 'look');
+        $from += $piece while $from + $piece <= $have && $from + $piece <= $all
+            && substr($there, $from / $piece * 48, 16) eq substr $sums, $from / $piece * 48, 16;
+        $from = $all if $have == $all && $there eq $sums;
+        print "going on after ", size_of($from), "\n" if $from;
+    }
+    want($s, "SEND $from $all $path");
+    my $start = time;
+    pour($s, $data, $from);
+    my $answer = answer($s);
+    fail("$path: $answer") unless $answer =~ /^OK/;
+    my $took = time - $start;
+    printf "sent   %s in %.1f s, %s\n", size_of($all - $from), $took, speed_of($all - $from, $took) if $from < $all;
+    return int $from / $piece;
+}
+
+# The sums of what was last sent to a path, with the size and time it then had on the card.
+sub memory_of { my ($path) = @_; dirname($memory) . '/sent-' . unpack 'H*', md5($path) }
+sub remember_sums {
+    my ($path, $size, $time, $sums) = @_;
+    open my $f, '>:raw', memory_of($path) or return;
+    print $f "$size $time\n$sums";
+    close $f;
+}
+sub remembered {
+    my ($path, $size, $time) = @_;
+    open my $f, '<:raw', memory_of($path) or return;
+    my $head = <$f>;
+    return unless defined $head && $head eq "$size $time\n";
+    local $/;
+    my $sums = <$f> // '';
+    return length $sums == 48 * int(($size + $piece - 1) / $piece) ? $sums : undef;
+}
+
+# One try. Dies with "lost" when the connection breaks, and with "again" when what is there is not what it
+# was taken for.
+sub try_send {
+    my ($path, $data, $sums, $o) = @_;
+    my $all = length $$data;
+    my $was = ask($s, "STAT $path");
+    fail("$path is a folder: name the file too") if $was eq 'OK folder';
+    my ($old, $time) = $was =~ /^OK (\d+) (\d+)$/;
+    if (!defined $old) {
+        fail("$path: $was") unless $was eq 'NO no such file';
+        my ($folder) = $path =~ m{^(.+)/};
+        if (defined $folder && ask($s, "STAT $folder") ne 'OK folder') {
+            fail("there is no folder $folder on the card: --mkdir makes it") unless $o->{mkdir};
+            want($s, "FOLDER $folder");
+        }
+    }
+    # After a break, it may be there because this put it there
+    fail(sprintf "there is already a file %s (%s, of %s): --replace writes over it", $path, size_of($old), scalar gmtime $time)
+        if defined $old && !$o->{replace} && !$o->{again};
+    my @runs;
+    if (defined $old && $old) {
+        my $there = $o->{check} || $o->{distrust} ? undef : remembered($path, $old, $time);
+        $there //= sums_there($s, $path, 0, 0, 'look');
+        if ($old == $all && $there eq $sums) {
+            remember_sums($path, $old, $time, $sums);
+            print "ok     $path has all of it", $o->{again} ? '' : ' already', "\n";
+            return;
+        }
+        fail("there is already another file $path: --replace writes over it") unless $o->{replace};
+        if (!$o->{whole}) {
+            @runs = kept($data, $old, $there);
+            my @same = grep { $_->[0] == $_->[2] } @runs;
+            # In place, only whole pieces at their place count
+            my ($end, @new, @all) = (0);
+            for my $r (@same, [$all, 0, $all]) { push @new, [$end, $r->[0] - $end] if $r->[0] > $end; $end = $r->[0] + $r->[1] }
+            $end = 0;
+            for my $r (@runs, [$all, 0, $all]) {
+                push @all, [$end, $r->[0] - $end] if $r->[0] > $end;
+                push @all, $r if $r->[1];
+                $end = $r->[0] + $r->[1];
+            }
+            my ($few, $some) = (0, 0);
+            $few += $_->[1] for @new;
+            $some += $_->[1] for grep { !defined $_->[2] } @all;
+            my $whole = $all / $net_speed + $all / $read_speed;
+            my $place = $few / $net_speed + 3 * $few / $read_speed + $few / $write_speed;
+            my $make = $some / $net_speed + 2 * $all / $read_speed + $all / $write_speed;
+            my $in_place = $place <= $make;
+            my $pieces = $in_place ? \@new : \@all;
+            if (($in_place ? $place : $make) < $whole && @$pieces <= $most_pieces) {
+                printf "%s of %s changed%s\n", size_of($in_place ? $few : $some), size_of($all),
+                    $in_place ? '' : '; the card makes the new file from the old one, which moved inside';
+                my $patch = patch_of($data, $path, $in_place ? 1 : 0, $old, $time, @$pieces);
+                upload($s, '/lab/patch.bin', \$patch, sums_of(\$patch));
+                my $start = time;
+                print $s "APPLY\n";
+                $s->flush;
+                my $work = $in_place ? 2 * $few : $all;
+                progress('put in');
+                my $answer;
+                while (($answer = answer($s)) =~ /^\+ (\d+)/) { progress('put in', $1, $work) }
+                progress_end();
+                if ($answer !~ /^OK (\d+) (\d+)$/) { print "the lab did not do it: $answer\n"; $o->{$answer =~ /another one|not what it was/ && !$o->{distrust} ? 'distrust' : 'whole'} = 1; die "again\n" }
+                my $now = $2;
+                printf "put in in %.1f s\n", time - $start;
+                # Back from the card: what was written
+                my $good = 1;
+                $start = time;
+                my $read = 0;
+                for my $p ($in_place && !$o->{check} ? @new : [0, $all]) {
+                    last unless $p->[1];
+                    my ($from, $count) = (int $p->[0] / $piece, int(($p->[0] + $p->[1] + $piece - 1) / $piece) - int $p->[0] / $piece);
+                    $good &&= sums_there($s, $path, $from, $count, 'check') eq substr $sums, $from * 48, $count * 48;
+                    $read += $p->[1];
+                }
+                if (!$good) { print "what the card has is not what it should be: sending all of it\n"; $o->{whole} = 1; die "again\n" }
+                remember_sums($path, $all, $now, $sums);
+                printf "ok     %s, %s; read back and checked %s in %.1f s\n", $path, size_of($all), size_of($read), time - $start;
+                return;
+            }
+        }
+    }
+    my $from = upload($s, $path, $data, $sums);
+    my $start = time;
+    # What was there before was read just now
+    my $there = $all > $from * $piece ? sums_there($s, "$path.lab-part", $from, 0, 'check') : '';
+    if ($there ne substr $sums, $from * 48) { print "it did not arrive well, sending that again\n"; $o->{bad}++ < 3 or fail("the card does not keep what it is sent"); die "again\n" }
+    my $took = time - $start;
+    my $answer = want($s, 'MOVE ' . (defined $old ? 'over' : 'new') . " $all $path");
+    my ($now) = $answer =~ /^OK \d+ (\d+)$/;
+    remember_sums($path, $all, $now, $sums) if defined $now;
+    printf "ok     %s, %s; read back and checked in %.1f s\n", $path, size_of($all), $took;
+}
+
+# Labs before version 3 know only whole files, in /lab.
+sub send_old {
+    my ($path, $data, $o) = @_;
+    fail("the lab on the DSi is an old one, which only writes in /lab, without spaces in the name: blood-nds lab update brings the new one")
+        unless $path =~ m{^/lab/[^\s/]+$};
+    if (!$o->{replace}) {
+        # It only says whether a file is there by sending it
+        my $there = ask($s, "GET $path");
+        if ($there =~ /^OK (\d+)/) {
+            # Hearing it out, when it is short, because one who leaves makes it wait 20 seconds
+            read $s, my $rest, $1 if $1 < 4 << 20;
+            fail("there is already a file $path: --replace writes over it");
+        }
+    }
+    my $start = time;
+    want($s, "PUT $path " . length $$data, $$data);
+    my $took = time - $start;
+    printf "sent   %s in %.1f s, %s\nok     %s; not read back, as the lab is an old one: blood-nds lab update brings the new one\n",
+        size_of(length $$data), $took, speed_of(length $$data, $took), $path;
+}
+
+sub send_file {
+    my ($file, $path, @flags) = @rest;
+    my %o = map { s/^--//r => 1 } @flags;
+    fail("name the file on the card in full, from its root: /folder/name")
+        if $path !~ m{^/[^\\:*?"<>|\x00-\x1f\x7f]+$} || $path =~ m{//|[/. ](?:/|$)} || length $path > 230;
+    fail("$file: not a file") unless -f $file;
+    fail("$file: larger than 2 GB") if -s $file >= 1 << 31;
+    my $data = slurp($file);
+    return send_old($path, \$data, \%o) if $version < 3;
+    my $sums = sums_of(\$data);
+    my $start = time;
+    local $patient = 1;
+    my $tries = 0;
+    while (!eval { try_send($path, \$data, $sums, \%o); 1 }) {
+        my $why = $@;
+        alarm 0;
+        next if $why eq "again\n";
+        die $why unless $why =~ s/^lost: //;
+        progress_end();
+        print "break  $why";
+        fail("too many breaks; the same command goes on from here") if ++$tries > 20;
+        $o{again} = 1;
+        close $s;
+        my $end = time + 600;
+        ($s, $version) = ();
+        while (!$s && time < $end) { sleep 1; ($s, $version) = $named ? dial($host) : reach() }
+        $s or fail("the lab did not come back; the same command goes on from here");
+        keep();
+    }
+    printf "done   in %.1f s\n", time - $start;
+}
+
+# ---- a console that restarts ----
+
 # The lab after a restart. Its address may have changed on the way.
 sub again {
     my ($seconds) = @_;
@@ -124,7 +447,7 @@ sub again {
     return;
 }
 
-my ($s, $version) = reach() or fail(($host ? "no lab at $host or" : 'no lab') . " on this network: open lab.nds on the DSi (blood-nds lab install puts it there)");
+($s, $version) = reach() or fail(($named ? "no lab at $host" : 'no lab on this network') . ": open lab.nds on the DSi (blood-nds lab install puts it there)");
 keep();
 
 if ($what eq 'find') { print "$host\n"; exit 0 }
@@ -147,6 +470,8 @@ if ($what eq 'update') {
     exit 0;
 }
 
+if ($what eq 'send') { send_file(); exit 0 }
+
 my ($rom, $out, $seconds) = @rest;
 my $bytes = slurp($rom);
 my $start = time;
@@ -154,7 +479,8 @@ want($s, "DEL /lab/out.log");
 want($s, "PUT /lab/run.nds " . length $bytes, $bytes);
 want($s, "RUN /lab/run.nds");
 close $s;
-print "sent   ", int(length($bytes) / 1024), " KB in ", time - $start, " s, running\n";
+my $took = time - $start;
+printf "sent   %d KB in %.1f s, %s, running\n", length($bytes) / 1024, $took, speed_of(length $bytes, $took);
 
 $start = time;
 my ($back) = again($seconds + 600) or fail("the lab did not come back; restart the DSi and open lab.nds");

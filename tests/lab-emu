@@ -1,0 +1,225 @@
+#!/usr/bin/env perl
+# tests/lab-emu [MB]: the real lab app on an emulated DSi, with blood-nds lab send on the other side. The
+# large file has MB of them, 3 when not given.
+#
+# Nobody can call an emulated console, so its lab calls port 5051 here, and what comes to port 5050, as
+# from the tool, is joined to it. This also counts the bytes and cuts the connection. It all runs in a
+# network of its own, which has nothing but this process, so it cannot reach a real console.
+use strict;
+use warnings;
+use Cwd 'abs_path';
+use File::Basename 'dirname';
+use File::Temp 'tempdir';
+use IO::Select;
+use IO::Socket::INET;
+use Time::HiRes qw(time sleep);
+
+if (!$ENV{LAB_ALONE}) {
+    $ENV{LAB_ALONE} = 1;
+    exec 'unshare', '--map-root-user', '--net', $^X, abs_path($0), @ARGV or die "unshare: $!\n";
+}
+open my $cards, '<', '/proc/net/dev' or die;
+my @cards = grep { !/^lo$/ } map { /^\s*(\S+):/ ? $1 : () } <$cards>;
+die "this network has more than itself: @cards\n" if @cards;
+socket(my $raw, 2, 2, 0) or die;
+my $up = pack 'a16 s x22', 'lo', 0x41;
+ioctl($raw, 0x8914, $up) or die "lo: $!\n"; # SIOCSIFFLAGS, up and running
+
+$| = 1;
+$SIG{PIPE} = 'IGNORE';
+my $mb = $ARGV[0] // 3;
+my $root = abs_path(dirname(abs_path($0)) . '/..');
+my $tmp = tempdir(CLEANUP => 1);
+$ENV{XDG_STATE_HOME} = "$tmp/state";
+sub put { my ($path, $text) = @_; open my $f, '>:raw', $path or die "$path: $!"; print $f $text; close $f }
+sub get { my ($path) = @_; open my $f, '<:raw', $path or return ''; local $/; <$f> // '' }
+
+mkdir "$tmp/$_" for qw(card card/lab card/folder out rom);
+put("$tmp/card/folder/mine.txt", "do not lose this\n");
+# What a power cut in the middle of a change leaves: half.bin has another name, and the patch waits
+{
+    use Digest::MD5 'md5';
+    my $new = 'new!' x 5000;
+    my $patch = pack('a8 V6 a256', 'LABPAT01', 1, 200000, 1, 150000, 1, 65536, '/folder/half.bin') . pack('V4', 65536, length $new, 0, 65536) . md5($new);
+    put("$tmp/card/lab/patch.bin", $patch . "\0" x (65536 - length $patch) . $new);
+    put("$tmp/card/folder/half.bin.lab-new", 'o' x 70000 . 'half' . 'o' x 129996);
+}
+chdir "$tmp/rom" or die;
+{
+    local $ENV{BLOOD_NDS_LAB_EMU} = 1;
+    local $ENV{BLOOD_NDS_RUNTIME} = "$root/runtime";
+    system('sh', "$root/libexec/link.sh", 'lab') == 0 or die "the lab does not build\n";
+}
+
+my @children;
+END { if (@children) { my $code = $?; kill 'TERM', @children; waitpid $_, 0 for @children; $? = $code } }
+sub child { my ($run) = @_; my $pid = fork // die; if (!$pid) { @children = (); $run->(); exit 0 } push @children, $pid; return $pid }
+
+my ($tool_door, $lab_door) = map { IO::Socket::INET->new(LocalAddr => '127.0.0.1', LocalPort => $_, Listen => 5, ReuseAddr => 1) or die "$_: $!" } 5050, 5051;
+child(sub {
+    # One line in "$tmp/moved" for each connection: the bytes to the lab. "$tmp/cut" says after how many to cut one.
+    my ($lab, $tool, $bytes);
+    my $end = sub {
+        if ($tool) { open my $f, '>>', "$tmp/moved"; print $f "$bytes\n"; close $f }
+        close $_ for grep { $_ } $lab, $tool;
+        ($lab, $tool) = ();
+    };
+    while (1) {
+        my $wait = IO::Select->new($lab ? ($lab, $tool // $tool_door) : $lab_door);
+        for my $r ($wait->can_read(1)) {
+            if ($r == $lab_door) { $lab = $lab_door->accept }
+            elsif ($r == $tool_door) { $tool = $tool_door->accept; $bytes = 0 }
+            else {
+                my $n = sysread $r, my $data, 16384;
+                if (!$n) { $end->(); last }
+                my $to = $tool && $r == $tool ? $lab : $tool or next;
+                $to->blocking(1);
+                syswrite $to, $data or do { $end->(); last };
+                next if $to != $lab;
+                $bytes += $n;
+                my $cut = get("$tmp/cut");
+                if ($cut && $bytes >= $cut) { unlink "$tmp/cut"; $end->(); last }
+            }
+        }
+    }
+});
+my $emu = child(sub {
+    open STDIN, '<', '/dev/null';
+    open STDOUT, '>', "$tmp/log";
+    open STDERR, '>&', \*STDOUT;
+    exec "$ENV{BLOOD_NDS_EMU}/bin/nds-emu", "$tmp/rom/lab.nds", "$tmp/out", 60 + $mb * 40, 'live', "$tmp/card" or die;
+});
+
+my $bad = 0;
+sub check { my ($ok, $what, $said) = @_; print $ok ? "ok     $what\n" : "FAILED $what\n" . ($said // '') . get("$tmp/log"); $bad ||= !$ok }
+# The tool's own words, how it ended, and the bytes the lab got
+sub run {
+    unlink "$tmp/moved";
+    my $start = time;
+    my $said = join '', `@{[join ' ', $^X, "$root/libexec/lab", map { "'$_'" } @_]} 2>&1`;
+    my $code = $? >> 8;
+    sleep 0.3;
+    my $moved = 0;
+    $moved += $_ for split /\n/, get("$tmp/moved");
+    print map({ "       $_\n" } split /\n/, $said) if $ENV{LAB_SAY} && $said !~ /no lab at/;
+    return ($code, $said, $moved, time - $start);
+}
+sub send_it { run('send', '127.0.0.1', @_) }
+# A connection of our own to the lab, for what the tool does not do
+sub dial { my $s = IO::Socket::INET->new(PeerAddr => '127.0.0.1', PeerPort => 5050) or die; print $s "INFO\n"; my $a = <$s>; $a =~ /^OK lab 3/ or die "no lab: $a"; return $s }
+sub ask { my ($s, $line) = @_; print $s "$line\n"; my $a = <$s> // ''; chomp $a; return $a }
+sub fetch { my ($path) = @_; my $s = dial(); my ($n) = ask($s, "GET $path") =~ /^OK (\d+)/ or return; my $data; read $s, $data, $n; return $data }
+
+my $found;
+for (1 .. 40) { ($found) = run('find', '127.0.0.1'); last if !$found; sleep 1 }
+check(!$found, 'the lab on an emulated DSi answers');
+if ($found) { chdir '/'; exit 1 }
+
+my $seed = 7;
+sub noise { my ($n) = @_; join '', map { $seed = ($seed * 1103515245 + 12345) & 0x7fffffff; pack('V', $seed) x 1 } 1 .. $n / 4 }
+my $block = noise(1 << 20);
+my $big = join '', map { my $k = pack 'N', $_ * 2654435761 % 4294967296; $block ^ ($k x (1 << 18)) } 1 .. $mb;
+$big .= 'the end';
+put("$tmp/big", $big);
+my $path = '/folder/a big one.bin';
+
+my ($code, $said, $moved, $took) = send_it("$tmp/big", $path);
+check($code == 0 && $said =~ /read back and checked/ && $moved > length $big, 'a new file arrives and is checked', $said);
+printf "       %.1f MB in %.1f s: %s", length($big) / 1048576, $took, $said =~ /^(sent .*\n)/m;
+{
+    my $s = dial();
+    my $is = ask($s, "STAT $path");
+    check($is =~ /^OK ${\ length $big} \d+$/ && ask($s, "STAT $path.lab-part") =~ /^NO/, 'it has its size and leaves nothing else', "$is\n");
+    check(ask($s, 'STAT /folder/half.bin') =~ /^OK 150000 / && ask($s, 'STAT /lab/patch.bin') =~ /^NO/ && ask($s, 'STAT /folder/half.bin.lab-new') =~ /^NO/,
+        'a change that a power cut stopped is finished when the lab starts');
+    print $s "SUM 1 1 /folder/half.bin\n";
+    my $a = <$s>;
+    read $s, my $sum, 48;
+    check(substr($sum, 0, 16) eq md5('new!' x 5000 . 'o' x 45536), 'with the right bytes');
+    print $s "SUM 0 0 /folder/mine.txt\n";
+    $a = <$s>;
+    read $s, $sum, 48;
+    check($sum eq md5("do not lose this\n") . "\0" x 32, 'a small file shows none of its bytes');
+    for my $wrong ('STAT /folder/../lab/lab.log', 'STAT folder/mine.txt', 'STAT /folder/', 'STAT /nand:/x', 'SEND 0 5 /folder', 'SEND 65536 65537 /folder/none',
+        'SEND 0 5 /nowhere/x', 'SEND 0 4294967295 /folder/huge', 'MOVE new 5 /folder/none', 'MOVE maybe 5 /folder/none', 'APPLY', 'SUM 0 0 /folder', 'GET /folder/mine.txt') {
+        my $no = ask($s, $wrong);
+        check($no =~ /^NO /, "$wrong: $no");
+    }
+}
+
+($code, $said, $moved) = send_it("$tmp/big", $path);
+check($code == 1 && $said =~ /already a file/ && $moved < 1000, 'the same path again is refused', $said);
+put("$tmp/other", 'something else');
+($code, $said) = send_it("$tmp/other", '/folder/mine.txt');
+check($code == 1 && $said =~ /already a file/, 'a file that is there is not written over', $said);
+($code, $said) = send_it("$tmp/other", '/folder');
+check($code == 1 && $said =~ /is a folder/, 'nor a folder', $said);
+($code, $said) = send_it("$tmp/other", '/nowhere/deep/x.txt');
+check($code == 1 && $said =~ /no folder/, 'a folder that is not there is not made', $said);
+($code, $said) = send_it("$tmp/other", '/nowhere/deep/x.txt', '--mkdir');
+check($code == 0, 'unless asked', $said);
+($code, $said) = send_it("$tmp/other", $_) , check($code == 1 && $said =~ /in full/, "refuses $_", $said) for 'folder/x', '/folder/', '/folder/../x';
+($code, $said, $moved) = send_it("$tmp/big", $path, '--replace');
+check($code == 0 && $said =~ /already/ && $moved < 1000, 'nothing is sent when nothing changed', $said);
+
+# A change in two places, and a longer end
+my $new = $big;
+substr($new, 700000, 5) = 'HELLO';
+substr($new, 1 << 20, 100000) = noise(100000);
+$new .= noise(30000);
+put("$tmp/big", $new);
+($code, $said, $moved, $took) = send_it("$tmp/big", $path, '--replace');
+check($code == 0 && $said =~ /read back and checked/ && $moved < 500000, "only what changed is sent: $moved bytes", $said);
+printf "       in %.1f s\n", $took;
+# The computer forgets, and the lab says what it has
+system 'rm', '-rf', "$tmp/state";
+substr($new, 5, 5) = 'AGAIN';
+put("$tmp/big", $new);
+($code, $said, $moved) = send_it("$tmp/big", $path, '--replace', '--check');
+check($code == 0 && $said =~ /read back and checked/ && $moved < 200000, "also from a computer that did not send it: $moved bytes", $said);
+
+# As when a table at the start grows: all that comes after moves
+substr($new, 100000, 0) = noise(2048);
+substr($new, 1500000, 4000) = '';
+put("$tmp/big", $new);
+($code, $said, $moved, $took) = send_it("$tmp/big", $path, '--replace');
+check($code == 0 && $said =~ /moved inside/ && $said =~ /read back and checked/ && $moved < 700000, "what moved inside is not sent: $moved bytes", $said);
+printf "       in %.1f s\n", $took;
+
+# Cuts
+put("$tmp/cut", int length($new) / 2);
+($code, $said, $moved) = send_it("$tmp/big", '/folder/cut.bin');
+check($code == 0 && $said =~ /going on after/ && $moved < length($new) * 1.35, "after a cut it goes on: $moved bytes of ${\ length $new}", $said);
+put("$tmp/cut", 300000);
+substr($new, 200000, 600000) = noise(600000);
+put("$tmp/big", $new);
+($code, $said, $moved) = send_it("$tmp/big", '/folder/cut.bin', '--replace');
+check($code == 0 && $said =~ /break/ && $said =~ /read back/ && $moved < 1300000, "also in the middle of a change: $moved bytes", $said);
+
+# The requests of before
+{
+    my $s = dial();
+    print $s "PUT /lab/run.nds ${\ length $block}\n$block";
+    check(<$s> eq "OK\n", 'PUT works as before');
+    print $s "PUT /lab/run.nds 200000\nonly this";
+    close $s;
+    sleep 1;
+    check((fetch('/lab/run.nds') // '') eq $block, 'and GET, and a PUT that is cut leaves the old file');
+    $s = dial();
+    check(ask($s, 'STAT /lab/run.nds.part') =~ /^NO/, 'and no part of it');
+    check(ask($s, 'DEL /lab/run.nds') eq 'OK' && ask($s, 'STAT /lab/run.nds') =~ /^NO/, 'DEL too');
+    check(ask($s, 'RUN /lab/none.nds') =~ /^NO/, 'RUN wants a file');
+    check(ask($s, 'STAT /folder/mine.txt') =~ /^OK 17 /, 'the file of before is still there');
+}
+{
+    my $s = dial();
+    print $s "PUT /lab/lab-new.nds 4\nabcd";
+    <$s>;
+    check(ask($s, 'RUN /lab/lab-new.nds') eq 'OK', 'RUN starts it');
+    waitpid $emu, 0;
+    check(get("$tmp/log") =~ m{restarts into\nsdmc:/lab/lab-new\.nds\n}, 'and it is the one asked for');
+}
+print get("$tmp/log") if $ENV{LAB_SAY};
+print "all passed\n" if !$bad;
+chdir '/';
+exit $bad;

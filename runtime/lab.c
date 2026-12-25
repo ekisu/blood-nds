@@ -2,13 +2,26 @@
 // `blood-nds lab` is the other side. Each ROM starts from a clean restart, and one built for the
 // lab (NDS_LAB in runtime.c) leaves its results in /lab and restarts into this app.
 //
-// One client at a time, on TCP port 5050. Requests are lines; paths stay inside /lab/:
+// One client at a time, on TCP port 5050. Requests are lines. Paths of these stay inside /lab/:
 //   INFO                -> OK lab VERSION, and how Wi-Fi has been
 //   PUT /lab/x SIZE     -> OK, after SIZE bytes; until then the old file stays
 //   GET /lab/x          -> OK SIZE, then the bytes
 //   DEL /lab/x          -> OK
 //   RUN /lab/x          -> OK, then the console restarts into it
 //   DROP                -> OK, then Wi-Fi goes away, to test that it comes back
+// Since version 3, for any file on the card, by its whole path, which goes last and may have spaces:
+//   STAT PATH           -> OK SIZE TIME, OK folder, or NO no such file
+//   SUM FROM COUNT PATH -> OK SIZE N, then for each of N pieces of 64 KB, from number FROM on, 16 bytes of
+//                          MD5 and the first 32 of its own, or zeros for one that is shorter, so that a
+//                          small file with a password shows nothing of it. COUNT 0 is all the rest
+//   SEND FROM SIZE PATH -> OK, or NO before any byte. The bytes from FROM to SIZE go to PATH.lab-part, and
+//                          then comes OK. After a cut they stay
+//   MOVE new|over SIZE PATH -> OK SIZE TIME: PATH.lab-part, of SIZE bytes, is PATH now. Only over takes the
+//                          place of a file
+//   APPLY               -> lines "+ BYTES" while it works, then OK SIZE TIME: does the patch that was sent to
+//                          /lab/patch.bin (see lab_files.h)
+//   DROPPART PATH       -> OK: removes PATH.lab-part
+//   FOLDER PATH         -> OK: makes the folder and those above it
 // A failed request answers NO and a reason. A client that says nothing for 20 seconds is dropped.
 #include <dswifi9.h>
 #include <errno.h>
@@ -25,21 +38,43 @@
 #include <time.h>
 #include <unistd.h>
 
+#ifdef NDS_EMU
+#include "emu.h"
+#endif
+#include "lab_files.h"
 #include "unlaunch.h"
 #include "wifi.h"
 
-#define VERSION 2
+#define VERSION 3
 #define PORT 5050
-#define CHUNK 32768
 #define PATIENCE 200 // tenths of a second without a byte
 
-static u8 chunk[CHUNK] __attribute__((aligned(32)));
 static PrintConsole status_screen, log_screen;
 static u32 losses, seconds_lost;
 static WifiWatch watch;
 static bool dropped; // a computer asked for it
 static vu32 frames;
+#ifdef NDS_EMU
+// On the emulator (tests/lab-emu) nobody can call the console, so it calls the computer, and a restart is the end.
+static EmuBox emu_box __attribute__((aligned(32), used)) = {.magic = EMU_MAGIC};
+#define box ((volatile EmuBox *)memUncached(&emu_box))
+static void count_frame(void) { frames++; box->frames++; }
+#define EMU_PORT 5051
+static void emu_say(const char *text) {
+    static char line[PATH_ROOM + 40]; // the emulator reads it from main memory, where the stack is not
+    snprintf(line, sizeof(line), "nds> %s", text);
+    nocashMessage(line);
+}
+static void restart(const char *path) {
+    emu_say("restarts into");
+    emu_say(path);
+    box->state = EMU_ENDED;
+    while (1) cothread_yield_irq(IRQ_VBLANK);
+}
+#else
 static void count_frame(void) { frames++; }
+#define restart unlaunch_boot
+#endif
 
 // ---- what the screens say: the state on top, what happened below ----
 
@@ -57,6 +92,9 @@ static void note(const char *form, ...) {
     va_start(args, form);
     vsnprintf(text, sizeof(text), form, args);
     va_end(args);
+#ifdef NDS_EMU
+    emu_say(text);
+#endif
     time_t now = time(NULL);
     struct tm t;
     gmtime_r(&now, &t);
@@ -129,41 +167,236 @@ static bool read_line(int fd, char *out, size_t room) {
     return false;
 }
 
+// Says on the top screen how far a long one is.
+static void show_progress(const char *what, u32 done, u32 size, bool start) {
+    static u32 next;
+    if (!start && frames < next) return;
+    next = frames + 60;
+    char text[40];
+    snprintf(text, sizeof(text), "%lu of %lu KB", done / 1024, size / 1024);
+    state(what, text);
+}
+
+// Bytes from `from` to `size` of a file, from the computer to the card. False when the computer went away.
+// The card refusing them is in *good, after all of them came.
+static bool take(int fd, int file, u32 from, u32 size, bool *good) {
+    if (file < 0 || !belt_start(file, belt_write)) { *good = false; return false; }
+    bool there = true;
+    u32 i = 0;
+    show_progress("Receiving", from, size, true);
+    while (from < size && there) {
+        cosema_wait(&belt.free);
+        u32 have = 0, want = size - from < PIECE ? size - from : PIECE;
+        while (have < want) {
+            int n = receive(fd, belt.room[i] + have, want - have);
+            if (n <= 0) { there = false; break; }
+            have += n;
+        }
+        // What came before a cut is kept in whole pieces
+        if (have < want) { cosema_signal(&belt.free); break; }
+        belt.size[i] = have;
+        cosema_signal(&belt.full);
+        from += have;
+        i = (i + 1) % ROOMS;
+        show_progress("Receiving", from, size, false);
+    }
+    cosema_wait(&belt.free);
+    belt.size[i] = 0;
+    cosema_signal(&belt.full);
+    belt_end();
+    *good = !belt.bad;
+    return there;
+}
+
 static bool put(int fd, const char *path, u32 size) {
     char part[220];
     snprintf(part, sizeof(part), "%s.part", path);
-    FILE *f = fopen(part, "wb");
-    bool ok = f != NULL;
-    u32 left = size;
-    while (left) {
-        u32 have = 0, want = left < CHUNK ? left : CHUNK;
-        while (have < want) {
-            int n = receive(fd, chunk + have, want - have);
-            if (n <= 0) { if (f) fclose(f); remove(part); return false; }
-            have += n;
-        }
-        if (ok) ok = fwrite(chunk, 1, have, f) == have;
-        left -= have;
-    }
-    if (f && fclose(f) != 0) ok = false;
-    if (ok) {
+    int file = open(part, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    bool good = false, there = take(fd, file, 0, size, &good);
+    if (file >= 0 && close(file) != 0) good = false;
+    if (good && there) {
         remove(path);
-        ok = rename(part, path) == 0;
+        good = rename(part, path) == 0;
     } else remove(part);
-    return say(fd, ok ? "OK\n" : "NO cannot write to the SD card\n");
+    if (file < 0) { // the bytes still come, and would be taken for requests
+        say(fd, "NO cannot write to the SD card\n");
+        return false;
+    }
+    return there && say(fd, good ? "OK\n" : "NO cannot write to the SD card\n");
 }
 
 static bool get(int fd, const char *path) {
     struct stat st;
-    FILE *f = stat(path, &st) == 0 ? fopen(path, "rb") : NULL;
-    if (!f) return say(fd, "NO no such file\n");
+    int file = stat(path, &st) == 0 ? open(path, O_RDONLY) : -1;
+    if (file < 0) return say(fd, "NO no such file\n");
     char line[32];
     snprintf(line, sizeof(line), "OK %lu\n", (unsigned long)st.st_size);
-    bool ok = say(fd, line);
-    size_t n;
-    while (ok && (n = fread(chunk, 1, CHUNK, f)) > 0) ok = send_all(fd, chunk, n);
-    fclose(f);
+    bool ok = say(fd, line) && belt_start(file, belt_read);
+    if (ok) {
+        for (u32 i = 0;; i = (i + 1) % ROOMS) {
+            cosema_wait(&belt.full);
+            if (!belt.size[i]) break;
+            ok = ok && send_all(fd, belt.room[i], belt.size[i]);
+            if (!ok) belt.leave = true;
+            cosema_signal(&belt.free);
+        }
+        belt_end();
+        ok = ok && !belt.bad;
+    }
+    close(file);
     return ok;
+}
+
+// ---- any file on the card ----
+
+static bool say_file(int fd, const char *path) {
+    struct stat st;
+    char line[48];
+    if (!file_there(path, &st)) return say(fd, "NO no such file\n");
+    if (S_ISDIR(st.st_mode)) return say(fd, "OK folder\n");
+    snprintf(line, sizeof(line), "OK %lu %lu\n", (unsigned long)st.st_size, (unsigned long)(u32)st.st_mtime);
+    return say(fd, line);
+}
+static bool refuse(int fd, const char *why) {
+    char line[120];
+    snprintf(line, sizeof(line), "NO %s\n", why);
+    note(" no: %s", why);
+    return say(fd, line);
+}
+
+static bool sums(int fd, const char *path, u32 from, u32 count) {
+    struct stat st;
+    if (!file_there(path, &st) || S_ISDIR(st.st_mode)) return refuse(fd, "no such file");
+    u32 pieces = (u32)st.st_size / PIECE + ((u32)st.st_size % PIECE != 0);
+    if (from > pieces) from = pieces;
+    if (!count || count > pieces - from) count = pieces - from;
+    int file = open(path, O_RDONLY);
+    if (file < 0 || lseek(file, from * PIECE, SEEK_SET) != (off_t)(from * PIECE)) { if (file >= 0) close(file); return refuse(fd, "cannot read the file"); }
+    char line[48];
+    snprintf(line, sizeof(line), "OK %lu %lu\n", (unsigned long)st.st_size, count);
+    bool ok = say(fd, line) && belt_start(file, belt_read);
+    if (ok) {
+        u8 out[32][48];
+        u32 have = 0, left = count;
+        show_progress("Reading", 0, count * PIECE, true);
+        for (u32 i = 0;; i = (i + 1) % ROOMS) {
+            cosema_wait(&belt.full);
+            u32 n = belt.size[i];
+            if (!n) break;
+            if (left && ok) {
+                Md5 sum;
+                md5_start(&sum);
+                md5_add(&sum, belt.room[i], n);
+                md5_end(&sum, out[have]);
+                memset(out[have] + 16, 0, 32);
+                if (n == PIECE) memcpy(out[have] + 16, belt.room[i], 32);
+                left--;
+                if (++have == 32 || !left) { ok = send_all(fd, out, have * 48); have = 0; }
+                show_progress("Reading", (count - left) * PIECE, count * PIECE, false);
+                keys();
+            }
+            if (!ok || !left) belt.leave = true;
+            cosema_signal(&belt.free);
+        }
+        belt_end();
+        ok = ok && !left;
+    }
+    close(file);
+    return ok;
+}
+
+// True when the connection can go on.
+static bool send_part(int fd, const char *path, u32 from, u32 size) {
+    char part[PATH_ROOM + 24];
+    struct stat st;
+    struct statvfs card;
+    NAME(part, path, PART);
+    u32 have = file_there(part, &st) && !S_ISDIR(st.st_mode) ? st.st_size : 0;
+    if (from > size || from > have || (from % PIECE && from != size)) return refuse(fd, "there is not that much of it here");
+    if (file_there(path, &st) && S_ISDIR(st.st_mode)) return refuse(fd, "there is a folder with that name");
+    if (statvfs("sd:/", &card) == 0 && (u64)card.f_bavail * card.f_frsize + have < (u64)size + 1024 * 1024) return refuse(fd, "no room on the card");
+    int file = open(part, O_WRONLY | O_CREAT, 0666);
+    if (file < 0) return refuse(fd, "no such folder, or the card refused the file");
+    if (ftruncate(file, from) != 0 || lseek(file, from, SEEK_SET) != (off_t)from) { close(file); return refuse(fd, "the card refused the file"); }
+    bool good, there = say(fd, "OK\n") && take(fd, file, from, size, &good);
+    if (close(file) != 0) good = false;
+    return there && (good ? say(fd, "OK\n") : refuse(fd, "the card is full or refused the file"));
+}
+
+static bool move_part(int fd, const char *path, bool over, u32 size) {
+    char part[PATH_ROOM + 24];
+    struct stat st;
+    NAME(part, path, PART);
+    if (!file_there(part, &st) || (u32)st.st_size != size) return refuse(fd, "the new file is not whole");
+    const char *why = take_place(path, part, over);
+    return why ? refuse(fd, why) : say_file(fd, path);
+}
+
+static int patch_fd;
+static u32 patch_done, patch_next;
+static void patch_progress(u32 bytes) {
+    patch_done += bytes;
+    if (frames < patch_next) return;
+    patch_next = frames + 60;
+    char text[40];
+    snprintf(text, sizeof(text), "%lu KB", patch_done / 1024);
+    state("Putting the changes in", text);
+    snprintf(text, sizeof(text), "+ %lu\n", patch_done);
+    // Whoever left does not stop it
+    if (patch_fd >= 0 && !send_all(patch_fd, text, strlen(text))) patch_fd = -1;
+}
+static bool apply(int fd) {
+    if (!patch_recover()) return refuse(fd, "an old change is still not whole");
+    // Where the file is, before the patch is gone
+    Patch p = {0};
+    char path[PATH_ROOM + 8];
+    int file = open(PATCH PART, O_RDONLY);
+    if (file >= 0) { if (read(file, &p, sizeof(p)) != sizeof(p)) p.path[0] = 0; close(file); }
+    p.path[PATH_ROOM - 1] = 0;
+    NAME(path, "sd:", p.path);
+    patch_fd = fd;
+    patch_done = patch_next = 0;
+    const char *why = patch_apply(patch_progress);
+    if (patch_fd < 0) return false;
+    return why ? refuse(fd, why) : say_file(fd, path);
+}
+
+static bool make_folder(int fd, char *path) {
+    struct stat st;
+    for (char *c = path + 4;; c++) { // after sd:/
+        if (*c && *c != '/') continue;
+        char was = *c;
+        *c = 0;
+        if (!file_there(path, &st) ? mkdir(path, 0777) != 0 : !S_ISDIR(st.st_mode)) return refuse(fd, "cannot make the folder");
+        *c = was;
+        if (!was) return say(fd, "OK\n");
+    }
+}
+
+// The requests of version 3. False for a line that is none of them.
+static bool any_file(int fd, const char *line, bool *ok) {
+    unsigned long a = 0, b = 0;
+    int at = 0;
+    char how[8] = "", path[PATH_ROOM + 8] = "sd:";
+    const char *verbs[] = {"STAT ", "SUM ", "SEND ", "MOVE ", "DROPPART ", "FOLDER "};
+    u32 verb = 0;
+    while (verb < 6 && strncmp(line, verbs[verb], strlen(verbs[verb]))) verb++;
+    if (!strcmp(line, "APPLY")) { note("APPLY"); *ok = apply(fd); return true; }
+    if (verb == 6) return false;
+    if (verb == 1) sscanf(line, "SUM %lu %lu %n", &a, &b, &at);
+    else if (verb == 2) sscanf(line, "SEND %lu %lu %n", &a, &b, &at);
+    else if (verb == 3) sscanf(line, "MOVE %7s %lu %n", how, &b, &at);
+    else at = strlen(verbs[verb]);
+    if (!at || !good_path(line + at) || (verb == 3 && strcmp(how, "new") && strcmp(how, "over"))) { *ok = refuse(fd, "bad request or path"); return true; }
+    strcpy(path + 3, line + at);
+    if (verb) note("%.90s", line);
+    if (verb == 0) *ok = say_file(fd, path);
+    else if (verb == 1) *ok = sums(fd, path, a, b);
+    else if (verb == 2) *ok = send_part(fd, path, a, b);
+    else if (verb == 3) *ok = move_part(fd, path, !strcmp(how, "over"), b);
+    else if (verb == 4) { strcat(path, PART); remove(path); *ok = say(fd, "OK\n"); }
+    else *ok = make_folder(fd, path);
+    return true;
 }
 
 static void run(int fd, const char *path) {
@@ -175,13 +408,14 @@ static void run(int fd, const char *path) {
     Wifi_DisconnectAP();
     for (int i = 0; i < 10; i++) cothread_yield_irq(IRQ_VBLANK);
     snprintf(disk, sizeof(disk), "sdmc:%s", path);
-    unlaunch_boot(disk);
+    restart(disk);
     give_up("could not restart");
 }
 
+static char ready_at[60];
 static void serve(int fd) {
-    char line[256], path[200], disk[210];
-    while (read_line(fd, line, sizeof(line))) {
+    char line[PATH_ROOM + 40], path[200], disk[210];
+    while (state(ready_at, ""), read_line(fd, line, sizeof(line))) {
         unsigned long size = 0;
         if (!strcmp(line, "INFO")) {
             snprintf(disk, sizeof(disk), "OK lab %d, DSi mode, open for %lu s, Wi-Fi lost %lu times for %lu s, router %s\n",
@@ -193,14 +427,20 @@ static void serve(int fd) {
             dropped = say(fd, "OK\n");
             return;
         }
+        u32 start = frames;
+        bool ok;
+        if (any_file(fd, line, &ok)) {
+            u32 took = (frames - start) / 6;
+            if (took > 5) note(ok ? " done in %lu.%lu s" : " the computer went away (%lu.%lu s)", took / 10, took % 10);
+            if (!ok) return;
+            continue;
+        }
         if (strlen(line) < 5 || sscanf(line + 4, "%199s %lu", path, &size) < 1 || strncmp(path, "/lab/", 5) || strstr(path, "..")) {
             if (!say(fd, "NO bad request\n")) return;
             continue;
         }
-        u32 start = frames;
         note("%.24s", line);
         snprintf(disk, sizeof(disk), "sd:%s", path);
-        bool ok;
         if (!strncmp(line, "PUT ", 4)) ok = put(fd, disk, size);
         else if (!strncmp(line, "GET ", 4)) ok = get(fd, disk);
         else if (!strncmp(line, "DEL ", 4)) { remove(disk); ok = say(fd, "OK\n"); }
@@ -238,14 +478,17 @@ static void connect_wifi(u32 start) {
         state("Connecting to Wi-Fi...", "");
         if (join()) break;
         note("no Wi-Fi, trying again");
-        // What a new start fixes, trying again may not.
-        if (before && frames - start > 60 * 240) {
+        // What a new start fixes, trying again may not. A new lab on trial, which is lab-new.nds until it
+        // answers, gives way to the one before it.
+        struct stat st;
+        if ((before || file_there("sd:/lab/lab-new.nds", &st)) && frames - start > 60 * 240) {
             remember("no Wi-Fi for 4 minutes: restarting the lab");
-            unlaunch_boot("sdmc:/lab/lab.nds");
+            restart("sdmc:/lab/lab.nds");
         }
     }
     struct in_addr ip = {.s_addr = Wifi_GetIP()}; // Wifi_GetIPInfo crashes on null outputs
     snprintf(text, sizeof(text), "Ready at %s", inet_ntoa(ip));
+    strcpy(ready_at, text);
     state(text, "");
     if (before) {
         u32 took = (frames - start) / 60;
@@ -256,6 +499,21 @@ static void connect_wifi(u32 start) {
     before = true;
 }
 
+#ifdef NDS_EMU
+static int open_listener(void) { return -1; }
+static int next_client(int listener) {
+    (void)listener;
+    struct in_addr mask, dns[2];
+    struct sockaddr_in there = {.sin_family = AF_INET, .sin_port = htons(EMU_PORT)};
+    Wifi_GetIPInfo(&there.sin_addr, &mask, &dns[0], &dns[1]); // the router of its network is this computer
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd >= 0 && connect(fd, (struct sockaddr *)&there, sizeof(there)) == 0) return fd;
+    if (fd >= 0) close(fd);
+    for (int i = 0; i < 20; i++) frame();
+    return -1;
+}
+#else
+static int next_client(int listener) { return accept(listener, NULL, NULL); }
 static int open_listener(void) {
     struct sockaddr_in here = {.sin_family = AF_INET, .sin_port = htons(PORT)};
     for (int turn = 0; turn < 30; turn++) {
@@ -270,9 +528,10 @@ static int open_listener(void) {
         for (int i = 0; i < 300; i++) frame();
     }
     remember("cannot listen: restarting the lab");
-    unlaunch_boot("sdmc:/lab/lab.nds");
+    restart("sdmc:/lab/lab.nds");
     give_up("could not restart");
 }
+#endif
 
 int main(void) {
     defaultExceptionHandler();
@@ -285,9 +544,12 @@ int main(void) {
     consoleInit(&log_screen, 0, BgType_Text4bpp, BgSize_T_256x256, 31, 0, false, true);
     irqSet(IRQ_VBLANK, count_frame);
     if (!isDSiMode()) give_up("open this in DSi mode");
-    if (!fatInitDefault()) give_up("no SD card");
+    setCpuClock(true);
+    // 512 KB for the card's tables: with the library's 20 KB, a folder of 300 files is slow
+    if (!fatInit(128, true)) give_up("no SD card");
     mkdir("sd:/lab", 0777);
     struct stat st;
+    if (!patch_recover()) remember("a file is still half changed: see /lab/patch.bin");
     if (stat("sd:/lab/lab.log", &st) == 0 && st.st_size > 65536) remove("sd:/lab/lab.log");
     if (!Wifi_InitDefault(INIT_ONLY | WIFI_ATTEMPT_DSI_MODE)) give_up("Wi-Fi did not start");
     connect_wifi(frames);
@@ -299,7 +561,7 @@ int main(void) {
             losses++;
             remember(dropped ? "Wi-Fi dropped on request" : Wifi_GetIP() ? "Wi-Fi stopped answering" : "Wi-Fi lost");
             wifi_watch_end(&watch);
-            close(listener);
+            if (listener >= 0) close(listener);
             dropped = false;
             u32 start = frames;
             Wifi_DisconnectAP();
@@ -308,11 +570,12 @@ int main(void) {
             connect_wifi(start);
             listener = open_listener();
         }
-        int fd = accept(listener, NULL, NULL);
+        int fd = next_client(listener);
         if (fd < 0) continue;
         int on = 1;
         ioctl(fd, FIONBIO, (char *)&on);
         serve(fd);
         close(fd);
+        state(ready_at, "");
     }
 }

@@ -1,0 +1,61 @@
+#!/usr/bin/env perl
+# tests/lab-old [LAB]: blood-nds lab send with a lab of before it, made up here, in a network of its own as in tests/lab.
+use strict;
+use warnings;
+use Cwd 'abs_path';
+use File::Basename 'dirname';
+use File::Temp 'tempdir';
+use IO::Socket::INET;
+
+if (!$ENV{LAB_ALONE}) {
+    $ENV{LAB_ALONE} = 1;
+    exec 'unshare', '--map-root-user', '--net', $^X, abs_path($0), @ARGV or die "unshare: $!\n";
+}
+open my $cards, '<', '/proc/net/dev' or die;
+my @cards = grep { !/^lo$/ } map { /^\s*(\S+):/ ? $1 : () } <$cards>;
+die "this network has more than itself: @cards\n" if @cards;
+socket(my $raw, 2, 2, 0) or die;
+my $up = pack 'a16 s x22', 'lo', 0x41;
+ioctl($raw, 0x8914, $up) or die "lo: $!\n"; # SIOCSIFFLAGS, up and running
+
+my $lab = abs_path($ARGV[0] // dirname(abs_path($0)) . '/../libexec/lab');
+my $tmp = tempdir(CLEANUP => 1);
+$ENV{XDG_STATE_HOME} = "$tmp/state";
+sub put { my ($path, $text) = @_; open my $f, '>:raw', $path or die "$path: $!"; print $f $text; close $f }
+sub get { my ($path) = @_; open my $f, '<:raw', $path or return ''; local $/; <$f> // '' }
+mkdir "$tmp/card";
+
+my $door = IO::Socket::INET->new(LocalAddr => '127.0.0.1', LocalPort => 5050, Listen => 5, ReuseAddr => 1) or die "5050: $!";
+my $main = $$;
+my $server = fork // die;
+if (!$server) {
+    $SIG{PIPE} = 'IGNORE';
+    while (my $s = $door->accept) {
+        while (my $line = <$s>) {
+            open my $f, '>>', "$tmp/asked"; print $f $line; close $f;
+            if ($line =~ /^INFO/) { print $s "OK lab 2, DSi mode\n" }
+            elsif ($line =~ m{^PUT /lab/(\S+) (\d+)}) { my $data; read $s, $data, $2; put("$tmp/card/$1", $data); print $s "OK\n" }
+            elsif ($line =~ m{^GET /lab/(\S+)}) { print $s -e "$tmp/card/$1" ? 'OK ' . (-s _) . "\n" . get("$tmp/card/$1") : "NO no such file\n" }
+            else { print $s "NO bad request\n" }
+        }
+    }
+    exit 0;
+}
+END { if ($main && $$ == $main) { my $code = $?; kill 'TERM', $server; waitpid $server, 0; $? = $code } }
+
+my $bad = 0;
+sub check { my ($ok, $what, $said) = @_; print $ok ? "ok     $what\n" : "FAILED $what\n$said"; $bad ||= !$ok }
+sub send_it { unlink "$tmp/asked"; my $said = `$^X $lab send 127.0.0.1 @_ 2>&1`; return ($? >> 8, $said, get("$tmp/asked")) }
+
+my $file = join '', map { chr rand 256 } 1 .. 300000;
+put("$tmp/file", $file);
+my ($code, $said) = send_it("$tmp/file /lab/new.bin");
+check($code == 0 && get("$tmp/card/new.bin") eq $file && $said =~ /not read back/, 'it takes a file in /lab, and the tool says what it did not check', $said);
+put("$tmp/file", 'other');
+($code, $said) = send_it("$tmp/file /lab/new.bin");
+check($code == 1 && $said =~ /already a file/ && get("$tmp/card/new.bin") eq $file, 'a file that is there stays', $said);
+($code, $said) = send_it("$tmp/file /lab/new.bin --replace");
+check($code == 0 && get("$tmp/card/new.bin") eq 'other', 'unless asked', $said);
+($code, $said, my $asked) = send_it("$tmp/file /folder/new.bin");
+check($code == 1 && $said =~ /lab update/ && $asked eq "INFO\n", 'nothing is asked of it for other folders', $said);
+exit $bad;

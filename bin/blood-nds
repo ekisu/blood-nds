@@ -29,6 +29,10 @@ usage: blood-nds COMMAND
   lab install HOST:PORT   put the lab app on a DSi running an FTP server
   lab run [HOST] [SECONDS]
                           run the game on a DSi with the lab app open, and bring back its log
+  lab send FILE PATH [HOST] [--replace] [--mkdir] [--check]
+                          put FILE at PATH, in full as /folder/name, on the DSi's card and check it. Sends
+                          only what changed and goes on after a break. --replace writes over a file that is
+                          there, --mkdir makes its folder, --check reads all of it back, also what stayed
   lab update [HOST]       replace an open lab app with this version's
   clean                   remove build/ and .nds/
 
@@ -144,7 +148,7 @@ build() {
 }
 
 lab() {
-  local verb=${1:-} host="" tmp
+  local verb=${1:-} host="" tmp word
   shift || true
   lab_seconds=60
   case $verb in
@@ -167,11 +171,24 @@ lab() {
       enter_game
       name=$name-lab build
       "$home/libexec/lab" run "$host" "build/$name-lab.nds" build/lab "$lab_seconds" ;;
-    *) die "usage: blood-nds lab install HOST:PORT | lab run [HOST] [SECONDS] | lab update [HOST]" ;;
+    send)
+      local flags=() words=()
+      for word in "$@"; do
+        case $word in
+          --replace | --mkdir | --check) flags+=("$word") ;;
+          -*) die "lab send knows --replace, --mkdir and --check, not $word" ;;
+          *) words+=("$word") ;;
+        esac
+      done
+      ((${#words[@]} == 2 || ${#words[@]} == 3)) || die "usage: blood-nds lab send FILE PATH [HOST] [--replace] [--mkdir] [--check]"
+      "$home/libexec/lab" send "${words[2]:-}" "${words[0]}" "${words[1]}" "${flags[@]}" ;;
+    *) die "usage: blood-nds lab install HOST:PORT | lab run [HOST] [SECONDS] | lab send FILE PATH [HOST] | lab update [HOST]" ;;
   esac
 }
 build_lab() {
   need_blocksds
+  [ -f "${BLOOD_NDS_WIFI:-}/arm7.elf" ] ||
+    die "the lab needs its own DSWifi: point BLOOD_NDS_WIFI to this flake's dswifi package (nix develop does)"
   tmp=$(mktemp -d)
   (cd "$tmp" && BLOOD_NDS_RUNTIME=$home/runtime sh "$home/libexec/link.sh" lab)
 }

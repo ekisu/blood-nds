@@ -282,7 +282,21 @@ blood-nds lab run
 
 It looks for the lab at its last address and then on the rest of your network; to name it yourself, use `lab run HOST`. The lab pings the router to notice when Wi-Fi goes away and joins again, and keeps the times in `/lab/lab.log`. After you update blood-nds, `blood-nds lab update` replaces the open lab app over Wi-Fi.
 
-The lab has no password. Anyone on your network can read and write `/lab` on the card, and run ROMs, while it is open.
+To put any other file on the card, name its place there in full:
+
+```sh
+blood-nds lab send pack.bin /mygame/pack.bin             # --mkdir makes the folder
+blood-nds lab send pack.bin /mygame/pack.bin --replace   # writes over the one that is there
+```
+
+- It shows how far and how fast it is, and reads back what it wrote to check it.
+- The file takes its name on the card only when all of it is there. Until then it is beside it, as `pack.bin.lab-part`. After a break the tool goes on from there by itself, and so does the same command later.
+- With `--replace` it sends only what changed, also when a change moved the rest of the file. If the rest stayed at its place, the lab writes the changes into the file on the card, which has another name (`.lab-new`) for that time; if the power goes then, the lab finishes the work when it next opens. If the rest moved, the lab makes a new file from the old one, so the card needs room for both.
+- The computer remembers what it sent, and trusts that while the file's size and time on the card are the same. `--check` reads the whole file instead.
+
+A lab from an older blood-nds takes files only in `/lab`, whole and without the check. `blood-nds lab update` brings the new one.
+
+The lab has no password. Anyone on your network can read ROMs and results in `/lab`, write any file on the card, and run ROMs, while it is open.
 
 ## Limits
 
@@ -310,7 +324,7 @@ The rewrite edits text the compiler prints, so blood-nds accepts one Blood versi
 
 ## Tests
 
-`nix develop .#dev --command tests/run` tests the `nds` package, the examples and a new game, on this computer and in ROMs. `tests/selftest` does the same text, 64-bit, float and heap work on both and compares the results. `tests/suite` then uses every service, checks that `nds.Fake` and `nds.Console.Emulated` keep the same rules, and `tests/suite/against-dsi` compares its pictures and times with those a real DSi left in `tests/suite/dsi`. For what an emulator lacks, such as WPA2, cameras and the microphone, run it on a DSi: `cd tests/suite && ../../bin/blood-nds lab run HOST`. It plays sounds and listens for them, so leave the volume up.
+`nix develop .#dev --command tests/run` tests the `nds` package, the examples and a new game, on this computer and in ROMs. `tests/selftest` does the same text, 64-bit, float and heap work on both and compares the results. `tests/lab-emu` runs the lab app on an emulated DSi and sends it files; `tests/lab-emu 50` does it with one of 50 MB. `tests/suite` then uses every service, checks that `nds.Fake` and `nds.Console.Emulated` keep the same rules, and `tests/suite/against-dsi` compares its pictures and times with those a real DSi left in `tests/suite/dsi`. For what an emulator lacks, such as WPA2, cameras and the microphone, run it on a DSi: `cd tests/suite && ../../bin/blood-nds lab run HOST`. It plays sounds and listens for them, so leave the volume up.
 
 ## License
 
