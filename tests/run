@@ -92,6 +92,30 @@ must_fail() { # WHAT IT SAYS, THEN THE COMMAND
 }
 must_fail "wrong_tests.blood:3" "$tool" test -k "wrong color"
 must_fail "assertion failed in game" "$tool" test --rom -k "wrong sum"
+# libexec/lower cuts the wait for a Mutex, and with it Blood's thread pool.
+cat > game/lock_tests.blood <<'END'
+namespace game
+
+test "a lock taken twice" {
+    let s: std.sync.Shared<std.sync.Mutex<u32>> = std.sync.Shared.new_mutex<u32>(1u32)
+    let n = s.with_mutex<u32, u32>(|mut a: u32| { a += 1u32; s.with_mutex<u32, u32>(|mut b: u32| { b += 1u32; b }) })
+    s.release_mutex()
+    assert n == 7u32
+}
+test "a lock taken again" {
+    let s: std.sync.Shared<std.sync.Mutex<u32>> = std.sync.Shared.new_mutex<u32>(1u32)
+    for _ in 0u32..3u32 { s.with_mutex<u32, ()>(|mut a: u32| { a += 1u32 }) }
+    let busy = s.with_mutex<u32, bool>(|mut a: u32| { a += 1u32; s.try_with_mutex<u32, u32>(|mut b: u32| { b }).is_none() })
+    let n = s.with_mutex<u32, u32>(|mut a: u32| { a })
+    s.release_mutex()
+    assert busy && n == 5u32
+}
+END
+must_fail "crash: requires not met" "$tool" test --rom -k "a lock taken twice"
+says "1 passed, 0 failed" "$tool" test --rom -k "a lock taken again"
+llvm-nm build/rom/build/blood.o > "$tmp/names"
+grep -q 'std\.sync\.mutex_lock_slow_inner\$' "$tmp/names" || { echo "Blood locks a Mutex in another way: see no_wait in libexec/lower" >&2; exit 1; }
+! grep -E 'std\.rt\.(pool|blocking)_' "$tmp/names" >&2 || { echo "the thread pool is in the ROM" >&2; exit 1; }
 must_fail "stack overflow" "$tool" test --rom -k "too deep"
 # With ui the stack is another one, and what an overflow reaches must not be what tells of it.
 echo 'ui = true' >> nds.toml

@@ -68,6 +68,16 @@ for f in "$ir"/*.ll; do
         unless $step && $head =~ /^define hidden fastcc \{ i64, i64 \} [^(]*\(ptr [^,]*%arg_0_ptr, i64 [^,]*%arg_0_len, i64 [^,]*%arg_1\)/;
       return $head . $ENV{utf8} =~ s/STEP/$step/r . "}\n";
     }
+    sub no_wait {
+      my ($head, $body) = @_;
+      my $waits = 0;
+      my ($checks, $rest) = $body =~ /\A(.*?\@blood\$std\.sync\.mutex_trap_deadlock\$[^\n]*\n)(.*)\z/s;
+      # From the first call to std.rt in a block to the end of that block.
+      $waits = ($rest =~ s/^  (?:%\w+ = )?call [^\n]*\@blood\$std\.rt\.(?:enter_blocking|park_)[^\n]*\n(?:  [^\n]*\n)*/  call void \@llvm.trap()\n  unreachable\n/gm) if defined $checks;
+      die "blood-nds: this Blood waits for a Mutex in another way: see no_wait in libexec/lower\n"
+        unless $waits && $checks !~ /\@blood\$std\.rt\./;
+      return "$head$checks$rest}\n";
+    }
     s/^target (datalayout|triple).*\n//mg;
     # Pages come from a fixed arena in runtime.c.
     s/^declare .*\@llvm\.wasm\.memory\.grow.*\n//mg;
@@ -78,6 +88,9 @@ for f in "$ir"/*.ll; do
     s/ thread_local(\([a-z]+\))? / /g;
     s/call [a-z ]*ptr \@llvm\.threadlocal\.address\.p0\(ptr (?:[a-z0-9() ]* )?(\@[^ )]+)\)/getelementptr i8, ptr $1, i32 0/g;
     s/^declare .*\@llvm\.threadlocal\.address.*\n//mg;
+    # A Mutex that is taken was taken by this same thread, the only one that runs Blood, and the check for that
+    # crashes before any wait. The wait would bring 69 KB of the thread pool, so what comes after the check is a crash too.
+    s/^(define [^\n]*\@blood\$std\.sync\.mutex_lock_slow_inner\$[^\n]*\{\n)(.*?)^\}\n/no_wait($1, $2)/gmse;
     # Crashes go to runtime.c, with the record of what failed when this file has it.
     my $why = /^\@__blood_last_trap = /m ? "\@__blood_last_trap" : "null";
     s/^declare void \@llvm\.trap\(\)/declare void \@nds_trap(ptr)/mg;
