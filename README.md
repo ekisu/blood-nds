@@ -260,6 +260,8 @@ Put reusable files in `CARD`. The first run makes a template under `build/emu-ca
 
 Every frame is drawn. The emulator waits for the controller before advancing, and fails on EOF, a wrong frame number or a missing acknowledgment. `NDS_EMU_PACE=1` also holds replay to the console's speed, to check the same play at real pace. Use `emu live` for servers with a clock of their own.
 
+For a local server, start the controller, server and emulator together in a Linux network namespace with only the loopback interface up. The game sees `127.0.0.1` as `10.64.0.1`. If any other interface is present, replay keeps networking off, even on `net on`.
+
 ### On the internet: `emu live`
 
 `blood-nds emu live CARD` runs the game at the console's own speed, with today's date, the internet and a copy of the folder CARD as its SD card. `emu live CARD 900` stops after 900 seconds. Standard input plays, one step to a line and without the frame: `A 10`, `touch 60 140 5`, `shot`, and `net off` or `net on` to cut the internet while the Wi-Fi stays joined. So a program can read what `nds.Log.line` writes and press keys in answer.

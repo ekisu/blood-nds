@@ -21,6 +21,7 @@ static bool cut, news;     // whether the internet is cut off, and the core has 
 static bool dsi;           // the ROM has dsi = true
 static bool live;          // today's date and a real server
 static bool replay;        // a controller decides when to run the next frame
+static bool replay_network; // only when there is nothing but the controller's local network
 static bool (*provide_vfs)(void *); // the replay card, if any
 
 // ---- the core's settings ----
@@ -93,7 +94,7 @@ static bool on_environment(unsigned what, void *data) {
         if (live && !strcmp(v->key, "melonds_start_time_mode")) v->value = "real";
         // With this card in, the core says it opened the ROM from there, and a DSi's games would use it, not their own
         if (dsi && !strcmp(v->key, "melonds_homebrew_sdcard")) v->value = "disabled";
-        if (cut && !strcmp(v->key, "melonds_network_mode")) v->value = "disabled";
+        if ((cut || (replay && !replay_network)) && !strcmp(v->key, "melonds_network_mode")) v->value = "disabled";
         return v->value != NULL;
     }
     case 17: *(bool *)data = news; news = false; return true;

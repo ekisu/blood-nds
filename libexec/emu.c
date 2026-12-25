@@ -11,7 +11,9 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <ifaddrs.h>
 #include <limits.h>
+#include <net/if.h>
 #include <poll.h>
 #include <signal.h>
 #include <strings.h>
@@ -139,6 +141,18 @@ static void play_script(void) {
 }
 
 // ---- live and replay ----
+
+// A controller that needs a server runs it and the emulator in a network namespace
+// of their own. On an ordinary network a replay must not reach the internet.
+static bool loopback_only(void) {
+    struct ifaddrs *all;
+    if (getifaddrs(&all)) return false;
+    bool local = true;
+    for (struct ifaddrs *it = all; it; it = it->ifa_next)
+        if (!(it->ifa_flags & IFF_LOOPBACK)) local = false;
+    freeifaddrs(all);
+    return local;
+}
 
 // In replay, the controller sees all of frame N-1 before choosing the input and local replies
 // for N. Only its acknowledgment can advance the clock, even if it has no buttons to press.
@@ -272,6 +286,7 @@ int main(int argc, char **argv) {
     if (!folder) return fail("no temporary folder");
 
     if (controlled) {
+        if (replay) replay_network = loopback_only();
         FILE *f = fopen(argv[1], "rb");
         dsi = f && !fseek(f, 0x12, SEEK_SET) && fgetc(f) == 3; // it has another slot
         if (f) fclose(f);
