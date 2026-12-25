@@ -698,6 +698,10 @@ ITCM_CODE static void copy_blocks(u32 *to, const u32 *from, u32 count) {
                  : "+r"(to), "+r"(from), "+r"(count) : : "r3", "r4", "r5", "r6", "r8", "r9", "r10", "r12", "cc", "memory");
 }
 void canvas_frame(void) {
+    // After a frame that took too long, the wait for the vertical blank is over at once, as that one was missed.
+    // A canvas that moves in the middle of the screen would show half of each place, so it waits for the next.
+    if (scrolls[TOP] || scrolls[BOTTOM])
+        for (int i = 0; i < 2 && (REG_VCOUNT < 192 || REG_VCOUNT > 250); i++) cothread_yield_irq(IRQ_VBLANK);
     for (int s = 0; s < 2; s++) { // the bottom one first: it changes more
         move_canvas(s);
         if (!sheet[s]) continue;
