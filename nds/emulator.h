@@ -21,6 +21,7 @@ static bool cut, news;     // whether the internet is cut off, and the core has 
 static bool dsi;           // the ROM has dsi = true
 static bool live;          // today's date and a real server
 static bool replay;        // a controller decides when to run the next frame
+static bool (*provide_vfs)(void *); // the replay card, if any
 
 // ---- the core's settings ----
 
@@ -97,6 +98,7 @@ static bool on_environment(unsigned what, void *data) {
     }
     case 17: *(bool *)data = news; news = false; return true;
     case 27: *(void **)data = (void *)on_log; return true;
+    case 45: return provide_vfs && provide_vfs(data);
     case 52: *(unsigned *)data = 0; return true;
     case 11: case 16: case 18: case 32: case 37: return true;
     }

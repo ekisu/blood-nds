@@ -56,12 +56,18 @@
         # melonDS DS with the open BIOS that melonDS has for the DSi, so dsi = true needs no files of a console.
         melondsds = pkgs.libretro.melondsds.overrideAttrs (old: { patches = (old.patches or [ ]) ++ [ ./nix/melondsds.patch ]; });
 
-        # The emulated DS and DSi of `emu run` and the tests: that library, and what runs a game on it.
-        emulator = pkgs.runCommandCC "blood-nds-emulator" { } ''
-          mkdir -p $out/bin $out/lib
-          cp ${melondsds}/lib/retroarch/cores/melondsds_libretro.so $out/lib/
-          $CC -O2 -Wall -Wextra -Werror -I${./nds} -I${./runtime} -DNDS_EMU_CORE="\"$out/lib/melondsds_libretro.so\"" ${./libexec/emu.c} -o $out/bin/nds-emu -ldl
-        '';
+        # Use the VFS declarations of the exact libretro-common that the core uses.
+        emulator =
+          let
+            prefix = "-DFETCHCONTENT_SOURCE_DIR_LIBRETRO-COMMON:STRING=";
+            common = pkgs.lib.removePrefix prefix (pkgs.lib.findFirst (pkgs.lib.hasPrefix prefix)
+              (throw "melondsds no longer specifies libretro-common") melondsds.cmakeFlags);
+          in pkgs.runCommandCC "blood-nds-emulator" { buildInputs = [ pkgs.openssl ]; } ''
+            mkdir -p $out/bin $out/lib
+            cp ${melondsds}/lib/retroarch/cores/melondsds_libretro.so $out/lib/
+            cp ${./libexec/card.h} card.h
+            $CC -O2 -Wall -Wextra -Werror -I. -I${common}/include -I${./nds} -I${./runtime} -DNDS_EMU_CORE="\"$out/lib/melondsds_libretro.so\"" ${./libexec/emu.c} -o $out/bin/nds-emu -ldl -lcrypto
+          '';
 
         # Link Blood's IR, remove dead code and divide the rest between LLVM workers.
         split = pkgs.runCommandCC "blood-nds-split" { nativeBuildInputs = [ pkgs.llvmPackages_21.llvm ]; } ''

@@ -2,7 +2,7 @@
 // nds-emu ROM OUTDIR SECONDS live CARD : run it at a real DS's pace, with today's date, the internet and a
 // copy of the folder CARD as its SD card. Standard input plays: the lines of a script without their FRAME.
 //
-// nds-emu ROM OUTDIR SECONDS replay CARD : the controller starts each frame with .go N.
+// nds-emu ROM OUTDIR SECONDS replay CARD [EXTRA] : the controller starts each frame with .go N.
 // The game's log goes to standard output and its screens to OUTDIR. SECONDS is time on the console.
 // Exits 0 when the game returned 0 or was still showing frames at the end of SECONDS, 1 when it
 // crashed, hung or returned something else, 2 when it could not start and 3 when a TEST ran out of time.
@@ -11,6 +11,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <poll.h>
 #include <signal.h>
 #include <strings.h>
@@ -31,14 +32,16 @@ static void stop(int sig) { stopped = sig; }
 
 // SECONDS counts frames. A core stuck inside a single call needs a clock outside the DS.
 // Give the ordinary cleanup path a chance, then let the next alarm kill a wedged core.
-static volatile sig_atomic_t starting = 1, waiting_for_input;
+static volatile sig_atomic_t starting = 1, waiting_for_input, waiting_for_card;
 static void timeout(int sig) {
     stopped = sig;
     alarm(2);
     static const char start[] = "nds-emu: timed out waiting for the console to start\n";
     static const char next[] = "nds-emu: timed out waiting for the next frame\n";
     static const char input[] = "nds-emu: timed out waiting for the controller to acknowledge the frame\n";
-    ssize_t unused = starting ? write(2, start, sizeof start - 1) :
+    static const char card[] = "nds-emu: timed out waiting for another process to make the replay card\n";
+    ssize_t unused = waiting_for_card ? write(2, card, sizeof card - 1) :
+        starting ? write(2, start, sizeof start - 1) :
         waiting_for_input ? write(2, input, sizeof input - 1) : write(2, next, sizeof next - 1);
     (void)unused;
 }
@@ -49,6 +52,7 @@ static unsigned seconds(const char *name, unsigned fallback) {
     long n = strtol(s, &end, 10);
     return !*end && n > 0 && n <= 86400 ? (unsigned)n : 0;
 }
+static unsigned card_queue;
 
 static void begin_steps(const char *line);
 static void game_said(const char *line) {
@@ -183,35 +187,46 @@ static void keep_pace(void) {
     clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &next, NULL);
 }
 
-// The core makes the SD card from this folder.
-static const char *card_from;
-static int copy_one(const char *path, const struct stat *s, int kind, struct FTW *at) {
-    (void)at;
-    char to[4096];
-    if (snprintf(to, sizeof to, "%s/melonDS DS/%s_sd_card%s", folder, dsi ? "dsi" : "dldi", path + strlen(card_from)) >= (int)sizeof to) return 1;
-    if (kind == FTW_D) return mkdir(to, 0700);
-    if (kind != FTW_F) return 1;
-    int from = open(path, O_RDONLY), into = open(to, O_WRONLY | O_CREAT | O_EXCL, 0600);
-    off_t left = s->st_size;
-    while (!stopped && from >= 0 && into >= 0 && left > 0) {
-        ssize_t n = copy_file_range(from, NULL, into, NULL, left, 0);
+// A live card is always a fresh copy. During replay the core also imports the extra
+// files into the private image; they may add to a directory but never replace a file.
+static const char *card_from, *card_to;
+static bool copy_file(const char *from, const char *to, off_t left) {
+    int in = open(from, O_RDONLY);
+    if (in < 0) return false;
+    int out = open(to, O_WRONLY | O_CREAT | O_EXCL, 0600);
+    if (out < 0) { close(in); return false; }
+    while (!stopped && left > 0) {
+        ssize_t n = copy_file_range(in, NULL, out, NULL, left, 0);
         if (n < 0) { // not every pair of file systems can
             char part[65536];
-            n = read(from, part, sizeof part);
-            if (n > 0 && write(into, part, n) != n) break;
+            n = read(in, part, sizeof part);
+            if (n > 0 && write(out, part, n) != n) break;
         }
         if (n <= 0) break;
         left -= n;
     }
-    close(from);
-    close(into);
-    return left != 0;
+    close(in);
+    return close(out) == 0 && left == 0;
 }
-static bool copy_card(void) {
-    char path[1024];
-    snprintf(path, sizeof path, "%s/melonDS DS", folder);
-    return mkdir(path, 0700) == 0 && nftw(card_from, copy_one, 8, 0) == 0;
+static int copy_one(const char *path, const struct stat *s, int kind, struct FTW *at) {
+    (void)at;
+    char to[PATH_MAX];
+    if (snprintf(to, sizeof to, "%s%s", card_to, path + strlen(card_from)) >= (int)sizeof to) return 1;
+    if (kind == FTW_D) return mkdir(to, 0700) && errno != EEXIST;
+    if (kind != FTW_F || !S_ISREG(s->st_mode)) return 1;
+    return !copy_file(path, to, s->st_size);
 }
+static bool copy_tree(const char *from, const char *to) {
+    card_from = from;
+    card_to = to;
+    return nftw(from, copy_one, 8, 0) == 0;
+}
+static bool card_path(char *path, const char *base) {
+    if (snprintf(path, PATH_MAX, "%s/melonDS DS", base) >= PATH_MAX || mkdir(path, 0700)) return false;
+    return snprintf(path, PATH_MAX, "%s/melonDS DS/%s_sd_card", base, dsi ? "dsi" : "dldi") < PATH_MAX;
+}
+
+#include "card.h"
 
 static int fail(const char *why) { fprintf(stderr, "nds-emu: %s\n", why); return 2; }
 
@@ -225,7 +240,7 @@ int main(int argc, char **argv) {
     int limit = (int)(atof(argv[3]) * RATE);
     live = argc > 5 && !strcmp(argv[4], "live");
     replay = argc > 4 && !strcmp(argv[4], "replay");
-    if (replay && argc != 6) return fail("replay needs a card folder");
+    if (replay && argc != 6 && argc != 7) return fail("replay needs a card folder and optionally an extra folder");
     bool controlled = live || replay;
     const char *pace = getenv("NDS_EMU_PACE");
     bool paced = live || (pace && (!replay || !strcmp(pace, "1")));
@@ -240,8 +255,10 @@ int main(int argc, char **argv) {
     if (sigaction(SIGTERM, &action, NULL) || sigaction(SIGINT, &action, NULL) ||
         sigaction(SIGHUP, &action, NULL))
         return fail("cannot install signal handlers");
-    unsigned startup = seconds("NDS_EMU_START_TIMEOUT", 300), progress = seconds("NDS_EMU_PROGRESS_TIMEOUT", 30);
-    if (!startup || !progress) return fail("timeouts are whole seconds from 1 to 86400");
+    unsigned startup = seconds("NDS_EMU_START_TIMEOUT", 300);
+    if (replay) card_queue = seconds("NDS_EMU_QUEUE_TIMEOUT", 300);
+    unsigned progress = seconds("NDS_EMU_PROGRESS_TIMEOUT", 30);
+    if (!startup || !progress || (replay && !card_queue)) return fail("timeouts are whole seconds from 1 to 86400");
     action.sa_handler = timeout;
     action.sa_flags = SA_RESETHAND;
     if (sigaction(SIGALRM, &action, NULL)) return fail("cannot install the watchdog");
@@ -255,17 +272,23 @@ int main(int argc, char **argv) {
     if (!folder) return fail("no temporary folder");
 
     if (controlled) {
-        card_from = argv[5];
         FILE *f = fopen(argv[1], "rb");
         dsi = f && !fseek(f, 0x12, SEEK_SET) && fgetc(f) == 3; // it has another slot
         if (f) fclose(f);
-        if (!copy_card() || stopped) {
+        char slot[PATH_MAX];
+        if (!card_path(slot, folder) || stopped ||
+            !(replay ? replay_card(argv[1], argv[5], argc == 7 ? argv[6] : NULL, slot) : copy_tree(argv[5], slot))) {
             remove_folder(folder);
             return stopped ? 128 + stopped : fail("cannot copy the folder of the SD card");
         }
     }
     const char *problem = console_on(NDS_EMU_CORE, argv[1]);
     if (problem) { remove_folder(folder); return fail(problem); }
+    if (replay && !opened_image) {
+        console_off();
+        remove_folder(folder);
+        return fail("the core did not open the private replay card");
+    }
     if (testing) box->test = atoi(argv[4]);
 
     starting = 0;
@@ -296,6 +319,7 @@ int main(int argc, char **argv) {
     if (state != EMU_RUNNING) for (int i = 0; i < 3; i++) run_frame(); // let the last picture show
     if (!stopped && !disconnected) save_as("end", -1);
     console_off();
+    if (replay) munmap(image, capacity);
     remove_folder(folder);
     fclose(log_file);
     alarm(0);

@@ -254,7 +254,9 @@ A script plays the game: `blood-nds emu run 10 tests/start.txt`. Each line start
 
 ### Playing by frame: `emu replay`
 
-`blood-nds emu replay CARD [SECONDS]` runs a game from a folder like the console's SD card. It starts at the fixed date of `emu run`. A controller reads the game's log and a line `.frame N` before each frame, starting at 0. Send any number of steps for that frame, then `.go N` on a line of its own. The steps are the ones of `emu live`: for example, `A 6` holds A for six frames and `shot` saves both screens after this frame. A local server can send its replies before the same `.go N`.
+`blood-nds emu replay CARD [SECONDS] [EXTRA]` runs a game from a folder like the console's SD card. It starts at the fixed date of `emu run`. A controller reads the game's log and a line `.frame N` before each frame, starting at 0. Send any number of steps for that frame, then `.go N` on a line of its own. The steps are the ones of `emu live`: for example, `A 6` holds A for six frames and `shot` saves both screens after this frame. A local server can send its replies before the same `.go N`.
+
+Put reusable files in `CARD`. The first run makes a template under `build/emu-cards` from the names and contents of these files. Another run waits up to `NDS_EMU_QUEUE_TIMEOUT` real seconds (300 by default) for that work, separately from its startup allowance. Each run maps the card privately and discards its changes. `EXTRA` is a second folder of files to add only to this run, such as a temporary login. It may share directories with `CARD` but cannot replace a file. Keep both folders and `build/` private. `blood-nds clean` also removes the templates.
 
 Every frame is drawn. The emulator waits for the controller before advancing, and fails on EOF, a wrong frame number or a missing acknowledgment. `NDS_EMU_PACE=1` also holds replay to the console's speed, to check the same play at real pace. Use `emu live` for servers with a clock of their own.
 
