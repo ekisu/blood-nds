@@ -332,7 +332,7 @@ The lab has no password. Anyone on your network can read ROMs and results in `/l
 
 - Each screen holds 128 KB of the sprites that show at one time and 1,023 distinct background tiles. Pictures that do not show make room by themselves, and so do 3D textures (128 KB in one picture) and sounds that are over. `nds.Memory` loads one ahead of time and keeps it.
 - Sounds and music over 256 KB in total stay in the ROM and are read when they first play, which can take longer than a frame. Use `nds.Memory.keep_clip` before the action starts.
-- The top screen's canvas (`nds.Canvas.open_on`) takes the place of all its layers. Each canvas takes 96 KB of memory. A canvas cannot scroll while a layer of the same screen bends.
+- The top screen's canvas (`nds.Canvas.open_on`) takes the place of all its layers. Each canvas takes 96 KB of memory. A canvas scrolled down takes a second layer: on the bottom screen that is layer 1.
 - The bottom screen's canvas, or a surface over both screens, cannot be used together with 3D, and 3D takes the place of the bottom screen's text.
 - On the bottom screen, 3D cannot be used together with a layer that is turned or has many colors.
 - 3D textures share 128 KB. A pixel takes 2 bits with up to 3 colors, 4 with 15, 8 with 255 and 16 with more.

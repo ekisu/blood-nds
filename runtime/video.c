@@ -30,11 +30,13 @@ static u32 turn = 1;
 static s8 matrix_of[2][SPRITES]; // -1 when the slot does not turn or grow
 static u32 matrices_used[2];
 bool space_on, canvas_on[2], lines_on;
+static bool canvas_split[2]; // it is scrolled down, so two layers show it
 
 void set_main_mode(void) {
     u32 layers = REG_DISPCNT & (DISPLAY_BG1_ACTIVE | DISPLAY_BG2_ACTIVE | DISPLAY_BG3_ACTIVE);
     u32 sprites = REG_DISPCNT & (DISPLAY_SPR_ACTIVE | DISPLAY_SPR_1D | DISPLAY_SPR_1D_BMP | DISPLAY_SPR_1D_SIZE_256 | DISPLAY_SPR_1D_BMP_SIZE_256);
-    u32 mode = canvas_on[BOTTOM] || layer_2_flat() ? (space_on ? MODE_3_3D : MODE_3_2D) : (space_on ? MODE_0_3D : MODE_0_2D);
+    if (canvas_split[BOTTOM]) sprites |= DISPLAY_WIN0_ON | DISPLAY_WIN1_ON;
+    u32 mode = canvas_split[BOTTOM] ? MODE_5_2D : canvas_on[BOTTOM] || layer_2_flat() ? (space_on ? MODE_3_3D : MODE_3_2D) : (space_on ? MODE_0_3D : MODE_0_2D);
     REG_DISPCNT = mode | layers | sprites | DISPLAY_BG0_ACTIVE;
 }
 
@@ -244,7 +246,9 @@ void ui_console_font(const u8 **gfx, u32 *bpp, u32 *first, u32 *count) {
 }
 void crash_screen(void) {
     setBrightness(3, 0);
-    if ((REG_DISPCNT_SUB & 7) == 5) { // nds.Surface had this screen
+    bool windows = REG_DISPCNT_SUB & (DISPLAY_WIN0_ON | DISPLAY_WIN1_ON); // a canvas scrolled down
+    REG_DISPCNT_SUB &= ~(DISPLAY_WIN0_ON | DISPLAY_WIN1_ON);
+    if ((REG_DISPCNT_SUB & 7) == 5 && !windows) { // nds.Surface had this screen
         videoSetModeSub(MODE_0_2D);
         dmaFillWords(0, BG_GFX_SUB, 0x10000);
         consoleInit(&consoles[TOP], 0, BgType_Text4bpp, BgSize_T_256x256, 6, 3, false, true);
@@ -381,6 +385,7 @@ void nds_layer_show(u32 s, u32 layer, u32 background) {
     if (s > 1 || layer >= LAYERS || background >= nds_background_count) return;
     if (nds_backgrounds[background].pixels && layer != 2) stop("a picture with many colors", "goes on layer 2 only");
     if (s == BOTTOM && layer == 2 && canvas_on[s]) stop("layer 2 is under the canvas", "");
+    if (s == BOTTOM && layer == 1 && canvas_split[s]) stop("a canvas that scrolls down", "takes the place of layer 1\n on the bottom screen");
     if (s == TOP && canvas_on[s]) stop("the top screen's layers and", "canvas share memory: use\n one of them");
     nds_layer_hide(s, layer);
     Layer *l = &layers[s][layer];
@@ -469,22 +474,10 @@ static u32 filling[2];
 static u16 backdrops[2][192], next_backdrops[2][192];
 static bool backdrop_rows[2], backdrop_changed[2];
 
-// A canvas that scrolled shows its rows from one in the middle to the last, and then from the first: this
-// says which row each line of the screen has, and scrolling only starts somewhere else in it.
-static u32 canvas_lines[2 * SCREEN_HEIGHT];
-static const u32 *scrolled[2]; // where each screen starts in it, or nothing while its canvas is not moved down
-static void start_canvas_rows(int s, int channel) {
-    vu32 *row = s == BOTTOM ? (vu32 *)&REG_BG3Y : (vu32 *)&REG_BG3Y_SUB;
-    *row = scrolled[s][0];
-    REG_DMA_SRC(channel) = (u32)(scrolled[s] + 1);
-    REG_DMA_DEST(channel) = (u32)row;
-    REG_DMA_CR(channel) = DMA_ENABLE | DMA_REPEAT | DMA_32_BIT | DMA_START_HBL | DMA_DST_FIX | 1;
-}
-
 static void start_rows(int s) {
     int channel = 1 + s;
-    REG_DMA_CR(channel) = 0;
-    if (scrolled[s]) return start_canvas_rows(s, channel);
+    // One that repeats is not stopped with a plain 0: if it starts at that moment, the console can hang.
+    if (REG_DMA_CR(channel) & DMA_ENABLE) dmaStopSafe(channel);
     if (!showing[s]) return;
     bg_scroll *offset = s == BOTTOM ? BG_OFFSET : BG_OFFSET_SUB;
     for (int i = 0; i < 4; i++) offset[i] = showing[s][0].layer[i];
@@ -527,7 +520,6 @@ static void rows_frame(int s) {
 void nds_layer_bend(u32 s, u32 layer, const s32 *shifts, u32 count) {
     if (s > 1 || layer >= LAYERS || !layers[s][layer].bg) return;
     Layer *l = &layers[s][layer];
-    if (count && scrolled[s]) stop("a canvas that scrolls and", "layers that bend cannot\n share a screen");
     if (!count) {
         l->dirty |= l->bent != NULL;
         free(l->bent);
@@ -595,29 +587,48 @@ void nds_canvas_scroll(u32 s, s32 x, s32 y) {
     x = wrap(x, SCREEN_WIDTH);
     y = wrap(y, SCREEN_HEIGHT);
     if (x == scroll_x[s] && y == scroll_y[s]) return;
-    if (y) for (int i = 0; i < LAYERS; i++) if (layers[s][i].bent) stop("a canvas that scrolls and", "layers that bend cannot\n share a screen");
+    if (y && s == BOTTOM && layers[s][1].bg) stop("a canvas that scrolls down", "takes the place of layer 1\n on the bottom screen");
     scroll_x[s] = x;
     scroll_y[s] = y;
     scrolls[s] = true;
 }
+// The canvas has 192 rows and the hardware wraps at 256, so two layers show it: layer 3 from the row at the
+// top of the screen to the last one, and layer 2, below that, from the first. Windows say which one shows where.
+// There is nothing to do for each row, so nothing can come late.
 static void move_canvas(int s) {
     if (!scrolls[s]) return;
     scrolls[s] = false;
-    if (!canvas_lines[1]) {
-        for (u32 i = 0; i < 2 * SCREEN_HEIGHT; i++) canvas_lines[i] = i % SCREEN_HEIGHT * 256;
-        DC_FlushRange(canvas_lines, sizeof(canvas_lines));
+    s32 x = scroll_x[s] * 256, y = scroll_y[s];
+    bool split = y != 0;
+    vu16 *control = s == BOTTOM ? &REG_BG0CNT : &REG_BG0CNT_SUB;
+    if (split) {
+        // A window is at most 255 wide, so two halves make a whole one; 0 on the right is the edge.
+        u16 above = 0x3F & ~BIT(2), below = 0x3F & ~BIT(3); // all but the other layer
+        control[2] = control[3];
+        if (s == BOTTOM) {
+            REG_BG2PA = 256; REG_BG2PB = 0; REG_BG2PC = 0; REG_BG2PD = 256;
+            REG_BG2X = x; REG_BG2Y = (y - 192) * 256;
+            WIN0_X0 = 0; WIN0_X1 = 128; WIN1_X0 = 128; WIN1_X1 = 0;
+            WIN0_Y0 = WIN1_Y0 = 0; WIN0_Y1 = WIN1_Y1 = 192 - y;
+            WIN_IN = above << 8 | above; WIN_OUT = below;
+        } else {
+            REG_BG2PA_SUB = 256; REG_BG2PB_SUB = 0; REG_BG2PC_SUB = 0; REG_BG2PD_SUB = 256;
+            REG_BG2X_SUB = x; REG_BG2Y_SUB = (y - 192) * 256;
+            SUB_WIN0_X0 = 0; SUB_WIN0_X1 = 128; SUB_WIN1_X0 = 128; SUB_WIN1_X1 = 0;
+            SUB_WIN0_Y0 = SUB_WIN1_Y0 = 0; SUB_WIN0_Y1 = SUB_WIN1_Y1 = 192 - y;
+            SUB_WIN_IN = above << 8 | above; SUB_WIN_OUT = below;
+        }
     }
-    const u32 *from = scroll_y[s] ? canvas_lines + scroll_y[s] : NULL;
-    int old = enterCriticalSection();
-    bool now = REG_VCOUNT >= 192 && REG_VCOUNT < 260; // if not, the next vertical blank does it
-    if (from || scrolled[s]) {
-        scrolled[s] = from;
-        if (now || !from) start_rows(s);
+    if (s == BOTTOM) { REG_BG3X = x; REG_BG3Y = y * 256; }
+    else { REG_BG3X_SUB = x; REG_BG3Y_SUB = y * 256; }
+    if (split == canvas_split[s]) return;
+    canvas_split[s] = split;
+    u32 more = DISPLAY_BG2_ACTIVE | DISPLAY_WIN0_ON | DISPLAY_WIN1_ON;
+    if (s == TOP) REG_DISPCNT_SUB = split ? (REG_DISPCNT_SUB & ~7) | 5 | more : (REG_DISPCNT_SUB & ~(7 | more)) | 3;
+    else {
+        if (split) REG_DISPCNT |= DISPLAY_BG2_ACTIVE; else REG_DISPCNT &= ~DISPLAY_BG2_ACTIVE;
+        set_main_mode();
     }
-    // With a row for each line, none follows from the one before.
-    if (s == BOTTOM) { REG_BG3PD = from ? 0 : 256; REG_BG3X = scroll_x[s] * 256; if (!from) REG_BG3Y = 0; }
-    else { REG_BG3PD_SUB = from ? 0 : 256; REG_BG3X_SUB = scroll_x[s] * 256; if (!from) REG_BG3Y_SUB = 0; }
-    leaveCriticalSection(old);
 }
 
 void nds_canvas(u32 s, u32 on) {
