@@ -115,7 +115,11 @@ nds.Canvas.paste(tile, nds.Cut { wide: 16i32, w: 16i32, h: 16i32 }, x, y)
 nds.Files.close(move file)
 ```
 
-A `nds.Cut` picks one picture of a longer list, so tiles that are used often can wait in one sheet. To scroll, put them together with `nds.Pixels.paste` in a list bigger than the screen, and paste the part in view on the canvas. An emulated DS at 67 MHz takes:
+A `nds.Cut` picks one picture of a longer list, so tiles that are used often can wait in one sheet. To scroll, put them together with `nds.Pixels.paste` in a list bigger than the screen, and paste the part in view on the canvas.
+
+A map that moves under the player is cheaper with `nds.Canvas.scroll_on(.Top, x, y)`: the console shows the canvas from that point on and wraps at its edges, and the pixels stay where they are. Paste only the row or column that came in, at its place modulo 256 and 192. What has to stay still on the screen moves with the rest, so paste it again at its new place. A frame sends to the screen only the 16-pixel columns of each row that changed.
+
+An emulated DS at 67 MHz takes:
 
 | | |
 | --- | --- |
@@ -328,7 +332,7 @@ The lab has no password. Anyone on your network can read ROMs and results in `/l
 
 - Each screen holds 128 KB of the sprites that show at one time and 1,023 distinct background tiles. Pictures that do not show make room by themselves, and so do 3D textures (128 KB in one picture) and sounds that are over. `nds.Memory` loads one ahead of time and keeps it.
 - Sounds and music over 256 KB in total stay in the ROM and are read when they first play, which can take longer than a frame. Use `nds.Memory.keep_clip` before the action starts.
-- The top screen's canvas (`nds.Canvas.open_on`) takes the place of all its layers. Each canvas takes 96 KB of memory.
+- The top screen's canvas (`nds.Canvas.open_on`) takes the place of all its layers. Each canvas takes 96 KB of memory. A canvas cannot scroll while a layer of the same screen bends.
 - The bottom screen's canvas, or a surface over both screens, cannot be used together with 3D, and 3D takes the place of the bottom screen's text.
 - On the bottom screen, 3D cannot be used together with a layer that is turned or has many colors.
 - 3D textures share 128 KB. A pixel takes 2 bits with up to 3 colors, 4 with 15, 8 with 255 and 16 with more.
