@@ -21,7 +21,9 @@ A test that passed runs again only when code it reaches changes. `cached=N` on t
 - `nds.Fake`, a `Mutex` or C: test the rules as plain functions, and keep these for what needs a console. `blood-nds` itself caches the tests on `nds.Console.Emulated`.
 - `str.clear()`: start a new `str`.
 
-A `BLOOD_*` environment variable whose value changes between runs empties the whole cache, so give yours another prefix.
+Blood keys results on settings such as `BLOOD_TEST_TIMEOUT_MS` and `BLOOD_RT_*`. It ignores unrelated `BLOOD_*` variables, but blood-nds counts most of them for ROM and emulated tests. Use another prefix for your own variables.
+
+For temporary worktrees, set `BLOOD_CACHE_DIR` to a fresh absolute directory before running Blood. Run `blood pkg fetch` if there is a lock. Delete that cache when finished: removing a worktree leaves Blood's stores in the cache.
 
 Tests that must run every time should be short: `blood-nds test --slowest 10` shows which are not.
 

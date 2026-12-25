@@ -10,10 +10,12 @@ echo "== the computer's side of the lab"; "$root/tests/lab"; "$root/tests/lab-ol
 echo "== the lab on an emulated DSi"; "$root/tests/lab-emu"
 echo "== joining a network"; "$root/tests/join"
 echo "== breakout"; (cd "$root/examples/breakout" && "$tool" test && "$tool" test --rom && "$tool" build)
-echo "== timer, with ui"; cd "$root/examples/timer"; "$tool" test; "$tool" test --rom; "$tool" build; "$tool" emu run 8
+echo "== timer, with ui"; cd "$root/examples/timer"; "$tool" sync; blood pkg fetch; "$tool" test; "$tool" test --rom; "$tool" build; "$tool" emu run 8
 # Its Start button is green.
 color=$(magick build/emu/end.png -crop 1x1+30+330 +repage -format '%[fx:r<0.3&&g>0.5&&b<0.5]' info:)
 [ "$color" = 1 ] || { echo "timer failed: see examples/timer/build/emu/end.png" >&2; exit 1; }
+# Remove the temporary games' stores with them, including the workspaces under build/rom.
+export BLOOD_CACHE_DIR=$tmp/blood
 echo "== new game"; "$tool" new "$tmp/fresh" --from "path:$root"; cd "$tmp/fresh"; "$tool" test; "$tool" test --rom; "$tool" build
 echo "== tests that passed are not run again"
 old_cache=${XDG_CACHE_HOME:-}
@@ -29,7 +31,7 @@ silent() { # WHAT IT MUST NOT SAY, THEN THE COMMAND
 }
 sed -i '/nds.Console.EmulatedControl.hold/a\        nds.Log.shot()' game/main_tests.blood
 "$tool" test; "$tool" test --rom
-# Another checkout has neither build/ nor Blood's own .blood. The tool moved too.
+# Another checkout has its own Blood store and no build/. The tool moved too.
 mkdir "$tmp/other" "$tmp/tool"
 cp -r game assets workspace.blood nds.toml "$tmp/other/"
 cp -r "$root"/{bin,libexec,nds_ui,runtime} "$tmp/tool/"
@@ -61,6 +63,8 @@ test "an emulated DS" { provide { nds.Console.Emulated } { assert nds.Console.Em
 END
 silent "did not run" "$tool" test
 says "cached=[1-9]" env BLOOD_NDS_HOME="$tmp/tool" "$tool" test
+says "cached=[1-9]" env BLOOD_UNRELATED=1 blood test -k "a sum"
+says "executed=1" env BLOOD_TEST_TIMEOUT_MS=43210 blood test -k "a sum"
 says "2 tests on an emulated DS .* did not run" "$tool" test
 says "executed=1" "$tool" test -k "an emulated DS" # asked for by name, it runs
 says "2 passed, 0 failed, in a ROM: 1 before" "$tool" test --rom

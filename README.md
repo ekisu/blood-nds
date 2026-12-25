@@ -5,7 +5,7 @@ Make Nintendo DS games in [Blood](https://blood-lang.org). Your game is plain Bl
 ```sh
 nix run github:ekisu/blood-nds -- new mygame
 cd mygame
-nix develop           # Blood 0.0.21, LLVM, blood-nds and an emulator
+nix develop           # Blood 0.0.23, LLVM, blood-nds and an emulator
 blood-nds test
 blood-nds run
 ```
@@ -24,7 +24,13 @@ mygame/
   flake.nix       pins the blood-nds version
 ```
 
-`.nds/` and `build/` are generated. `.nds/nds` is the DS package, copied from the tool on every build so it always matches the C runtime. To move a game to a newer blood-nds, run `nix flake update blood-nds`. To try local changes to blood-nds in a game, create it with `--from path:/your/blood-nds`.
+`.nds/` and `build/` are generated. `.nds/nds` is the DS package, copied from the tool on every build so it always matches the C runtime. To try local changes to blood-nds in a game, create it with `--from path:/your/blood-nds`.
+
+To move a game to a newer blood-nds, run `nix flake update blood-nds`. For the move from Blood 0.0.21 or 0.0.22:
+
+1. Set `toolchain: "0.0.23"` in each `workspace.blood` and enter the new shell.
+2. Run `blood-nds sync`, then `blood pkg lock` for dependencies from Blood such as `ui`, and `blood pkg fetch` for locked dependencies. Commit the new pins and locks.
+3. Run `blood-nds check`. Each external package must declare its namespace. List sibling packages you call in `deps` or `test_deps`, and use public accessors for another package's private fields.
 
 A function asks for the parts of the console it uses, and `main` provides the real ones:
 
@@ -258,7 +264,7 @@ The console finds an open network already in its settings, and this computer pas
 
 ### Tests that passed before
 
-Blood remembers the tests that passed and does not run them again until code they reach changes. `blood-nds` does the same for those on `nds.Console.Emulated` and in the ROM. It counts the test tools, runtime, emulator, compiler, settings, `assets/` and `c/`, and says how many it kept. Another checkout can reuse those results and their pictures. Blood can give the same code a different digest when one checkout has seen earlier versions of it. Then those tests run again. Blood 0.0.21 keeps its own results in `.blood/`, so the other tests still run the first time there. A test named with `-k` always runs, and `BLOOD_NO_VERDICT_CACHE=1` runs all of them: do that before a release. On this computer, tests that read files, the environment or the network run every time, and so do those that use `dbg` or `nds.Fake`. Keep them short: `--slowest 10` shows which are not.
+Blood remembers the tests that passed and does not run them again until code they reach changes. `blood-nds` does the same for those on `nds.Console.Emulated` and in the ROM. It counts the test tools, runtime, emulator, compiler, settings, `assets/` and `c/`, and says how many it kept. Another checkout can reuse those results and their pictures. Blood can give the same code a different digest when one checkout has seen earlier versions of it. Then those tests run again. Blood keeps its own results per checkout, so the other tests still run the first time there. With `-k`, blood-nds runs the selected ROM and emulated tests again. Blood can still reuse a plain test. `BLOOD_NO_VERDICT_CACHE=1` forces all selected tests to run: do that before a release. On this computer, tests that read files, the environment or the network run every time, and so do those that use `dbg` or `nds.Fake`. Keep them short: `--slowest 10` shows which are not.
 
 ### What it cannot tell
 
@@ -329,7 +335,9 @@ Blood has no 32-bit ARM target. It does have wasm32, whose LLVM IR already has 3
 
 All your games share `$XDG_CACHE_HOME/blood-nds` (by default `~/.cache/blood-nds`). Compiled C is removed after 30 days without use. Compiled ARM parts (in `arm/`) and test results are removed after 7 days without use. Deleting the folder is safe.
 
-The rewrite edits text the compiler prints, so blood-nds accepts one Blood version. To move to a new one, change it in `bin/blood-nds`, `flake.nix` and every `workspace.blood`, then run `tests/run`.
+Blood 0.0.23 keeps each workspace in `$BLOOD_CACHE_DIR/v1/ws/<key>/f36/`. The cache defaults to `$XDG_CACHE_HOME/blood` or `~/.cache/blood`. Locked packages live in `v1/pkgs/`. Removing a worktree leaves its stores behind. With Blood stopped, check the `physical_path` in each `v1/ws/<key>/origin` and delete only the key directories for that worktree, including its ROM test workspaces under `build/`. For a temporary checkout you can set `BLOOD_CACHE_DIR` to a fresh absolute directory and delete that directory afterwards. Old project-local `.blood/` stores can be removed once you stop using the old compiler.
+
+The rewrite edits text the compiler prints, so blood-nds accepts one Blood version. To move to a new one, change it in `bin/blood-nds`, `flake.nix` and every `workspace.blood`, refresh `examples/timer/package.lock` with `blood pkg lock` after `blood-nds sync`, check the rewrites and function names against `build/ir/`, then run `tests/run`.
 
 ## Tests
 

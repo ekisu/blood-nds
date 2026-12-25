@@ -50,7 +50,7 @@ sub common {
         files($sha, '.', qw(c workspace.blood package.lock));
         files($sha, $ENV{BLOOD_NDS_EMU}, qw(bin/nds-emu lib/melondsds_libretro.so));
         push @settings, qw(BLOOD_NDS_EMU BLOOD_NDS_WIFI BLOOD_NDS_LAB_EMU BLOOD_NDS_ASSETS NDS_EMU_PACE NDS_EMU_VERBOSE),
-            sort grep { /^BLOOD_(?!NDS_)/ } keys %ENV;
+            sort grep { /^BLOOD_(?!NDS_|CACHE_DIR$|CACHE_MAX_GB$)/ } keys %ENV;
         $sha->add(`readlink -f "\$(command -v blood)"`);
         open my $tools, '-|', "$root/libexec/lower", '--tools' or die "cannot start lower: $!";
         $sha->addfile($tools);
@@ -63,8 +63,6 @@ sub common {
 # The key of each test by name, or only of those that reach a definition. Nothing when Blood cannot say.
 sub tests {
     my ($common, @reached) = @_;
-    local %ENV = %ENV;
-    delete @ENV{grep { /^BLOOD_NDS_/ } keys %ENV};
     open my $in, '-|', 'blood', 'test', '--list', '--json', (@reached ? ('--all-reaching', @reached) : ()) or return;
     my ($said) = grep { /^\{.*"choices":\[/ } <$in>;
     my $ok = close $in;

@@ -2,7 +2,7 @@
 # blood-nds: build Nintendo DS games written in Blood.
 set -euo pipefail
 
-BLOOD_VERSION=0.0.21
+BLOOD_VERSION=0.0.23
 home=${BLOOD_NDS_HOME:-$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)}
 
 die() { echo "blood-nds: $*" >&2; exit 1; }
@@ -234,21 +234,14 @@ emu() {
   return "$status"
 }
 
-# Blood keys its verdicts on every BLOOD_* variable. Keep the tool's own
-# settings and worktree paths out of that environment.
-blood_for_tests() (
-  unset "${!BLOOD_NDS_@}"
-  blood "$@"
-)
-
 # The game's tests on this computer. Those on nds.Console.Emulated need a ROM with the runtime and
 # the assets, but not the game, so it changes only when they do.
 test_here() {
   need_blood
   sync_packages
   # Blood test runs the rest even if it refused a test. Check the whole workspace, including *_tests.blood.
-  blood_for_tests check > /dev/null
-  if grep -rqsF 'nds.Console.Emulated' --include='*.blood' --exclude-dir=.nds --exclude-dir=build --exclude-dir=.blood .; then
+  blood check > /dev/null
+  if grep -rqsF 'nds.Console.Emulated' --include='*.blood' --exclude-dir=.nds --exclude-dir=build .; then
     need_emu
     build_console
     export NDS_TEST_EMU=$BLOOD_NDS_EMU NDS_TEST_CONSOLE=$PWD/build/console/console.nds NDS_TEST_SHOTS=$PWD/build/shots
@@ -260,7 +253,7 @@ test_here() {
       if [ ${#names[@]} -gt 0 ]; then
         echo "kept   ${names[0]} tests on an emulated DS passed before with all they use as it is now, and did not run"
         for name in "${names[@]:1}"; do set -- "$@" -k "$name"; done
-        [ $# -eq 0 ] || blood_for_tests test "$@"
+        [ $# -eq 0 ] || blood test "$@"
         return
       fi
       key=$("$home/libexec/kept" key "$common")
@@ -268,13 +261,13 @@ test_here() {
     rm -rf build/shots; mkdir -p build/shots
     cards=$(mktemp -d); trap 'rm -rf "$cards"' EXIT
     export NDS_TEST_CARDS=$cards
-    blood_for_tests test "$@" || status=$?
+    blood test "$@" || status=$?
     if [ "$status" -eq 0 ] && [ -n "$key" ] && [ "$common" = "$("$home/libexec/kept" common "$home")" ]; then
       "$home/libexec/kept" save "$common" "$key"
     fi
     return "$status"
   fi
-  blood_for_tests test "$@"
+  blood test "$@"
 }
 build_console() {
   need_blocksds

@@ -102,7 +102,7 @@ rewrite() {
     s/call [a-z ]*ptr \@llvm\.threadlocal\.address\.p0\(ptr (?:[a-z0-9() ]* )?(\@[^ )]+)\)/getelementptr i8, ptr $1, i32 0/g;
     s/^declare .*\@llvm\.threadlocal\.address.*\n//mg;
     # A Mutex that is taken was taken by this same thread, the only one that runs Blood, and the check for that
-    # crashes before any wait. The wait would bring 69 KB of the thread pool, so what comes after the check is a crash too.
+    # crashes before any wait. The wait would bring about 80 KB of the thread pool, so what comes after the check is a crash too.
     s/^(define [^\n]*\@blood\$std\.sync\.mutex_lock_slow_inner\$[^\n]*\{\n)(.*?)^\}\n/no_wait($1, $2)/gmse;
     # Crashes go to runtime.c, with the record of what failed when this file has it.
     my $why = /^\@__blood_last_trap = /m ? "\@__blood_last_trap" : "null";
@@ -114,9 +114,9 @@ rewrite() {
     # Nor does it look for the end of the ASCII first, 32 bytes at once too: only that check asks.
     s/call fastcc i64 \@blood\$std\.skip_ascii_ge64\$\w+\([^)]*\)/add i64 0, 0/g;
     # Use the C library for these, and leave main to runtime.c.
-    s/\@(memcpy|memmove|memset|memcmp|bcmp)\(/\@blood_$1(/g;
+    s/\@(memcpy|memmove|memset|memcmp)\(/\@blood_$1(/g;
     s/\@main\(/\@blood_main(/g;
-    s/"target-(cpu|features)"="[^"]*"//g; s/"wasm-[a-z-]+"="[^"]*"//g;
+    s/"target-(cpu|features)"="[^"]*"//g;
   ' "$f" > "$tmp/${f##*/}"
 }
 export utf8 tmp
