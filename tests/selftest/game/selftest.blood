@@ -55,29 +55,92 @@ pub fn heap() -> u32 {
     h
 }
 
-pub fn report() -> [u32; 3] { [text(), numbers(), heap()] }
+/// Where a check of UTF-8 stops: 0 when all is well, or one more than the byte that is wrong.
+priv fn wrong_at(data: [u8]) -> u32 {
+    match (try std.bytes.validate_utf8(data)) {
+        .Ok(_) => 0u32
+        .Err(e) => e.at.to_u32() + 1u32
+    }
+}
+
+/// libexec/lower gives the DS a check of UTF-8 of its own, so this compares it with Blood's: letters of every
+/// size and broken ones, at every place in a word and in a block of 32, in texts from 0 to 200 bytes.
+pub fn letters() -> u32 {
+    let h = 2166136261u32
+    let bits: [u8; 16] = [0u8, 65u8, 127u8, 128u8, 143u8, 144u8, 159u8, 160u8, 191u8, 194u8, 224u8, 237u8, 239u8, 240u8, 244u8, 255u8]
+    let good = ["a", "maçã", "~", "忍者", "é", "🦊", "0123456789", "Não há saída"]
+    let a = 2463534242u32
+    for i in 0u32..1500u32 {
+        let data: Vec<u8> = Vec.new()
+        let size = (i % 201u32).to_u64()
+        while data.len() < size {
+            a = a ^ (a << 13u32)
+            a = a ^ (a >> 17u32)
+            a = a ^ (a << 5u32)
+            for b in std.bytes.of_str(good[((a >> 8u32) % 8u32).to_u64()]) { data.push(b) }
+        }
+        // One in three stays whole, one has a byte changed, and one is cut, in the middle of a letter or not.
+        let at = if data.len() == 0 { 0u64 } else { (a >> 4u32).to_u64() % data.len() }
+        if i % 3u32 == 1u32 && data.len() > 0 { data[at] = bits[((a >> 20u32) % 16u32).to_u64()] }
+        let end = if i % 3u32 == 2u32 { at } else { data.len() }
+        for from in 0u64..4u64 {
+            if from <= end {
+                h = (h ^ wrong_at(data.view_of()[from..end])).wrapping_mul(16777619u32)
+                mix(mut h, std.bytes.of_str(std.text.from_utf8_lossy(data.view_of()[from..end])))
+            }
+        }
+    }
+    h
+}
+
+pub fn report() -> [u32; 4] { [text(), numbers(), heap(), letters()] }
 
 /// What the PC computes; the test keeps it honest.
-priv const WANT: [u32; 3] = [1355626364u32, 676626575u32, 393822294u32]
+priv const WANT: [u32; 4] = [1355626364u32, 676626575u32, 393822294u32, 3073216751u32]
 
 test "the PC agrees on text" { assert text() == WANT[0] }
 test "the PC agrees on numbers" { assert numbers() == WANT[1] }
 test "the PC agrees on the heap" { assert heap() == WANT[2] }
+test "the PC agrees on letters" { assert "${letters()}" == "${WANT[3]}" }
+
+/// Each pair of bytes that can start a letter, whole and cut short, against the table of the Unicode standard.
+test "UTF-8 is what the standard says" {
+    for ascii in 0u64..6u64 {
+        for lead in 128u32..256u32 {
+            for next in 0u32..256u32 {
+                let size = if lead < 194u32 || lead > 244u32 { 0u64 } else if lead < 224u32 { 2u64 } else if lead < 240u32 { 3u64 } else { 4u64 }
+                let low = if lead == 224u32 { 160u32 } else if lead == 240u32 { 144u32 } else { 128u32 }
+                let high = if lead == 237u32 { 159u32 } else if lead == 244u32 { 143u32 } else { 191u32 }
+                let data: Vec<u8> = Vec.new()
+                for _ in 0u64..ascii { data.push(65u8) }
+                data.push(lead.to_u8())
+                data.push(next.to_u8())
+                data.push(128u8)
+                data.push(191u8)
+                let whole = if size > 0u64 { ascii + size } else { ascii + 1u64 }
+                let want = if size == 0u64 { ascii + 1u64 } else if next < low || next > high { ascii + 2u64 } else { 0u64 }
+                assert wrong_at(data.view_of()[0..whole]).to_u64() == want
+                // Without its last byte, the text ends too soon.
+                if size > 0u64 && (size == 2u64 || want == 0u64) { assert wrong_at(data.view_of()[0..whole - 1u64]).to_u64() == whole }
+            }
+        }
+    }
+}
 
 pub fn main() -> u8 {
     provide { nds.Console } {
         nds.Text.print(1u32, 1u32, "running")
         let got = report()
         let good = 0u32
-        for i in 0u64..3u64 {
+        for i in 0u64..4u64 {
             let ok = got[i] == WANT[i]
             if ok { good += 1u32 }
             let line = "${got[i]} ${if ok { "ok" } else { "WRONG" }}"
             nds.Text.print(3u32 + i.to_u32(), 1u32, line)
             nds.Log.line(line)
         }
-        nds.Text.print(1u32, 1u32, "passed $good of 3")
-        nds.Video.backdrop(if good == 3u32 { nds.Color { r: 0u32, g: 20u32, b: 0u32 } } else { nds.Color { r: 28u32, g: 0u32, b: 0u32 } })
+        nds.Text.print(1u32, 1u32, "passed $good of 4")
+        nds.Video.backdrop(if good == 4u32 { nds.Color { r: 0u32, g: 20u32, b: 0u32 } } else { nds.Color { r: 28u32, g: 0u32, b: 0u32 } })
         let _ = nds.Frame.next()
     }
     0u8

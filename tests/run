@@ -61,6 +61,9 @@ echo 'test "far too deep" { provide { nds.Fake([]) } { assert deep(100000u32) !=
 must_fail "0 passed, 1 failed" "$tool" test --rom -k "far too deep"
 must_fail "run this test with .blood-nds test" blood test -k "wrong color"
 echo "== self-test on the DS"; cd "$root/tests/selftest"; "$tool" test; "$tool" test --rom
+# Blood's own check of UTF-8 takes 75 KB on ARM; the one of libexec/lower, not 1.
+size=$((16#$(llvm-nm -S build/rom/build/blood.o | awk '/std\.validate_utf8_slow\$/ { print $2 }')))
+((size > 0 && size < 1024)) || { echo "the check of UTF-8 takes $size bytes" >&2; exit 1; }
 echo "== a ROM in many parts on the card"; cd "$root/tests/parts"; "$tool" emu run 600
 echo "== all of malloc in use"; cd "$root/tests/memory"; "$tool" emu run 20
 echo "== every feature on the DS"; cd "$root/tests/suite"; "$tool" test; "$tool" emu run

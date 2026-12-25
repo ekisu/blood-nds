@@ -9,8 +9,65 @@ set -euo pipefail
 ir=$1 out=$2 functions=$3
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 
+# The body of the check of UTF-8 below, from byte %arg_1 on. The answer is { 0, 0 }, or { 1, where it is wrong }.
+utf8='start:
+  %len = trunc i64 %arg_0_len to i32
+  %from = trunc i64 %arg_1 to i32
+  br label %next
+next:
+  %at = phi i32 [ %from, %start ], [ %after4, %four ], [ %after1, %one ], [ %after, %letter ]
+  %more = icmp ult i32 %at, %len
+  br i1 %more, label %look, label %good
+look:
+  %p = getelementptr i8, ptr %arg_0_ptr, i32 %at
+  %left = sub i32 %len, %at
+  %enough = icmp uge i32 %left, 4
+  %address = ptrtoint ptr %p to i32
+  %low = and i32 %address, 3
+  %aligned = icmp eq i32 %low, 0
+  %fast = and i1 %enough, %aligned
+  br i1 %fast, label %word, label %byte
+word:
+  %w = load i32, ptr %p, align 4
+  %high = and i32 %w, -2139062144
+  %ascii4 = icmp eq i32 %high, 0
+  br i1 %ascii4, label %four, label %byte
+four:
+  %after4 = add i32 %at, 4
+  br label %next
+byte:
+  %b = load i8, ptr %p, align 1
+  %ascii = icmp sge i8 %b, 0
+  br i1 %ascii, label %one, label %other
+one:
+  %after1 = add i32 %at, 1
+  br label %next
+other:
+  %at64 = zext i32 %at to i64
+  %r = call fastcc { i64, i64 } STEP(ptr %arg_0_ptr, i64 %arg_0_len, i64 %at64, i8 %b)
+  %tag = extractvalue { i64, i64 } %r, 0
+  %tag8 = trunc i64 %tag to i8
+  %fine = icmp eq i8 %tag8, 0
+  br i1 %fine, label %letter, label %bad
+letter:
+  %size = extractvalue { i64, i64 } %r, 1
+  %size32 = trunc i64 %size to i32
+  %after = add i32 %at, %size32
+  br label %next
+bad:
+  ret { i64, i64 } %r
+good:
+  ret { i64, i64 } zeroinitializer
+'
 for f in "$ir"/*.ll; do
-  perl -0pe '
+  utf8=$utf8 perl -0pe '
+    sub scalar_utf8 {
+      my ($head, $body) = @_;
+      my ($step) = $body =~ /call fastcc \{ i64, i64 \} (\@blood\$std\.utf8_step_non_ascii\$\w+)\(ptr %arg_0_ptr, i64 %arg_0_len, i64 %\w+, i8 %\w+\)/;
+      die "blood-nds: this Blood checks UTF-8 in another way: see scalar_utf8 in libexec/lower\n"
+        unless $step && $head =~ /^define hidden fastcc \{ i64, i64 \} [^(]*\(ptr [^,]*%arg_0_ptr, i64 [^,]*%arg_0_len, i64 [^,]*%arg_1\)/;
+      return $head . $ENV{utf8} =~ s/STEP/$step/r . "}\n";
+    }
     s/^target (datalayout|triple).*\n//mg;
     # Pages come from a fixed arena in runtime.c.
     s/^declare .*\@llvm\.wasm\.memory\.grow.*\n//mg;
@@ -25,6 +82,11 @@ for f in "$ir"/*.ll; do
     my $why = /^\@__blood_last_trap = /m ? "\@__blood_last_trap" : "null";
     s/^declare void \@llvm\.trap\(\)/declare void \@nds_trap(ptr)/mg;
     s/\@llvm\.trap\(\)/\@nds_trap(ptr $why)/g;
+    # The check of UTF-8 works on 32 bytes at once, which ARM takes apart into 75 KB of code. This one goes
+    # letter by letter, with the same step the original has for its last bytes, and passes four ASCII at once.
+    s/^(define [^\n]*\@blood\$std\.validate_utf8_nonascii\$[^\n]*\{\n)(.*?)^\}\n/scalar_utf8($1, $2)/gmse;
+    # Nor does it look for the end of the ASCII first, 32 bytes at once too: only that check asks.
+    s/call fastcc i64 \@blood\$std\.skip_ascii_ge64\$\w+\([^)]*\)/add i64 0, 0/g;
     # Use the C library for these, and leave main to runtime.c.
     s/\@(memcpy|memmove|memset|memcmp|bcmp)\(/\@blood_$1(/g;
     s/\@main\(/\@blood_main(/g;
