@@ -65,6 +65,48 @@ test "the top screen has a canvas under its text, and gives its place back to a 
     }
 }
 
+/// A color for each place of a canvas.
+fn spot(x: u32, y: u32) -> nds.Color { rgb(x / 8u32, y / 8u32, (x ^ y) & 31u32) }
+/// The canvases show from this corner on, and come back past their edges.
+fn from_corner(cx: u32, cy: u32) needs { nds.Console.EmulatedControl } {
+    for i in 0u32..400u32 {
+        let (x, y) = (i * 37u32 % 256u32, i * 53u32 % 192u32)
+        for screen in [nds.Screen.Top, nds.Screen.Bottom] { assert nds.Console.EmulatedControl.pixel(screen, x, y) == spot((x + cx) % 256u32, (y + cy) % 192u32) }
+    }
+}
+test "a canvas scrolls to any point, and what changes in it shows" {
+    provide { nds.Console.Emulated } {
+        let all: Vec<u16> = Vec.new()
+        for y in 0u32..192u32 { for x in 0u32..256u32 { all.push(spot(x, y).solid()) } }
+        for screen in [nds.Screen.Top, nds.Screen.Bottom] {
+            nds.Canvas.open_on(screen)
+            nds.Canvas.paste_on(screen, all, nds.Cut { wide: 256i32, w: 256i32, h: 192i32 }, 0i32, 0i32)
+        }
+        for (x, y, cx, cy) in [(0i32, 0i32, 0u32, 0u32), (7i32, 0i32, 7u32, 0u32), (37i32, 53i32, 37u32, 53u32), (-1i32, -1i32, 255u32, 191u32), (512i32, 385i32, 0u32, 1u32), (3i32, 0i32, 3u32, 0u32)] {
+            for screen in [nds.Screen.Top, nds.Screen.Bottom] { nds.Canvas.scroll_on(screen, x, y) }
+            let _ = nds.Frame.next()
+            let _ = nds.Frame.next()
+            from_corner(cx, cy)
+        }
+        // Small changes, in the first, a middle and the last part of a row, and two at once.
+        nds.Canvas.scroll_on(.Top, 100i32, 100i32)
+        for (x, y) in [(0i32, 100i32), (130i32, 110i32), (255i32, 110i32), (47i32, 191i32), (48i32, 0i32)] { nds.Canvas.fill_on(.Top, x, y, 1i32, 1i32, rgb(31u32, 31u32, 31u32)) }
+        let _ = nds.Frame.next()
+        let _ = nds.Frame.next()
+        for (x, y) in [(0u32, 100u32), (130u32, 110u32), (255u32, 110u32), (47u32, 191u32), (48u32, 0u32)] {
+            let (sx, sy) = ((x + 156u32) % 256u32, (y + 92u32) % 192u32)
+            assert nds.Console.EmulatedControl.pixel(.Top, sx, sy) == rgb(31u32, 31u32, 31u32)
+            assert nds.Console.EmulatedControl.pixel(.Top, sx, (sy + 1u32) % 192u32) == spot(x, (y + 1u32) % 192u32)
+        }
+        // An open canvas starts at its corner.
+        nds.Canvas.close_on(.Top)
+        nds.Canvas.open_on(.Top)
+        nds.Canvas.fill_on(.Top, 0i32, 0i32, 1i32, 1i32, rgb(31u32, 0u32, 0u32))
+        let _ = nds.Frame.next()
+        assert nds.Console.EmulatedControl.pixel(.Top, 0u32, 0u32) == rgb(31u32, 0u32, 0u32)
+    }
+}
+
 test "a sheet much wider than the screen pastes its cut" {
     provide { nds.Console.Emulated } {
         nds.Canvas.open()

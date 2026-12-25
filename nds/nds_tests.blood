@@ -134,6 +134,23 @@ test "each screen has its own fake canvas" {
     }
 }
 
+test "a fake canvas that scrolls comes back at the other side" {
+    provide { FakeDevice } {
+        Canvas.open()
+        Canvas.pixels(3i32, 2i32, 1i32, [7u16])
+        Canvas.scroll(5i32, 4i32)
+        assert FakeScreen.pixel(254i32, 190i32) == .Some(7u32) && FakeScreen.pixel(3i32, 2i32) == .Some(0u32)
+        // Drawing counts from the canvas's own corner.
+        Canvas.pixels(5i32, 4i32, 1i32, [9u16])
+        assert FakeScreen.pixel(0i32, 0i32) == .Some(9u32)
+        Canvas.scroll(-1i32, -193i32)
+        assert FakeScreen.pixel(4i32, 3i32) == .Some(7u32) && FakeScreen.pixel_on(.Top, 0i32, 0i32) == .None
+        Canvas.open()
+        Canvas.pixels(3i32, 2i32, 1i32, [7u16])
+        assert FakeScreen.pixel(3i32, 2i32) == .Some(7u32)
+    }
+}
+
 test "fake files come and go" {
     provide { FakeDevice } {
         assert Files.read("/a/b.txt") is .None

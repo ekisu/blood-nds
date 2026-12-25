@@ -469,9 +469,22 @@ static u32 filling[2];
 static u16 backdrops[2][192], next_backdrops[2][192];
 static bool backdrop_rows[2], backdrop_changed[2];
 
+// A canvas that scrolled shows its rows from one in the middle to the last, and then from the first: this
+// says which row each line of the screen has, and scrolling only starts somewhere else in it.
+static u32 canvas_lines[2 * SCREEN_HEIGHT];
+static const u32 *scrolled[2]; // where each screen starts in it, or nothing while its canvas is not moved down
+static void start_canvas_rows(int s, int channel) {
+    vu32 *row = s == BOTTOM ? (vu32 *)&REG_BG3Y : (vu32 *)&REG_BG3Y_SUB;
+    *row = scrolled[s][0];
+    REG_DMA_SRC(channel) = (u32)(scrolled[s] + 1);
+    REG_DMA_DEST(channel) = (u32)row;
+    REG_DMA_CR(channel) = DMA_ENABLE | DMA_REPEAT | DMA_32_BIT | DMA_START_HBL | DMA_DST_FIX | 1;
+}
+
 static void start_rows(int s) {
     int channel = 1 + s;
     REG_DMA_CR(channel) = 0;
+    if (scrolled[s]) return start_canvas_rows(s, channel);
     if (!showing[s]) return;
     bg_scroll *offset = s == BOTTOM ? BG_OFFSET : BG_OFFSET_SUB;
     for (int i = 0; i < 4; i++) offset[i] = showing[s][0].layer[i];
@@ -514,6 +527,7 @@ static void rows_frame(int s) {
 void nds_layer_bend(u32 s, u32 layer, const s32 *shifts, u32 count) {
     if (s > 1 || layer >= LAYERS || !layers[s][layer].bg) return;
     Layer *l = &layers[s][layer];
+    if (count && scrolled[s]) stop("a canvas that scrolls and", "layers that bend cannot\n share a screen");
     if (!count) {
         l->dirty |= l->bent != NULL;
         free(l->bent);
@@ -564,12 +578,46 @@ void nds_backdrop(u32 s, u32 rgb15) {
 static u16 *const canvas[2] = {[BOTTOM] = (u16 *)0x06020000, [TOP] = (u16 *)0x06208000};
 static u16 *sheet[2];
 static u32 changed[2][6]; // one bit per row
+static u16 parts[2][192]; // and one for each 16 pixels of it, which are 32 bytes: a line of the cache
+static s32 scroll_x[2], scroll_y[2];
+static bool scrolls[2]; // it moved since the last frame
 
 // The font's tiles are at 48K, or at 16K when the canvas needs that place.
 static void move_top_font(bool low) {
     u16 *high_tiles = BG_GFX_SUB + 0x6000, *low_tiles = BG_GFX_SUB + 0x2000;
     dmaCopyWords(3, low ? high_tiles : low_tiles, low ? low_tiles : high_tiles, 0x2000);
     REG_BG0CNT_SUB = (REG_BG0CNT_SUB & ~BG_TILE_BASE(15)) | BG_TILE_BASE(low ? 1 : 3);
+}
+
+// Show the canvas from this point on; what leaves at one side comes back at the other.
+void nds_canvas_scroll(u32 s, s32 x, s32 y) {
+    if (s > 1 || !canvas_on[s]) return;
+    x = wrap(x, SCREEN_WIDTH);
+    y = wrap(y, SCREEN_HEIGHT);
+    if (x == scroll_x[s] && y == scroll_y[s]) return;
+    if (y) for (int i = 0; i < LAYERS; i++) if (layers[s][i].bent) stop("a canvas that scrolls and", "layers that bend cannot\n share a screen");
+    scroll_x[s] = x;
+    scroll_y[s] = y;
+    scrolls[s] = true;
+}
+static void move_canvas(int s) {
+    if (!scrolls[s]) return;
+    scrolls[s] = false;
+    if (!canvas_lines[1]) {
+        for (u32 i = 0; i < 2 * SCREEN_HEIGHT; i++) canvas_lines[i] = i % SCREEN_HEIGHT * 256;
+        DC_FlushRange(canvas_lines, sizeof(canvas_lines));
+    }
+    const u32 *from = scroll_y[s] ? canvas_lines + scroll_y[s] : NULL;
+    int old = enterCriticalSection();
+    bool now = REG_VCOUNT >= 192 && REG_VCOUNT < 260; // if not, the next vertical blank does it
+    if (from || scrolled[s]) {
+        scrolled[s] = from;
+        if (now || !from) start_rows(s);
+    }
+    // With a row for each line, none follows from the one before.
+    if (s == BOTTOM) { REG_BG3PD = from ? 0 : 256; REG_BG3X = scroll_x[s] * 256; if (!from) REG_BG3Y = 0; }
+    else { REG_BG3PD_SUB = from ? 0 : 256; REG_BG3X_SUB = scroll_x[s] * 256; if (!from) REG_BG3Y_SUB = 0; }
+    leaveCriticalSection(old);
 }
 
 void nds_canvas(u32 s, u32 on) {
@@ -579,7 +627,7 @@ void nds_canvas(u32 s, u32 on) {
         nds_layer_hide(BOTTOM, 2);
         vramSetBankB(VRAM_B_MAIN_BG_0x06020000);
         dmaFillWords(0, canvas[s], 256 * 256 * 2);
-        REG_BG3CNT = BG_BMP16_256x256 | BG_BMP_BASE(8) | BG_PRIORITY(3);
+        REG_BG3CNT = BG_BMP16_256x256 | BG_BMP_BASE(8) | BG_WRAP_ON | BG_PRIORITY(3);
         REG_BG3PA = 256; REG_BG3PB = 0; REG_BG3PC = 0; REG_BG3PD = 256;
         REG_BG3X = 0; REG_BG3Y = 0;
     } else if (on) {
@@ -589,7 +637,7 @@ void nds_canvas(u32 s, u32 on) {
         palettes_used[TOP] = 0;
         move_top_font(true);
         dmaFillWords(0, canvas[s], 256 * 192 * 2);
-        REG_BG3CNT_SUB = BG_BMP16_256x256 | BG_BMP_BASE(2) | BG_PRIORITY(3);
+        REG_BG3CNT_SUB = BG_BMP16_256x256 | BG_BMP_BASE(2) | BG_WRAP_ON | BG_PRIORITY(3);
         REG_BG3PA_SUB = 256; REG_BG3PB_SUB = 0; REG_BG3PC_SUB = 0; REG_BG3PD_SUB = 256;
         REG_BG3X_SUB = 0; REG_BG3Y_SUB = 0;
         REG_DISPCNT_SUB = (REG_DISPCNT_SUB & ~7) | 3;
@@ -598,6 +646,9 @@ void nds_canvas(u32 s, u32 on) {
         free(sheet[s]);
         sheet[s] = NULL;
         memset(changed[s], 0, sizeof(changed[s]));
+        memset(parts[s], 0, sizeof(parts[s]));
+        nds_canvas_scroll(s, 0, 0);
+        move_canvas(s);
         if (s == TOP) {
             REG_DISPCNT_SUB &= ~7;
             move_top_font(false);
@@ -608,28 +659,58 @@ void nds_canvas(u32 s, u32 on) {
     if (s == BOTTOM) set_main_mode();
 }
 
-// The copy in memory, to change these rows of it.
-u16 *canvas_rows(int s, s32 y, s32 end) {
+// The copy in memory, to change these rows of it, from one column to another.
+u16 *canvas_part(int s, s32 x, s32 right, s32 y, s32 end) {
     if (!sheet[s]) { // nds.Surface opens the canvas too and never needs it
         sheet[s] = memalign(32, 256 * 192 * 2);
         if (!sheet[s]) stop("out of memory", "opening the canvas");
         memset(sheet[s], 0, 256 * 192 * 2);
     }
-    for (; y < end; y++) changed[s][y / 32] |= BIT(y % 32);
+    if (x < 0) x = 0;
+    if (right > 256) right = 256;
+    if (x >= right) return sheet[s];
+    u32 part = (2 << (right - 1) / 16) - (1 << x / 16);
+    for (; y < end; y++) {
+        changed[s][y / 32] |= BIT(y % 32);
+        parts[s][y] |= part;
+    }
     return sheet[s];
+}
+u16 *canvas_rows(int s, s32 y, s32 end) { return canvas_part(s, 0, 256, y, end); }
+
+// Blocks of 32 bytes. Read through the cache, so nothing has to leave it first.
+ITCM_CODE static void copy_blocks(u32 *to, const u32 *from, u32 count) {
+    asm volatile("1: ldmia %1!, {r3-r6, r8-r10, r12}\n"
+                 "   subs %2, %2, #1\n"
+                 "   stmia %0!, {r3-r6, r8-r10, r12}\n"
+                 "   bne 1b"
+                 : "+r"(to), "+r"(from), "+r"(count) : : "r3", "r4", "r5", "r6", "r8", "r9", "r10", "r12", "cc", "memory");
 }
 void canvas_frame(void) {
     for (int s = 0; s < 2; s++) { // the bottom one first: it changes more
+        move_canvas(s);
         if (!sheet[s]) continue;
         for (u32 y = 0; y < 192;) {
             if (!changed[s][y / 32]) { y = (y | 31) + 1; continue; }
             if (!(changed[s][y / 32] & BIT(y % 32))) { y++; continue; }
             u32 from = y;
-            while (y < 192 && changed[s][y / 32] & BIT(y % 32)) y++;
+            while (y < 192 && parts[s][y] == 0xFFFF) y++;
+            if (y == from) {
+                for (u32 left = parts[s][y], x = 0; left; ) {
+                    u32 skip = __builtin_ctz(left), wide = __builtin_ctz(~(left >> skip));
+                    x += skip;
+                    copy_blocks((u32 *)(canvas[s] + y * 256 + x * 16), (u32 *)(sheet[s] + y * 256 + x * 16), wide);
+                    x += wide;
+                    left >>= skip + wide;
+                }
+                y++;
+                continue;
+            }
             DC_FlushRange(sheet[s] + from * 256, (y - from) * 512);
             dmaCopyWords(3, sheet[s] + from * 256, canvas[s] + from * 256, (y - from) * 512);
         }
         memset(changed[s], 0, sizeof(changed[s]));
+        memset(parts[s], 0, sizeof(parts[s]));
     }
 }
 
@@ -640,7 +721,7 @@ void nds_canvas_box(u32 s, s32 x, s32 y, s32 w, s32 h, u32 rgb15) {
     if (y < 0) y = 0;
     if (x >= right || y >= down) return;
     u32 color = rgb15 | BIT(15), two = color | color << 16;
-    for (u16 *row = canvas_rows(s, y, down) + y * 256; y < down; y++, row += 256) {
+    for (u16 *row = canvas_part(s, x, right, y, down) + y * 256; y < down; y++, row += 256) {
         u16 *to = row + x, *end = row + right;
         if ((u32)to & 2) *to++ = color;
         for (; to + 16 <= end; to += 16) {
@@ -656,7 +737,7 @@ void nds_canvas_line(u32 s, s32 x, s32 y, s32 x1, s32 y1, u32 rgb15) {
     if (s > 1 || !canvas_on[s] || dx > 4096 || -dy > 4096) return;
     s32 top = y < y1 ? y : y1, end = (y < y1 ? y1 : y) + 1;
     if (end <= 0 || top >= 192) return;
-    u16 *to = canvas_rows(s, top < 0 ? 0 : top, end > 192 ? 192 : end), color = rgb15 | BIT(15);
+    u16 *to = canvas_part(s, x < x1 ? x : x1, (x < x1 ? x1 : x) + 1, top < 0 ? 0 : top, end > 192 ? 192 : end), color = rgb15 | BIT(15);
     if ((u32)x < 256 && (u32)x1 < 256 && top >= 0 && end <= 192) { // all of it shows
         u16 *last = to + y1 * 256 + x1;
         s32 down = sy * 256;
@@ -682,7 +763,7 @@ void nds_canvas_pixels(u32 s, s32 x, s32 y, s32 w, const u16 *pixels, u32 count)
     for (; count && y < 192; y++) {
         s32 n = count < (u32)w ? (s32)count : w, from = x < 0 ? -x : 0, end = n > 256 - x ? 256 - x : n;
         if (y >= 0 && from < end) {
-            u16 *to = canvas_rows(s, y, y + 1) + y * 256 + x;
+            u16 *to = canvas_part(s, x + from, x + end, y, y + 1) + y * 256 + x;
             for (s32 i = from; i < end; i++) to[i] = pixels[i] | BIT(15);
         }
         pixels += n;
@@ -699,7 +780,8 @@ ITCM_CODE void nds_paste(const u16 *from, u32 count, s32 wide, s32 cx, s32 cy, s
 void nds_canvas_paste(u32 s, const u16 *from, u32 count, s32 wide, s32 cx, s32 cy, s32 w, s32 h, s32 x, s32 y) {
     if (s > 1 || !canvas_on[s] || h <= 0 || y >= 192 || (s64)y + h <= 0) return;
     s32 end = h > 192 - y ? 192 : y + h;
-    nds_paste(from, count, wide, cx, cy, w, h, canvas_rows(s, y < 0 ? 0 : y, end), 256 * 192, 256, x, y);
+    if (w <= 0 || x >= 256 || (s64)x + w <= 0) return;
+    nds_paste(from, count, wide, cx, cy, w, h, canvas_part(s, x, w > 256 - x ? 256 : x + w, y < 0 ? 0 : y, end), 256 * 192, 256, x, y);
 }
 
 void video_frame(void) {

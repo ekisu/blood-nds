@@ -205,6 +205,12 @@ pub service Canvas {
     fn open_on(screen: Screen);
     fn close();
     fn close_on(screen: Screen);
+    /// Put the canvas's point `x`, `y` at the screen's top left corner, from the next frame on. The canvas
+    /// repeats past its edges: what leaves at one side comes back at the other. So a world bigger than the
+    /// screen scrolls by drawing only what comes in, over what left. Drawing still counts from the canvas's
+    /// own corner, and is cut at its edges.
+    fn scroll(x: i32, y: i32);
+    fn scroll_on(screen: Screen, x: i32, y: i32);
     fn fill(x: i32, y: i32, w: i32, h: i32, color: Color);
     fn fill_on(screen: Screen, x: i32, y: i32, w: i32, h: i32, color: Color);
     fn line(from: Point, to: Point, color: Color);

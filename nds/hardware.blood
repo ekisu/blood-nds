@@ -27,6 +27,7 @@ pub extern service Shim {
     fn tile(screen: u32, layer: u32, x: i32, y: i32) -> u32 = "nds_tile";
     fn tile_set(screen: u32, layer: u32, x: i32, y: i32, tile: u32) = "nds_tile_set";
     fn canvas(screen: u32, on: u32) = "nds_canvas";
+    fn canvas_scroll(screen: u32, x: i32, y: i32) = "nds_canvas_scroll";
     fn ui_open(low: u32) = "nds_ui_open";
     fn ui_clip(x: i32, y: i32, w: i32, h: i32) = "nds_ui_clip";
     fn ui_box(x: i32, y: i32, w: i32, h: i32, radius: i32, rgb15: u32, alpha: u32) = "nds_ui_box";
@@ -173,6 +174,8 @@ pub layer HardwareCanvas: Canvas needs { Shim } {
     fn open_on(screen: Screen) { Shim.canvas(screen.id(), 1u32) }
     fn close() { Shim.canvas(0u32, 0u32) }
     fn close_on(screen: Screen) { Shim.canvas(screen.id(), 0u32) }
+    fn scroll(x: i32, y: i32) { Shim.canvas_scroll(0u32, x, y) }
+    fn scroll_on(screen: Screen, x: i32, y: i32) { Shim.canvas_scroll(screen.id(), x, y) }
     fn fill(x: i32, y: i32, w: i32, h: i32, color: Color) { Shim.canvas_box(0u32, x, y, w, h, color.bits()) }
     fn fill_on(screen: Screen, x: i32, y: i32, w: i32, h: i32, color: Color) { Shim.canvas_box(screen.id(), x, y, w, h, color.bits()) }
     fn line(from: Point, to: Point, color: Color) { Shim.canvas_line(0u32, from.x, from.y, to.x, to.y, color.bits()) }

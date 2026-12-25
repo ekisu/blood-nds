@@ -54,6 +54,7 @@ void crash_screen(void);
 void set_main_mode(void);
 void ui_console_font(const u8 **gfx, u32 *bpp, u32 *first, u32 *count);
 void nds_canvas(u32 screen, u32 on);
+void nds_canvas_scroll(u32 screen, s32 x, s32 y);
 u16 *canvas_rows(int screen, s32 y, s32 end);
 void canvas_frame(void);
 void video_vblank(void);
