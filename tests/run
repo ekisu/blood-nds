@@ -308,6 +308,19 @@ says "a DSi: false" "$tool" emu live "$tmp/card" 20
 echo 'dsi = true' >> nds.toml
 says "a DSi: true" "$tool" emu live "$tmp/card" 20
 "$root/tests/replay" "$tmp/card"
+echo "== a replay waits for the right frame, and for a new card only when the contents change"
+replay=("$BLOOD_NDS_EMU/bin/nds-emu" build/*-emu.nds build/emu 20 replay "$tmp/card")
+must_fail 'expected input and .go 0' "${replay[@]}" <<< '.go 1'
+mkfifo "$tmp/controller"
+must_fail 'waiting for the controller' timeout 6 env NDS_EMU_PROGRESS_TIMEOUT=1 "${replay[@]}" <>"$tmp/controller"
+(
+  flock -x 8
+  # A change of date still hits the cache, even under lock. Then change only the bytes.
+  touch -d @1000000000 "$tmp/card/in/it"
+  must_fail 'expected input and .go 0' timeout 6 env NDS_EMU_QUEUE_TIMEOUT=1 "${replay[@]}" </dev/null
+  printf edit > "$tmp/card/in/it"; touch -d @1000000000 "$tmp/card/in/it"
+  must_fail 'waiting for another process' timeout 6 env NDS_EMU_QUEUE_TIMEOUT=1 "${replay[@]}" </dev/null
+) 8<build/emu-cards
 echo "== every feature on the DS"; cd "$root/tests/suite"; "$tool" test; "$tool" emu run
 "$root/tests/suite/against-dsi" build/emu
 grep -qF "the log keeps 100% %s %n %r0%" build/emu/out.log || { echo "the log changed a percent sign" >&2; exit 1; }
