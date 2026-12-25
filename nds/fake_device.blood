@@ -5,6 +5,7 @@ namespace nds
 pub service FakeScreen {
     /// The canvas pixel at `x`, `y` as [[nds.Color.bits]]; nothing outside it or while it is closed.
     fn pixel(x: i32, y: i32) -> Option<u32>;
+    fn pixel_on(screen: Screen, x: i32, y: i32) -> Option<u32>;
     /// Models drawn so far.
     fn things() -> u64;
 }
@@ -31,12 +32,47 @@ pub service FakeNetControl {
     fn sent(connection: u32) -> Vec<u8>;
 }
 
-priv struct CanvasState { cells: Vec<u16>, things: u64 }
+/// The pixels of each canvas, by [[nds.Screen.id]]; none while it is closed.
+priv struct CanvasState { cells: Vec<Vec<u16>>, things: u64 }
 
-priv fn canvas_put(mut s: CanvasState, x: i32, y: i32, value: u16) {
-    if !s.cells.is_empty() && x >= 0i32 && x < SCREEN_W && y >= 0i32 && y < SCREEN_H {
-        s.cells[(y * SCREEN_W + x).to_u64()] = value
+priv fn canvas_put(mut s: CanvasState, screen: Screen, x: i32, y: i32, value: u16) {
+    let at = screen.id().to_u64()
+    if !s.cells[at].is_empty() && x >= 0i32 && x < SCREEN_W && y >= 0i32 && y < SCREEN_H {
+        s.cells[at][(y * SCREEN_W + x).to_u64()] = value
     }
+}
+priv fn canvas_fill(mut s: CanvasState, screen: Screen, x: i32, y: i32, w: i32, h: i32, color: Color) {
+    for py in y..y + h { for px in x..x + w { canvas_put(mut s, screen, px, py, color.bits().to_u16()) } }
+}
+priv fn canvas_line(mut s: CanvasState, screen: Screen, from: Point, to: Point, color: Color) {
+    let x = from.x
+    let y = from.y
+    let dx = if to.x > x { to.x - x } else { x - to.x }
+    let dy = if to.y > y { y - to.y } else { to.y - y }
+    let sx = if x < to.x { 1i32 } else { -1i32 }
+    let sy = if y < to.y { 1i32 } else { -1i32 }
+    let e = dx + dy
+    while true {
+        canvas_put(mut s, screen, x, y, color.bits().to_u16())
+        if x == to.x && y == to.y { break }
+        let twice = 2i32 * e
+        if twice >= dy { e += dy; x += sx }
+        if twice <= dx { e += dx; y += sy }
+    }
+}
+priv fn canvas_pixels(mut s: CanvasState, screen: Screen, x: i32, y: i32, w: i32, colors: [u16]) {
+    if w <= 0i32 { return }
+    let i = 0i32
+    for c in colors {
+        canvas_put(mut s, screen, x + i % w, y + i / w, c & 32767u16)
+        i += 1i32
+    }
+}
+priv fn canvas_pixel(s: CanvasState, screen: Screen, x: i32, y: i32) -> Option<u32> {
+    let at = screen.id().to_u64()
+    if !s.cells[at].is_empty() && x >= 0i32 && x < SCREEN_W && y >= 0i32 && y < SCREEN_H {
+        .Some(s.cells[at][(y * SCREEN_W + x).to_u64()].to_u32() & 32767u32)
+    } else { .None }
 }
 
 /// The first and the last of `n` columns or rows that have a place in both lists, whose sizes are
@@ -63,45 +99,19 @@ pub layer FakePixels: Pixels {
 }
 
 pub layer FakeCanvas: Canvas, Space, FakeScreen {
-    let state: std.sync.Shared<std.sync.Mutex<CanvasState>> = std.sync.Shared.new_mutex<CanvasState>(CanvasState { cells: Vec.new(), things: 0 })
-    fn open() { state.with_mutex<CanvasState, ()>(|mut s: CanvasState| { s.cells = Vec.filled<u16>(49152, 0u16) }) }
-    fn close() { state.with_mutex<CanvasState, ()>(|mut s: CanvasState| { s.cells = Vec.new() }) }
-    fn fill(x: i32, y: i32, w: i32, h: i32, color: Color) {
-        state.with_mutex<CanvasState, ()>(|mut s: CanvasState| {
-            for py in y..y + h { for px in x..x + w { canvas_put(mut s, px, py, color.bits().to_u16()) } }
-        })
-    }
-    fn line(from: Point, to: Point, color: Color) {
-        state.with_mutex<CanvasState, ()>(|mut s: CanvasState| {
-            let x = from.x
-            let y = from.y
-            let dx = if to.x > x { to.x - x } else { x - to.x }
-            let dy = if to.y > y { y - to.y } else { to.y - y }
-            let sx = if x < to.x { 1i32 } else { -1i32 }
-            let sy = if y < to.y { 1i32 } else { -1i32 }
-            let e = dx + dy
-            while true {
-                canvas_put(mut s, x, y, color.bits().to_u16())
-                if x == to.x && y == to.y { break }
-                let twice = 2i32 * e
-                if twice >= dy { e += dy; x += sx }
-                if twice <= dx { e += dx; y += sy }
-            }
-        })
-    }
-    fn pixels(x: i32, y: i32, w: i32, colors: [u16]) {
-        if w <= 0i32 { return }
-        state.with_mutex<CanvasState, ()>(|mut s: CanvasState| {
-            let i = 0i32
-            for c in colors {
-                canvas_put(mut s, x + i % w, y + i / w, c & 32767u16)
-                i += 1i32
-            }
-        })
-    }
-    fn paste(from: [u16], cut: Cut, x: i32, y: i32) {
-        state.with_mutex<CanvasState, ()>(|mut s: CanvasState| { fake_paste(from, cut, mut s.cells, SCREEN_W, x, y) })
-    }
+    let state: std.sync.Shared<std.sync.Mutex<CanvasState>> = std.sync.Shared.new_mutex<CanvasState>(CanvasState { cells: Vec.filled<Vec<u16>>(2, Vec.new()), things: 0 })
+    fn open() { state.with_mutex<CanvasState, ()>(|mut s: CanvasState| { s.cells[Screen.Bottom.id().to_u64()] = Vec.filled<u16>(49152, 0u16) }) }
+    fn open_on(screen: Screen) { state.with_mutex<CanvasState, ()>(|mut s: CanvasState| { s.cells[screen.id().to_u64()] = Vec.filled<u16>(49152, 0u16) }) }
+    fn close() { state.with_mutex<CanvasState, ()>(|mut s: CanvasState| { s.cells[Screen.Bottom.id().to_u64()] = Vec.new() }) }
+    fn close_on(screen: Screen) { state.with_mutex<CanvasState, ()>(|mut s: CanvasState| { s.cells[screen.id().to_u64()] = Vec.new() }) }
+    fn fill(x: i32, y: i32, w: i32, h: i32, color: Color) { state.with_mutex<CanvasState, ()>(|mut s: CanvasState| { canvas_fill(mut s, Screen.Bottom, x, y, w, h, color) }) }
+    fn fill_on(screen: Screen, x: i32, y: i32, w: i32, h: i32, color: Color) { state.with_mutex<CanvasState, ()>(|mut s: CanvasState| { canvas_fill(mut s, screen, x, y, w, h, color) }) }
+    fn line(from: Point, to: Point, color: Color) { state.with_mutex<CanvasState, ()>(|mut s: CanvasState| { canvas_line(mut s, Screen.Bottom, from, to, color) }) }
+    fn line_on(screen: Screen, from: Point, to: Point, color: Color) { state.with_mutex<CanvasState, ()>(|mut s: CanvasState| { canvas_line(mut s, screen, from, to, color) }) }
+    fn pixels(x: i32, y: i32, w: i32, colors: [u16]) { state.with_mutex<CanvasState, ()>(|mut s: CanvasState| { canvas_pixels(mut s, Screen.Bottom, x, y, w, colors) }) }
+    fn pixels_on(screen: Screen, x: i32, y: i32, w: i32, colors: [u16]) { state.with_mutex<CanvasState, ()>(|mut s: CanvasState| { canvas_pixels(mut s, screen, x, y, w, colors) }) }
+    fn paste(from: [u16], cut: Cut, x: i32, y: i32) { state.with_mutex<CanvasState, ()>(|mut s: CanvasState| { fake_paste(from, cut, mut s.cells[Screen.Bottom.id().to_u64()], SCREEN_W, x, y) }) }
+    fn paste_on(screen: Screen, from: [u16], cut: Cut, x: i32, y: i32) { state.with_mutex<CanvasState, ()>(|mut s: CanvasState| { fake_paste(from, cut, mut s.cells[screen.id().to_u64()], SCREEN_W, x, y) }) }
     fn camera(eye: Vec3, target: Vec3, degrees: f32) { let _ = (eye, target, degrees) }
     fn light(n: u32, direction: Vec3, color: Color) { let _ = (n, direction, color) }
     fn model(t: Thing) {
@@ -109,13 +119,8 @@ pub layer FakeCanvas: Canvas, Space, FakeScreen {
         state.with_mutex<CanvasState, ()>(|mut s: CanvasState| { s.things += 1 })
     }
     fn triangles(corners: [f32], color: Color, alpha: u32) { let _ = (corners, color, alpha) }
-    fn pixel(x: i32, y: i32) -> Option<u32> {
-        state.with_mutex<CanvasState, Option<u32>>(|mut s: CanvasState| {
-            if !s.cells.is_empty() && x >= 0i32 && x < SCREEN_W && y >= 0i32 && y < SCREEN_H {
-                .Some(s.cells[(y * SCREEN_W + x).to_u64()].to_u32() & 32767u32)
-            } else { .None }
-        })
-    }
+    fn pixel(x: i32, y: i32) -> Option<u32> { state.with_mutex<CanvasState, Option<u32>>(|mut s: CanvasState| { canvas_pixel(s, .Bottom, x, y) }) }
+    fn pixel_on(screen: Screen, x: i32, y: i32) -> Option<u32> { state.with_mutex<CanvasState, Option<u32>>(|mut s: CanvasState| { canvas_pixel(s, screen, x, y) }) }
     fn things() -> u64 { state.with_mutex<CanvasState, u64>(|mut s: CanvasState| { s.things }) }
 }
 

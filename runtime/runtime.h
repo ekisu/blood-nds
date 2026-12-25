@@ -43,12 +43,12 @@ void text_put(int screen, u32 row, u32 col, const char *text, u32 len);
 void crash_screen(void);
 void set_main_mode(void);
 void ui_console_font(const u8 **gfx, u32 *bpp, u32 *first, u32 *count);
-void nds_canvas(u32 on);
-u16 *canvas_rows(s32 y, s32 end);
+void nds_canvas(u32 screen, u32 on);
+u16 *canvas_rows(int screen, s32 y, s32 end);
 void canvas_frame(void);
 void video_vblank(void);
 bool layer_2_flat(void);
-extern bool space_on, canvas_on, mic_on, lines_on;
+extern bool space_on, canvas_on[2], mic_on, lines_on;
 void nds_log(const u8 *text, u32 len);
 #define UNTOUCHED 0xB100D5AF // marks what a stack has not used
 extern void (*space_frame)(void), (*tone_frame)(void), (*ui_frame)(void), (*net_frame)(void);

@@ -35,6 +35,36 @@ test "pasted pictures show on the canvas, holes and edges too" {
     }
 }
 
+test "the top screen has a canvas under its text, and gives its place back to a layer" {
+    provide { nds.Console.Emulated } {
+        let (back, red, black) = (rgb(0u32, 0u32, 20u32), rgb(31u32, 0u32, 0u32), rgb(0u32, 0u32, 0u32))
+        nds.Text.print(0u32, 0u32, "#")
+        let _ = nds.Frame.next()
+        let ink: Vec<bool> = Vec.new()
+        for i in 0u32..64u32 { ink.push(nds.Console.EmulatedControl.pixel(.Top, i % 8u32, i / 8u32) != black) }
+        assert ink.contains(true) && ink.contains(false)
+        nds.Canvas.open_on(.Top)
+        nds.Canvas.fill_on(.Top, 0i32, 0i32, 256i32, 192i32, back)
+        nds.Canvas.fill_on(.Top, 254i32, 190i32, 9i32, 9i32, red)
+        let _ = nds.Frame.next()
+        // The letter from before, and one from now, are over the canvas in the same shape.
+        nds.Text.print(23u32, 1u32, "#")
+        for i in 0u32..64u32 {
+            assert (nds.Console.EmulatedControl.pixel(.Top, i % 8u32, i / 8u32) != back) == ink[i.to_u64()]
+            assert (nds.Console.EmulatedControl.pixel(.Top, 8u32 + i % 8u32, 184u32 + i / 8u32) != back) == ink[i.to_u64()]
+        }
+        assert nds.Console.EmulatedControl.pixel(.Top, 255u32, 191u32) == red && nds.Console.EmulatedControl.pixel(.Top, 253u32, 191u32) == back
+        assert nds.Console.EmulatedControl.pixel(.Bottom, 255u32, 191u32) == black
+        nds.Canvas.close_on(.Top)
+        nds.Layer.show(.Top, 0u32, assets.BACKGROUND_WORLD)
+        nds.Text.print(0u32, 0u32, "#")
+        let _ = nds.Frame.next()
+        let colors: Vec<nds.Color> = Vec.new()
+        for x in 0u32..256u32 { let c = nds.Console.EmulatedControl.pixel(.Top, x, 100u32); if !colors.contains(c) { colors.push(c) } }
+        assert !colors.contains(red) && !colors.contains(back) && colors.len() > 1
+    }
+}
+
 test "a sheet much wider than the screen pastes its cut" {
     provide { nds.Console.Emulated } {
         nds.Canvas.open()

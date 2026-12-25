@@ -1,8 +1,8 @@
 /// The Nintendo DS as a set of small services. Code asks only for what it uses; the root picks
 /// [[nds.Console]] (real hardware) and tests pick [[nds.Fake]] and [[nds.FakeDevice]] (memory only).
 ///
-/// The bottom screen is the touch screen. Both screens show sprites, tile layers and text; the
-/// canvas and 3D are on the bottom one only.
+/// The bottom screen is the touch screen. Both screens show sprites, tile layers, text and a
+/// canvas; 3D is on the bottom one only.
 namespace nds
 
 /// Width of each screen, in pixels.
@@ -195,19 +195,27 @@ pub service Text {
     fn clear_on(screen: Screen);
 }
 
-/// 256x192 free pixels on the bottom screen, in the place of its layer 2. What is drawn stays, and
-/// shows whole at the next [[nds.Frame.next]]. It cannot be used together with [[nds.Space]].
+/// 256x192 free pixels on a screen, behind its text and sprites. What is drawn stays, and shows whole at
+/// the next [[nds.Frame.next]]. The bottom screen's takes the place of its layer 2 and cannot be used
+/// together with [[nds.Space]]; the top screen's takes the place of all its layers. Calls without a
+/// screen are for the bottom one. Each open canvas takes 96 KB of memory, once something is drawn.
 pub service Canvas {
     /// Show an empty canvas.
     fn open();
+    fn open_on(screen: Screen);
     fn close();
+    fn close_on(screen: Screen);
     fn fill(x: i32, y: i32, w: i32, h: i32, color: Color);
+    fn fill_on(screen: Screen, x: i32, y: i32, w: i32, h: i32, color: Color);
     fn line(from: Point, to: Point, color: Color);
+    fn line_on(screen: Screen, from: Point, to: Point, color: Color);
     /// Put rows of `w` pixels, each as [[nds.Color.bits]].
     fn pixels(x: i32, y: i32, w: i32, colors: [u16]);
+    fn pixels_on(screen: Screen, x: i32, y: i32, w: i32, colors: [u16]);
     /// Put a cut of `from` with its top left corner at `x`, `y`. Only pixels with the bit 32768 show, as
     /// [[nds.Color.solid]] makes them. What is outside the canvas or the list is left out.
     fn paste(from: [u16], cut: Cut, x: i32, y: i32);
+    fn paste_on(screen: Screen, from: [u16], cut: Cut, x: i32, y: i32);
 }
 
 /// Pictures made or loaded while the game runs, put together in a list of pixels of its own. Such a

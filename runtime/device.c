@@ -192,7 +192,7 @@ static void camera_wait(void) {
 }
 // which: 0 outside, 1 inside
 u32 nds_camera_open(u32 which) {
-    if (!isDSiMode() || !canvas_on) return 0;
+    if (!isDSiMode() || !canvas_on[BOTTOM]) return 0;
     if (camera >= 0) camera_wait();
     else if (!cameraInit()) return 0;
     camera = cameraSelect(which ? CAMERA_INNER : CAMERA_OUTER) ? (int)which : -1;
@@ -206,14 +206,14 @@ void nds_camera_close(void) {
 }
 // Put what the camera sees on the canvas. False while no picture arrives.
 u32 nds_camera_shoot(void) {
-    if (camera < 0 || !canvas_on) return 0;
-    u16 *to = canvas_rows(0, 0);
+    if (camera < 0 || !canvas_on[BOTTOM]) return 0;
+    u16 *to = canvas_rows(BOTTOM, 0, 0);
     DC_FlushRange(to, 256 * 192 * 2);
     if (!cameraStartTransfer(to, MCUREG_APT_SEQ_CMD_PREVIEW, CAMERA_DMA)) return 0;
     for (int i = 0; i < 60 && ndmaBusy(CAMERA_DMA); i++) cothread_yield_irq(IRQ_VBLANK);
     bool done = !ndmaBusy(CAMERA_DMA);
     cameraStopTransfer();
     DC_InvalidateRange(to, 256 * 192 * 2);
-    if (done) canvas_rows(0, 192);
+    if (done) canvas_rows(BOTTOM, 0, 192);
     return done;
 }

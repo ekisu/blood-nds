@@ -5,6 +5,7 @@
 //   D top sprites      C top layers and text
 // B also has the bottom screen's layer 2 when it turns or has many colors; the top's is in C at 64K.
 // In E and C: maps for three layers at 0, text map at 12K, layer tiles at 16K, font at 48K.
+// The top screen's canvas takes C from 32K on, so its font moves to 16K and it has no layers.
 #include <malloc.h>
 #include <stdlib.h>
 #include <string.h>
@@ -28,12 +29,12 @@ static u8 *kept[2];
 static u32 turn = 1;
 static s8 matrix_of[2][SPRITES]; // -1 when the slot does not turn or grow
 static u32 matrices_used[2];
-bool space_on, canvas_on, lines_on;
+bool space_on, canvas_on[2], lines_on;
 
 void set_main_mode(void) {
     u32 layers = REG_DISPCNT & (DISPLAY_BG1_ACTIVE | DISPLAY_BG2_ACTIVE | DISPLAY_BG3_ACTIVE);
     u32 sprites = REG_DISPCNT & (DISPLAY_SPR_ACTIVE | DISPLAY_SPR_1D | DISPLAY_SPR_1D_BMP | DISPLAY_SPR_1D_SIZE_256 | DISPLAY_SPR_1D_BMP_SIZE_256);
-    u32 mode = canvas_on || layer_2_flat() ? (space_on ? MODE_3_3D : MODE_3_2D) : (space_on ? MODE_0_3D : MODE_0_2D);
+    u32 mode = canvas_on[BOTTOM] || layer_2_flat() ? (space_on ? MODE_3_3D : MODE_3_2D) : (space_on ? MODE_0_3D : MODE_0_2D);
     REG_DISPCNT = mode | layers | sprites | DISPLAY_BG0_ACTIVE;
 }
 
@@ -373,13 +374,14 @@ void nds_layer_hide(u32 s, u32 layer) {
     bool flat = l->flat;
     memset(l, 0, sizeof(*l));
     if (flat) set_layer_2(s);
-    if (!(s == BOTTOM && layer == 2 && canvas_on)) *display(s) &= ~(DISPLAY_BG1_ACTIVE << layer);
+    if (!(layer == 2 && canvas_on[s])) *display(s) &= ~(DISPLAY_BG1_ACTIVE << layer);
 }
 
 void nds_layer_show(u32 s, u32 layer, u32 background) {
     if (s > 1 || layer >= LAYERS || background >= nds_background_count) return;
     if (nds_backgrounds[background].pixels && layer != 2) stop("a picture with many colors", "goes on layer 2 only");
-    if (s == BOTTOM && layer == 2 && canvas_on) stop("layer 2 is under the canvas", "");
+    if (s == BOTTOM && layer == 2 && canvas_on[s]) stop("layer 2 is under the canvas", "");
+    if (s == TOP && canvas_on[s]) stop("the top screen's layers and", "canvas share memory: use\n one of them");
     nds_layer_hide(s, layer);
     Layer *l = &layers[s][layer];
     l->bg = &nds_backgrounds[background];
@@ -551,67 +553,92 @@ void nds_backdrop(u32 s, u32 rgb15) {
     nds_backdrop_rows(s, NULL, 0);
     (s == BOTTOM ? BG_PALETTE : BG_PALETTE_SUB)[0] = rgb15;
 }
-// ---- canvas: 256x192 pixels of 15-bit color on the bottom screen, in place of layer 2 ----
+// ---- canvas: 256x192 pixels of 15-bit color, in place of the bottom screen's layer 2 or of all the
+// top screen's layers ----
 //
 // Drawing goes to a copy in memory, which is also faster to write. Between two pictures of the
 // screen, the rows that changed go out, so it never shows half a drawing.
 
-static u16 *const canvas = (u16 *)0x06020000;
-static u16 *sheet;
-static u32 changed[6]; // one bit per row
+static u16 *const canvas[2] = {[BOTTOM] = (u16 *)0x06020000, [TOP] = (u16 *)0x06208000};
+static u16 *sheet[2];
+static u32 changed[2][6]; // one bit per row
 
-void nds_canvas(u32 on) {
-    if (on == canvas_on) return;
-    if (on) {
+// The font's tiles are at 48K, or at 16K when the canvas needs that place.
+static void move_top_font(bool low) {
+    u16 *high_tiles = BG_GFX_SUB + 0x6000, *low_tiles = BG_GFX_SUB + 0x2000;
+    dmaCopyWords(3, low ? high_tiles : low_tiles, low ? low_tiles : high_tiles, 0x2000);
+    REG_BG0CNT_SUB = (REG_BG0CNT_SUB & ~BG_TILE_BASE(15)) | BG_TILE_BASE(low ? 1 : 3);
+}
+
+void nds_canvas(u32 s, u32 on) {
+    if (s > 1 || on == canvas_on[s]) return;
+    if (on && s == BOTTOM) {
         if (space_on) stop("the canvas and 3D textures", "share memory: use one of them");
         nds_layer_hide(BOTTOM, 2);
         vramSetBankB(VRAM_B_MAIN_BG_0x06020000);
-        dmaFillWords(0, canvas, 256 * 256 * 2);
+        dmaFillWords(0, canvas[s], 256 * 256 * 2);
         REG_BG3CNT = BG_BMP16_256x256 | BG_BMP_BASE(8) | BG_PRIORITY(3);
         REG_BG3PA = 256; REG_BG3PB = 0; REG_BG3PC = 0; REG_BG3PD = 256;
         REG_BG3X = 0; REG_BG3Y = 0;
-        REG_DISPCNT |= DISPLAY_BG3_ACTIVE;
+    } else if (on) {
+        if ((REG_DISPCNT_SUB & 7) == 5) stop("the canvas and nds.Surface", "share memory: use one of them");
+        for (int i = 0; i < LAYERS; i++) nds_layer_hide(TOP, i);
+        tiles_used[TOP] = 1; // the canvas writes over them
+        palettes_used[TOP] = 0;
+        move_top_font(true);
+        dmaFillWords(0, canvas[s], 256 * 192 * 2);
+        REG_BG3CNT_SUB = BG_BMP16_256x256 | BG_BMP_BASE(2) | BG_PRIORITY(3);
+        REG_BG3PA_SUB = 256; REG_BG3PB_SUB = 0; REG_BG3PC_SUB = 0; REG_BG3PD_SUB = 256;
+        REG_BG3X_SUB = 0; REG_BG3Y_SUB = 0;
+        REG_DISPCNT_SUB = (REG_DISPCNT_SUB & ~7) | 3;
     } else {
-        REG_DISPCNT &= ~DISPLAY_BG3_ACTIVE;
-        free(sheet);
-        sheet = NULL;
-        memset(changed, 0, sizeof(changed));
+        *display(s) &= ~DISPLAY_BG3_ACTIVE;
+        free(sheet[s]);
+        sheet[s] = NULL;
+        memset(changed[s], 0, sizeof(changed[s]));
+        if (s == TOP) {
+            REG_DISPCNT_SUB &= ~7;
+            move_top_font(false);
+        }
     }
-    canvas_on = on;
-    set_main_mode();
+    if (on) *display(s) |= DISPLAY_BG3_ACTIVE;
+    canvas_on[s] = on;
+    if (s == BOTTOM) set_main_mode();
 }
 
 // The copy in memory, to change these rows of it.
-u16 *canvas_rows(s32 y, s32 end) {
-    if (!sheet) { // nds.Surface opens the canvas too and never needs it
-        sheet = memalign(32, 256 * 192 * 2);
-        if (!sheet) stop("out of memory", "opening the canvas");
-        memset(sheet, 0, 256 * 192 * 2);
+u16 *canvas_rows(int s, s32 y, s32 end) {
+    if (!sheet[s]) { // nds.Surface opens the canvas too and never needs it
+        sheet[s] = memalign(32, 256 * 192 * 2);
+        if (!sheet[s]) stop("out of memory", "opening the canvas");
+        memset(sheet[s], 0, 256 * 192 * 2);
     }
-    for (; y < end; y++) changed[y / 32] |= BIT(y % 32);
-    return sheet;
+    for (; y < end; y++) changed[s][y / 32] |= BIT(y % 32);
+    return sheet[s];
 }
 void canvas_frame(void) {
-    if (!sheet) return;
-    for (u32 y = 0; y < 192;) {
-        if (!changed[y / 32]) { y = (y | 31) + 1; continue; }
-        if (!(changed[y / 32] & BIT(y % 32))) { y++; continue; }
-        u32 from = y;
-        while (y < 192 && changed[y / 32] & BIT(y % 32)) y++;
-        DC_FlushRange(sheet + from * 256, (y - from) * 512);
-        dmaCopyWords(3, sheet + from * 256, canvas + from * 256, (y - from) * 512);
+    for (int s = 0; s < 2; s++) { // the bottom one first: it changes more
+        if (!sheet[s]) continue;
+        for (u32 y = 0; y < 192;) {
+            if (!changed[s][y / 32]) { y = (y | 31) + 1; continue; }
+            if (!(changed[s][y / 32] & BIT(y % 32))) { y++; continue; }
+            u32 from = y;
+            while (y < 192 && changed[s][y / 32] & BIT(y % 32)) y++;
+            DC_FlushRange(sheet[s] + from * 256, (y - from) * 512);
+            dmaCopyWords(3, sheet[s] + from * 256, canvas[s] + from * 256, (y - from) * 512);
+        }
+        memset(changed[s], 0, sizeof(changed[s]));
     }
-    memset(changed, 0, sizeof(changed));
 }
 
-void nds_canvas_box(s32 x, s32 y, s32 w, s32 h, u32 rgb15) {
-    if (!canvas_on || w <= 0 || h <= 0 || x >= 256 || y >= 192) return;
+void nds_canvas_box(u32 s, s32 x, s32 y, s32 w, s32 h, u32 rgb15) {
+    if (s > 1 || !canvas_on[s] || w <= 0 || h <= 0 || x >= 256 || y >= 192) return;
     s32 right = w > 256 - x ? 256 : x + w, down = h > 192 - y ? 192 : y + h;
     if (x < 0) x = 0;
     if (y < 0) y = 0;
     if (x >= right || y >= down) return;
     u32 color = rgb15 | BIT(15), two = color | color << 16;
-    for (u16 *row = canvas_rows(y, down) + y * 256; y < down; y++, row += 256) {
+    for (u16 *row = canvas_rows(s, y, down) + y * 256; y < down; y++, row += 256) {
         u16 *to = row + x, *end = row + right;
         if ((u32)to & 2) *to++ = color;
         for (; to + 16 <= end; to += 16) {
@@ -622,12 +649,12 @@ void nds_canvas_box(s32 x, s32 y, s32 w, s32 h, u32 rgb15) {
     }
 }
 
-void nds_canvas_line(s32 x, s32 y, s32 x1, s32 y1, u32 rgb15) {
+void nds_canvas_line(u32 s, s32 x, s32 y, s32 x1, s32 y1, u32 rgb15) {
     s32 dx = abs(x1 - x), dy = -abs(y1 - y), sx = x < x1 ? 1 : -1, sy = y < y1 ? 1 : -1, e = dx + dy;
-    if (!canvas_on || dx > 4096 || -dy > 4096) return;
+    if (s > 1 || !canvas_on[s] || dx > 4096 || -dy > 4096) return;
     s32 top = y < y1 ? y : y1, end = (y < y1 ? y1 : y) + 1;
     if (end <= 0 || top >= 192) return;
-    u16 *to = canvas_rows(top < 0 ? 0 : top, end > 192 ? 192 : end), color = rgb15 | BIT(15);
+    u16 *to = canvas_rows(s, top < 0 ? 0 : top, end > 192 ? 192 : end), color = rgb15 | BIT(15);
     if ((u32)x < 256 && (u32)x1 < 256 && top >= 0 && end <= 192) { // all of it shows
         u16 *last = to + y1 * 256 + x1;
         s32 down = sy * 256;
@@ -648,12 +675,12 @@ void nds_canvas_line(s32 x, s32 y, s32 x1, s32 y1, u32 rgb15) {
     }
 }
 
-void nds_canvas_pixels(s32 x, s32 y, s32 w, const u16 *pixels, u32 count) {
-    if (!canvas_on || w <= 0 || x >= 256 || y >= 192) return;
+void nds_canvas_pixels(u32 s, s32 x, s32 y, s32 w, const u16 *pixels, u32 count) {
+    if (s > 1 || !canvas_on[s] || w <= 0 || x >= 256 || y >= 192) return;
     for (; count && y < 192; y++) {
         s32 n = count < (u32)w ? (s32)count : w, from = x < 0 ? -x : 0, end = n > 256 - x ? 256 - x : n;
         if (y >= 0 && from < end) {
-            u16 *to = canvas_rows(y, y + 1) + y * 256 + x;
+            u16 *to = canvas_rows(s, y, y + 1) + y * 256 + x;
             for (s32 i = from; i < end; i++) to[i] = pixels[i] | BIT(15);
         }
         pixels += n;
@@ -667,10 +694,10 @@ ITCM_CODE void nds_paste(const u16 *from, u32 count, s32 wide, s32 cx, s32 cy, s
     Paste p;
     if (paste_clip(&p, from, count, wide, cx, cy, w, h, to, to_count, to_wide, x, y)) paste_rows(&p);
 }
-void nds_canvas_paste(const u16 *from, u32 count, s32 wide, s32 cx, s32 cy, s32 w, s32 h, s32 x, s32 y) {
-    if (!canvas_on || h <= 0 || y >= 192 || (s64)y + h <= 0) return;
+void nds_canvas_paste(u32 s, const u16 *from, u32 count, s32 wide, s32 cx, s32 cy, s32 w, s32 h, s32 x, s32 y) {
+    if (s > 1 || !canvas_on[s] || h <= 0 || y >= 192 || (s64)y + h <= 0) return;
     s32 end = h > 192 - y ? 192 : y + h;
-    nds_paste(from, count, wide, cx, cy, w, h, canvas_rows(y < 0 ? 0 : y, end), 256 * 192, 256, x, y);
+    nds_paste(from, count, wide, cx, cy, w, h, canvas_rows(s, y < 0 ? 0 : y, end), 256 * 192, 256, x, y);
 }
 
 void video_frame(void) {

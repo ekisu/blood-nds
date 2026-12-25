@@ -62,7 +62,7 @@ test "right moves the hero" {
 | `nds.Video` | 128 sprites per screen: turn, scale, flip, half see-through; background color, one for all or each row, and fades |
 | `nds.Layer` | Three scrolling tile layers per screen, of any size, with tiles you can change. They bend row by row, and the back one can turn and scale |
 | `nds.Text` | 32x24 text on each screen |
-| `nds.Canvas` | Free pixels, boxes, lines and pasted pictures on the bottom screen |
+| `nds.Canvas` | Free pixels, boxes, lines and pasted pictures, on each screen |
 | `nds.Pixels` | Put pictures together in memory, with holes and cut at the edges |
 | `nds.Surface` | Boxes and smooth text over the bottom screen or both; draws only what changed |
 | `nds.Space` | 3D on the bottom screen: camera, lights, textured models, loose triangles |
@@ -284,7 +284,8 @@ The lab has no password. Anyone on your network can read and write `/lab` on the
 
 - Each screen holds 128 KB of the sprites that show at one time and 1,023 distinct background tiles. Pictures that do not show make room by themselves, and so do 3D textures (128 KB in one picture) and sounds that are over. `nds.Memory` loads one ahead of time and keeps it.
 - Sounds and music over 256 KB in total stay in the ROM and are read when they first play, which can take longer than a frame. Use `nds.Memory.keep_clip` before the action starts.
-- The canvas, or a surface over both screens, cannot be used together with 3D, and 3D takes the place of the bottom screen's text.
+- The top screen's canvas (`nds.Canvas.open_on`) takes the place of all its layers. Each canvas takes 96 KB of memory.
+- The bottom screen's canvas, or a surface over both screens, cannot be used together with 3D, and 3D takes the place of the bottom screen's text.
 - On the bottom screen, 3D cannot be used together with a layer that is turned or has many colors.
 - 3D textures share 128 KB. A pixel takes 2 bits with up to 3 colors, 4 with 15, 8 with 255 and 16 with more.
 - No local multiplayer between consoles, and no slot-2 accessories such as the Rumble Pak.

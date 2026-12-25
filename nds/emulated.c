@@ -83,12 +83,12 @@ void nds_paste(const uint16_t *from, size_t count, int32_t wide, int32_t cx, int
     if (paste_clip(&p, from, count, wide, cx, cy, w, h, to, to_count, to_wide, x, y)) paste_rows(&p);
 }
 // A sheet can be bigger than a call, so only what shows goes to the console, which fits.
-void nds_canvas_paste(const uint16_t *from, size_t count, int32_t wide, int32_t cx, int32_t cy, int32_t w, int32_t h, int32_t x, int32_t y) {
+void nds_canvas_paste(uint32_t screen, const uint16_t *from, size_t count, int32_t wide, int32_t cx, int32_t cy, int32_t w, int32_t h, int32_t x, int32_t y) {
     static uint16_t shows[256 * 192];
     Paste p;
     if (!paste_clip(&p, from, count, wide, cx, cy, w, h, shows, 256 * 192, 256, x, y)) return;
     for (int32_t row = 0; row < p.h; row++) memcpy(shows + row * p.w, p.from + (size_t)row * wide, p.w * sizeof *shows);
-    send_nds_canvas_paste(shows, (size_t)p.w * p.h, p.w, 0, 0, p.w, p.h, p.x, p.y);
+    send_nds_canvas_paste(screen, shows, (size_t)p.w * p.h, p.w, 0, 0, p.w, p.h, p.x, p.y);
 }
 
 uint32_t nds_emu_on(void) {

@@ -46,7 +46,7 @@ static bool bring(u32 i) {
 static void open_space(void) {
     drawn = true;
     if (space_on) return;
-    if (canvas_on) stop("the canvas and 3D textures", "share memory: use one of them");
+    if (canvas_on[BOTTOM]) stop("the canvas and 3D textures", "share memory: use one of them");
     if (layer_2_flat()) stop("3D and layers that turn", "or have many colors share\n memory: use one of them");
     if (layer_2_flat()) stop("3D and layers that turn", "or have many colors share\n memory: use one of them");
     space_on = true;

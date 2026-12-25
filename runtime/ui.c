@@ -96,7 +96,8 @@ void nds_ui_open(u32 low) {
     old = calloc(1, sizeof(List));
     if (!back || !now || !old) stop("out of memory", "opening nds.Surface");
     ui_console_font(&font, &font_bpp, &font_first, &font_count);
-    if (!low) nds_canvas(1);
+    nds_canvas(TOP, 0);
+    if (!low) nds_canvas(BOTTOM, 1);
     dmaFillWords(0, BG_GFX_SUB, 128 * 1024);
     REG_DISPCNT_SUB = MODE_5_2D | DISPLAY_BG3_ACTIVE;
     REG_BG3CNT_SUB = BG_BMP16_256x256 | BG_BMP_BASE(0) | BG_PRIORITY(3);

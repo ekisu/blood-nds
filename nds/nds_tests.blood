@@ -115,6 +115,25 @@ test "the fake canvas draws and clips" {
     }
 }
 
+test "each screen has its own fake canvas" {
+    provide { FakeDevice } {
+        let red = Color { r: 31u32, g: 0u32, b: 0u32 }
+        Canvas.open_on(.Top)
+        Canvas.fill_on(.Top, 1i32, 1i32, 2i32, 2i32, red)
+        Canvas.line_on(.Top, Point { x: 5i32, y: 5i32 }, Point { x: 5i32, y: 7i32 }, red)
+        Canvas.pixels_on(.Top, 8i32, 0i32, 1i32, [3u16])
+        Canvas.paste_on(.Top, [red.solid(), 0u16], Cut { wide: 2i32, w: 2i32, h: 1i32 }, 20i32, 20i32)
+        assert FakeScreen.pixel(1i32, 1i32) == .None && FakeScreen.pixel_on(.Bottom, 1i32, 1i32) == .None
+        for (x, y, color) in [(2i32, 2i32, 31u32), (3i32, 2i32, 0u32), (5i32, 7i32, 31u32), (8i32, 0i32, 3u32), (20i32, 20i32, 31u32), (21i32, 20i32, 0u32)] {
+            assert FakeScreen.pixel_on(.Top, x, y) == .Some(color)
+        }
+        Canvas.open()
+        assert FakeScreen.pixel(2i32, 2i32) == .Some(0u32)
+        Canvas.close_on(.Top)
+        assert FakeScreen.pixel_on(.Top, 2i32, 2i32) == .None
+    }
+}
+
 test "fake files come and go" {
     provide { FakeDevice } {
         assert Files.read("/a/b.txt") is .None

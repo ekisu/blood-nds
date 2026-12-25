@@ -26,17 +26,17 @@ pub extern service Shim {
     fn layer_bend(screen: u32, layer: u32, shifts: [i32]) = "nds_layer_bend";
     fn tile(screen: u32, layer: u32, x: i32, y: i32) -> u32 = "nds_tile";
     fn tile_set(screen: u32, layer: u32, x: i32, y: i32, tile: u32) = "nds_tile_set";
-    fn canvas(on: u32) = "nds_canvas";
+    fn canvas(screen: u32, on: u32) = "nds_canvas";
     fn ui_open(low: u32) = "nds_ui_open";
     fn ui_clip(x: i32, y: i32, w: i32, h: i32) = "nds_ui_clip";
     fn ui_box(x: i32, y: i32, w: i32, h: i32, radius: i32, rgb15: u32, alpha: u32) = "nds_ui_box";
     fn ui_text(x: i32, y: i32, rgb15: u32, alpha: u32, text: [u8]) = "nds_ui_text";
     fn ui_words(font: u32, x: i32, y: i32, rgb15: u32, alpha: u32, text: [u8]) = "nds_ui_words";
     fn ui_show() -> u32 = "nds_ui_show";
-    fn canvas_box(x: i32, y: i32, w: i32, h: i32, rgb15: u32) = "nds_canvas_box";
-    fn canvas_line(x: i32, y: i32, x1: i32, y1: i32, rgb15: u32) = "nds_canvas_line";
-    fn canvas_pixels(x: i32, y: i32, w: i32, colors: [u16]) = "nds_canvas_pixels";
-    fn canvas_paste(from: [u16], wide: i32, cx: i32, cy: i32, w: i32, h: i32, x: i32, y: i32) = "nds_canvas_paste";
+    fn canvas_box(screen: u32, x: i32, y: i32, w: i32, h: i32, rgb15: u32) = "nds_canvas_box";
+    fn canvas_line(screen: u32, x: i32, y: i32, x1: i32, y1: i32, rgb15: u32) = "nds_canvas_line";
+    fn canvas_pixels(screen: u32, x: i32, y: i32, w: i32, colors: [u16]) = "nds_canvas_pixels";
+    fn canvas_paste(screen: u32, from: [u16], wide: i32, cx: i32, cy: i32, w: i32, h: i32, x: i32, y: i32) = "nds_canvas_paste";
     fn paste(from: [u16], wide: i32, cx: i32, cy: i32, w: i32, h: i32, mut to: [u16], to_wide: i32, x: i32, y: i32) = "nds_paste";
     fn space_camera(ex: f32, ey: f32, ez: f32, ax: f32, ay: f32, az: f32, degrees: f32) = "nds_space_camera";
     fn space_light(n: u32, x: f32, y: f32, z: f32, rgb15: u32) = "nds_space_light";
@@ -149,12 +149,18 @@ pub layer HardwareLayer: Layer needs { Shim } {
 }
 
 pub layer HardwareCanvas: Canvas needs { Shim } {
-    fn open() { Shim.canvas(1u32) }
-    fn close() { Shim.canvas(0u32) }
-    fn fill(x: i32, y: i32, w: i32, h: i32, color: Color) { Shim.canvas_box(x, y, w, h, color.bits()) }
-    fn line(from: Point, to: Point, color: Color) { Shim.canvas_line(from.x, from.y, to.x, to.y, color.bits()) }
-    fn pixels(x: i32, y: i32, w: i32, colors: [u16]) { Shim.canvas_pixels(x, y, w, colors) }
-    fn paste(from: [u16], cut: Cut, x: i32, y: i32) { Shim.canvas_paste(from, cut.wide, cut.x, cut.y, cut.w, cut.h, x, y) }
+    fn open() { Shim.canvas(0u32, 1u32) }
+    fn open_on(screen: Screen) { Shim.canvas(screen.id(), 1u32) }
+    fn close() { Shim.canvas(0u32, 0u32) }
+    fn close_on(screen: Screen) { Shim.canvas(screen.id(), 0u32) }
+    fn fill(x: i32, y: i32, w: i32, h: i32, color: Color) { Shim.canvas_box(0u32, x, y, w, h, color.bits()) }
+    fn fill_on(screen: Screen, x: i32, y: i32, w: i32, h: i32, color: Color) { Shim.canvas_box(screen.id(), x, y, w, h, color.bits()) }
+    fn line(from: Point, to: Point, color: Color) { Shim.canvas_line(0u32, from.x, from.y, to.x, to.y, color.bits()) }
+    fn line_on(screen: Screen, from: Point, to: Point, color: Color) { Shim.canvas_line(screen.id(), from.x, from.y, to.x, to.y, color.bits()) }
+    fn pixels(x: i32, y: i32, w: i32, colors: [u16]) { Shim.canvas_pixels(0u32, x, y, w, colors) }
+    fn pixels_on(screen: Screen, x: i32, y: i32, w: i32, colors: [u16]) { Shim.canvas_pixels(screen.id(), x, y, w, colors) }
+    fn paste(from: [u16], cut: Cut, x: i32, y: i32) { Shim.canvas_paste(0u32, from, cut.wide, cut.x, cut.y, cut.w, cut.h, x, y) }
+    fn paste_on(screen: Screen, from: [u16], cut: Cut, x: i32, y: i32) { Shim.canvas_paste(screen.id(), from, cut.wide, cut.x, cut.y, cut.w, cut.h, x, y) }
 }
 
 pub layer HardwarePixels: Pixels needs { Shim } {
