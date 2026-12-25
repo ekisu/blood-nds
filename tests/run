@@ -47,6 +47,9 @@ echo '// unrelated' >> "$tmp/tool/runtime/lab.c"
   echo '// changed runtime' >> "$tmp/tool/runtime/video.c"
   silent "did not run" "$tool" test
   silent "before" "$tool" test --rom
+  sed -i '/^test "right moves/,/^}/d' game/main_tests.blood
+  "$tool" test
+  ! compgen -G 'build/shots/*.png' || { echo "pictures from a deleted test" >&2; exit 1; }
 )
 cp "$root/runtime/video.c" "$tmp/tool/runtime/video.c"
 cat > game/more.blood <<'END'
@@ -66,6 +69,12 @@ says "cached=[1-9]" env BLOOD_NDS_HOME="$tmp/tool" "$tool" test
 says "cached=[1-9]" env BLOOD_UNRELATED=1 blood test -k "a sum"
 says "executed=1" env BLOOD_TEST_TIMEOUT_MS=43210 blood test -k "a sum"
 says "2 tests on an emulated DS .* did not run" "$tool" test
+# A list remembered from the last run would miss a new or renamed test.
+for name in "a new test" "another name"; do
+  printf 'namespace game\n\ntest "%s" { assert twice(2u32) == 5u32 }\n' "$name" > game/new_tests.blood
+  if "$tool" test > "$tmp/said" 2>&1 || ! grep -q "failed=1" "$tmp/said"; then cat "$tmp/said" >&2; exit 1; fi
+done
+rm game/new_tests.blood
 says "executed=1" "$tool" test -k "an emulated DS" # asked for by name, it runs
 says "2 passed, 0 failed, in a ROM: 1 before" "$tool" test --rom
 says "2 passed, 0 failed, in a ROM: all before" "$tool" test --rom
@@ -99,6 +108,24 @@ done
 sed -i 's/n \* 3u32/n * 2u32/' game/more.blood
 says "did not run" "$tool" test
 says "all before" "$tool" test --rom
+# Make an edit while the command is running, just after Blood has run the other tests.
+(
+  mkdir "$tmp/edit"
+  export real_blood edit="$tmp/edit/next"
+  real_blood=$(command -v blood)
+  cat > "$tmp/edit/blood" <<'END'
+#!/usr/bin/env bash
+set -eu
+"$real_blood" "$@"
+if [ "$1" = test ] && [ "${2:-}" = --exact ] && [ -f "$edit" ]; then mv "$edit" game/more.blood; fi
+END
+  chmod +x "$tmp/edit/blood"
+  export PATH="$tmp/edit:$PATH"
+  "$tool" test
+  sed 's/n \* 2u32/n * 3u32/' game/more.blood > "$edit"
+  if "$tool" test > "$tmp/said" 2>&1 || ! grep -q "failed=2" "$tmp/said"; then cat "$tmp/said" >&2; exit 1; fi
+  sed -i 's/n \* 3u32/n * 2u32/' game/more.blood
+)
 # Blood does not see what a test finds in a file, however far from the test it is read.
 cat >> game/more.blood <<'END'
 fn told() -> u64 needs { std.sys.Fs } { (std.sys.Fs.read("told.txt") ?? Vec.new()).len() }
@@ -106,12 +133,20 @@ END
 cat >> game/kept_tests.blood <<'END'
 test "a file and an emulated DS" { provide { std.sys.SystemFs, nds.Console.Emulated } { nds.Log.line("read"); assert told() == 3u64 } }
 END
-sed -i 's/^    caps: .*/&\n    test_caps: [.Fs]/' game/package.blood
+sed -i 's/^    caps: .*/&\n    test_caps: [.Fs, .Env]/' game/package.blood
 printf abc > told.txt
 silent "did not run" "$tool" test
 silent "did not run" "$tool" test
 printf abcd > told.txt
 if "$tool" test > "$tmp/said" 2>&1; then echo "it kept a test that reads a file" >&2; exit 1; fi
+sed -i '/^test "a file and/d' game/kept_tests.blood
+cat >> game/kept_tests.blood <<'END'
+bundle ReadEnv = { std.sys.SystemEnv }
+fn allowed() -> bool needs { std.sys.Env } { std.sys.Env.var("ALLOW") == .Some("yes") }
+test "the environment and an emulated DS" { provide { ReadEnv, nds.Console.Emulated } { nds.Log.line("read"); assert allowed() } }
+END
+silent "did not run" env ALLOW=yes "$tool" test
+if ALLOW=no "$tool" test > "$tmp/said" 2>&1 || ! grep -q "failed=1" "$tmp/said"; then cat "$tmp/said" >&2; exit 1; fi
 rm game/kept_tests.blood game/more.blood told.txt
 [ -z "$all" ] || export BLOOD_NO_VERDICT_CACHE=$all
 if [ -n "$old_cache" ]; then export XDG_CACHE_HOME=$old_cache; else unset XDG_CACHE_HOME; fi
