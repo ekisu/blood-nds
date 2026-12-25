@@ -314,8 +314,8 @@ must_fail 'expected input and .go 0' "${replay[@]}" <<< '.go 1'
 mkfifo "$tmp/controller"
 must_fail 'waiting for the controller' timeout 6 env NDS_EMU_PROGRESS_TIMEOUT=1 "${replay[@]}" <>"$tmp/controller"
 (
-  flock -x 8
-  # A change of date still hits the cache, even under lock. Then change only the bytes.
+  flock -s 8
+  # Another reader can use the same image. Changing only the bytes needs a writer.
   touch -d @1000000000 "$tmp/card/in/it"
   must_fail 'expected input and .go 0' timeout 6 env NDS_EMU_QUEUE_TIMEOUT=1 "${replay[@]}" </dev/null
   printf edit > "$tmp/card/in/it"; touch -d @1000000000 "$tmp/card/in/it"

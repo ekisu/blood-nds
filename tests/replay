@@ -8,7 +8,7 @@ use IPC::Open2;
 
 my ($card) = @ARGV;
 my $tmp = tempdir(CLEANUP => 1);
-make_path("$tmp/extra/in", "$tmp/one", "$tmp/two");
+make_path("$tmp/extra/in");
 open my $f, '>', "$tmp/extra/in/extra" or die $!;
 print $f 'one';
 close $f or die $!;
@@ -24,6 +24,7 @@ $SIG{ALRM} = sub { die "timed out waiting for a replay\n" };
 alarm 25;
 sub start {
     my ($name, @extra) = @_;
+    mkdir "$tmp/$name" or die $!;
     my $pid = open2(my $out, my $in, $emu, $rom[0], "$tmp/$name", 20, 'replay', $card, @extra);
     $children{$pid} = 1;
     [$pid, $out, $in, $name];
@@ -34,6 +35,7 @@ sub first {
     open my $maps, '<', "/proc/$pid/maps" or die $!;
     my ($image) = grep / rw-p .*_sd_card\.bin$/, <$maps>;
     die "card not mapped privately" unless $image;
+    chomp $image;
     (split ' ', $image, 6)[5];
 }
 sub play {
@@ -53,9 +55,35 @@ sub play {
 }
 my $one = start('one', "$tmp/extra");
 my $two = start('two');
-die "different templates" unless first($one) eq first($two);
+my $original = first($one);
+die "different templates" unless $original eq first($two);
 play($one);
 play($two);
+
+# A, B, A, C: keep A and C. Finish playing B after its mapped file is gone.
+sub variant {
+    my ($byte) = @_;
+    open my $v, '>', "$card/version" or die $!;
+    print $v $byte;
+    close $v or die $!;
+}
+variant('B');
+my $b = start('b');
+my $old = first($b);
+unlink "$card/version" or die $!;
+my $again = start('again');
+die "did not reuse the original" unless first($again) eq $original;
+play($again);
+make_path("build/emu-cards/new-aB9Xz0/left-over");
+variant('C');
+my $c = start('c');
+my $latest = first($c);
+my @cards = glob 'build/emu-cards/*';
+die "kept the wrong cards" unless @cards == 2 && -f $original && -f $latest && $original ne $latest && !-e $old;
+play($b);
+play($c);
+unlink "$card/version" or die $!;
+print "ok     the two last used cards stay; an evicted card keeps playing\n";
 open $f, '<', "$card/in/it" or die $!;
 die "changed the original" unless <$f> eq 'card';
 die "left a temporary card" if glob "$tmp/nds-emu-*";
