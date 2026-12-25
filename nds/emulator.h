@@ -258,7 +258,7 @@ static const char *console_on(const char *core_path, const char *rom_path) {
     return box ? NULL : "this ROM was not built for the emulator";
 }
 static int remove_one(const char *path, const struct stat *s, int kind, struct FTW *at) { (void)s; (void)kind; (void)at; return remove(path); }
-static void remove_folder(const char *path) { nftw(path, remove_one, 8, FTW_DEPTH | FTW_PHYS); }
+static bool remove_folder(const char *path) { return nftw(path, remove_one, 8, FTW_DEPTH | FTW_PHYS) == 0; }
 static void console_off(void) {
     CORE(void (*)(void), "unload_game")();
     CORE(void (*)(void), "deinit")();

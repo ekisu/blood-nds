@@ -104,6 +104,7 @@ static bool card_vfs(void *data) {
 // The core compares sizes and dates with its index. Give the copied files a fixed date
 // and recreate just that metadata on every boot, in sparse files. All actual reads on
 // the DS come from the FAT image. A fresh file, such as a login, goes in EXTRA only.
+#include <dirent.h>
 #include <fts.h>
 #include <openssl/evp.h>
 #include <sys/file.h>
@@ -219,39 +220,67 @@ static bool build_image(const char *rom_path, const char *base, const char *key,
     return ok;
 }
 
-static bool replay_card(const char *rom_path, const char *from, const char *extra, const char *slot) {
-    const char *cache = "build/emu-cards";
-    if (mkdir("build", 0700) && errno != EEXIST) return false;
-    if (mkdir(cache, 0700) && errno != EEXIST) return false;
-    struct stat s;
-    if (lstat(cache, &s) || !S_ISDIR(s.st_mode) || s.st_uid != geteuid() || (s.st_mode & 077)) return false;
-    char base[PATH_MAX], real_cache[PATH_MAX], key[65], dest[PATH_MAX];
-    if (!realpath(from, base) || !realpath(cache, real_cache)) return false;
-    size_t n = strlen(base);
-    if (n == 1 || (!strncmp(real_cache, base, n) && (!real_cache[n] || real_cache[n] == '/'))
-        || (!strncmp(slot, base, n) && slot[n] == '/')) return false;
-    if (!card_key(rom_path, base, slot, key) || !path_name(dest, "%s/%s", cache, key)) return false;
-    if (stat(dest, &s)) {
-        // The first batch of replays can arrive all at once. Check again after taking the lock.
-        int lock = open(cache, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-        if (lock < 0) return false;
-        waiting_for_card = 1;
-        unsigned remaining = alarm(card_queue);
-        bool ok = !flock(lock, LOCK_EX);
-        waiting_for_card = 0;
-        if (ok && !stopped) {
-            alarm(remaining ? remaining : 1);
-            ok = !stat(dest, &s) || build_image(rom_path, base, key, real_cache, dest);
-        }
-        close(lock);
-        if (!ok || stopped) return false;
-    }
+static const char cache[] = "build/emu-cards";
 
+static bool template_name(const char *name) {
+    return strlen(name) == 64 && strspn(name, "0123456789abcdef") == 64;
+}
+static bool unfinished(const char *name) {
+    return !strncmp(name, "new-", 4) && strlen(name) == 10 &&
+        strspn(name + 4, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789") == 6;
+}
+
+// A writer may have died during import or just after publishing a third card.
+static bool needs_cleanup(DIR *cards) {
+    int count = 0;
+    struct dirent *e;
+    while ((e = readdir(cards)))
+        if (unfinished(e->d_name) || (template_name(e->d_name) && ++count > 2)) return true;
+    return false;
+}
+
+// Even a SIGKILL during removal must not leave a half-deleted image under a usable key.
+static bool retire_card(const char *path) {
+    char trash[PATH_MAX];
+    return path_name(trash, "%s/new-XXXXXX", cache) && mkdtemp(trash) &&
+        !rename(path, trash) && remove_folder(trash);
+}
+
+// Under the exclusive lock, discard abandoned imports. After publication, keep the
+// current card and the most recently used other one. Unlinking leaves mappings alive.
+static bool tidy_cards(DIR *cards, const char *current) {
+    char keep[PATH_MAX] = "";
+    struct timespec used = {0};
+    rewinddir(cards);
+    while (!stopped) {
+        errno = 0;
+        struct dirent *e = readdir(cards);
+        if (!e) return !errno;
+        const char *name = e->d_name;
+        if (current ? (!template_name(name) || !strcmp(name, current)) : !unfinished(name)) continue;
+        char path[PATH_MAX];
+        struct stat s;
+        if (!path_name(path, "%s/%s", cache, name) || lstat(path, &s)) return false;
+        if (!S_ISDIR(s.st_mode)) continue;
+        if (!current) {
+            if (!remove_folder(path)) return false;
+        } else if (!*keep || s.st_mtim.tv_sec > used.tv_sec ||
+                   (s.st_mtim.tv_sec == used.tv_sec && s.st_mtim.tv_nsec > used.tv_nsec)) {
+            if (*keep && !retire_card(keep)) return false;
+            strcpy(keep, path);
+            used = s.st_mtim;
+        } else if (!retire_card(path)) return false;
+    }
+    return false;
+}
+
+static bool map_card(const char *dest, const char *slot) {
+    struct stat s;
     char file[PATH_MAX], index[PATH_MAX], local[PATH_MAX];
     if (!path_name(file, "%s/melonDS DS/%s_sd_card.bin", dest, dsi ? "dsi" : "dldi")
         || !path_name(index, "%s.idx", file) || !path_name(image_path, "%s.bin", slot)
         || !path_name(local, "%s.idx", image_path) || !image_size(index) || stat(index, &s)
-        || !copy_file(index, local, s.st_size) || (extra && !copy_tree(extra, slot))) return false;
+        || !copy_file(index, local, s.st_size)) return false;
     // path_is_valid must see a card before the core decides whether to format one.
     int fd = open(image_path, O_WRONLY | O_CREAT | O_EXCL, 0600);
     if (fd < 0) return false;
@@ -264,4 +293,41 @@ static bool replay_card(const char *rom_path, const char *from, const char *extr
     if (!good || image == MAP_FAILED) return false;
     provide_vfs = card_vfs;
     return true;
+}
+
+static bool replay_card(const char *rom_path, const char *from, const char *extra, const char *slot) {
+    if (mkdir("build", 0700) && errno != EEXIST) return false;
+    if (mkdir(cache, 0700) && errno != EEXIST) return false;
+    struct stat s;
+    if (lstat(cache, &s) || !S_ISDIR(s.st_mode) || s.st_uid != geteuid() || (s.st_mode & 077)) return false;
+    char base[PATH_MAX], real_cache[PATH_MAX], key[65], dest[PATH_MAX];
+    if (!realpath(from, base) || !realpath(cache, real_cache)) return false;
+    size_t n = strlen(base);
+    if (n == 1 || (!strncmp(real_cache, base, n) && (!real_cache[n] || real_cache[n] == '/'))
+        || (!strncmp(slot, base, n) && slot[n] == '/')) return false;
+    if (!card_key(rom_path, base, slot, key) || !path_name(dest, "%s/%s", cache, key)
+        || (extra && !copy_tree(extra, slot))) return false;
+
+    // A hit takes a shared lock from lookup through the index copy and mmap. Upgrading
+    // can drop that lock, so look again before building. No lock lasts into playback.
+    DIR *cards = opendir(cache);
+    if (!cards) return false;
+    waiting_for_card = 1;
+    unsigned remaining = alarm(card_queue);
+    bool ok = !flock(dirfd(cards), LOCK_SH);
+    bool writer = ok && (stat(dest, &s) || needs_cleanup(cards));
+    if (writer) ok = !flock(dirfd(cards), LOCK_EX);
+    waiting_for_card = 0;
+    if (ok && !stopped) {
+        alarm(remaining ? remaining : 1);
+        if (writer) {
+            ok = tidy_cards(cards, NULL) && (!stat(dest, &s) || build_image(rom_path, base, key, real_cache, dest))
+                && tidy_cards(cards, key);
+        }
+        struct timespec times[2] = {{.tv_nsec = UTIME_OMIT}};
+        ok = ok && map_card(dest, slot) && !clock_gettime(CLOCK_REALTIME, &times[1])
+            && !utimensat(AT_FDCWD, dest, times, AT_SYMLINK_NOFOLLOW);
+    }
+    closedir(cards);
+    return ok && !stopped;
 }
