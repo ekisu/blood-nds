@@ -101,14 +101,14 @@
       # Games reuse this shell: see template/flake.nix.
       devShells = each (pkgs: system: _: {
         default = pkgs.mkShellNoCC {
-          packages = [ self.packages.${system}.blood-nds self.packages.${system}.blood pkgs.clang pkgs.desmume ];
+          packages = [ self.packages.${system}.blood-nds self.packages.${system}.blood pkgs.clang pkgs.desmume pkgs.util-linux ]; # unshare, for offline servers
           BLOOD_CC = "${self.packages.${system}.clang}/bin/clang"; # links the tests that run on this computer
           shellHook = "unset NIX_CFLAGS_COMPILE NIX_LDFLAGS"; # headers of other packages in the shell stop the build of `ui`
         };
         # For tests/run in this repository: the tool from the checkout.
         dev = pkgs.mkShellNoCC {
           inputsFrom = [ self.devShells.${system}.default ];
-          packages = [ self.packages.${system}.split pkgs.llvmPackages_21.llvm pkgs.imagemagick pkgs.perl pkgs.util-linux ]; # unshare, for tests/lab
+          packages = [ self.packages.${system}.split pkgs.llvmPackages_21.llvm pkgs.imagemagick pkgs.perl ];
           BLOOD_CC = "${self.packages.${system}.clang}/bin/clang";
           inherit (self.packages.${system}.blocksds.variables) BLOCKSDS WONDERFUL_TOOLCHAIN;
           BLOOD_NDS_TLS = self.packages.${system}.mbedtls;
