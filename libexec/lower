@@ -147,7 +147,9 @@ out=$(realpath -s "$out")
 functions=$(realpath -s "$functions")
 cache=${cache:+$(realpath "$cache")}
 cd "$tmp"
-"$split" *.ll
+# Assemble batches in parallel. Keep input order, including which definition wins a tie.
+printf '%s\0' *.ll | xargs -0 -P 10 -n 8 bash -ec 'llvm-link "$@" -o "$1.group"' _
+"$split" *.group
 export cache tool
 export -f compile
 printf '%s\n' *.bc | xargs -P 12 -n 1 bash -euo pipefail -c 'compile "$1"' _

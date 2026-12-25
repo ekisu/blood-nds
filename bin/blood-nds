@@ -133,7 +133,7 @@ build() {
     { cat build/blood.log >&2; exit 1; }
   # Skip even the IR rewrite for the same program. lower itself reuses parts after an edit.
   local sum
-  sum=$({ sha256sum build/ir/*.ll "$home/libexec/lower"; command -v blood-nds-split opt llc llvm-dis; echo "$WONDERFUL_TOOLCHAIN"; } | sha256sum)
+  sum=$({ sha256sum build/ir/*.ll "$home/libexec/lower"; command -v blood-nds-split llvm-link opt llc llvm-dis; echo "$WONDERFUL_TOOLCHAIN"; } | sha256sum)
   if [ -f build/blood.o ] && [ -f build/gen/functions.h ] && [ "$(cat build/blood.sum 2>/dev/null)" = "$sum" ]; then
     echo "llvm   unchanged"
   else

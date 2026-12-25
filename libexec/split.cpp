@@ -1,4 +1,4 @@
-// blood-nds-split *.ll : link the rewritten shards in order. Write the live program as
+// blood-nds-split *.group : link the rewritten shards in order. Write the live program as
 // numbered bitcode files, each with everything opt and llc need to build one object.
 #include <llvm/Bitcode/BitcodeWriter.h>
 #include <llvm/IR/Instructions.h>
