@@ -1,0 +1,90 @@
+#!/usr/bin/env perl
+# Which tests need not run again.
+#   kept common ROOT              the digest of what decides a test and Blood does not see
+#   kept key COMMON               the key of the tests on nds.Console.Emulated, or nothing
+#   kept others COMMON            when those tests are kept: how many they are, then the names of all others
+#   kept save COMMON KEY          keep them, after they passed; KEY is what `key` said before
+#   kept keys COMMON              the key and name of each test, for romtests
+#
+# Blood remembers the tests that passed, but not those that call C or keep a state, so it runs the ones on
+# an emulated DS every time, and knows nothing of ROMs. It does tell a digest of all the code a test
+# reaches. With COMMON (this tool, the emulator, the game's assets, C and settings) that decides how the
+# test ends, as the emulated DS does the same every time. The exception is a test on this computer that
+# reads its files, environment, other programs or the network: those are never kept.
+use strict;
+use warnings;
+use Digest::SHA 'sha256_hex';
+use File::Find 'find';
+use File::Path 'make_path';
+
+my $DIR = 'build/kept';
+
+sub common {
+    my ($root) = @_;
+    my $sha = Digest::SHA->new(256);
+    my @files;
+    find({ no_chdir => 1, follow => 1, follow_skip => 2, wanted => sub { push @files, $_ if -f } },
+        grep { -e } 'nds.toml', 'assets', 'c', map { "$root/$_" } qw(bin libexec nds nds_ui runtime));
+    for my $f (sort @files) { $sha->add("$f\0" . (-s $f) . "\0"); $sha->addfile($f, 'b') }
+    chomp(my $llc = `readlink -f "\$(command -v llc)"`);
+    $sha->add(join "\0", $llc, map { "$_=" . ($ENV{$_} // '') } sort(grep { /^BLOOD_/ } keys %ENV), qw(BLOCKSDS WONDERFUL_TOOLCHAIN));
+    $sha->hexdigest;
+}
+
+# The key of each test by name, or only of those that reach a definition. Nothing when Blood cannot say.
+sub tests {
+    my ($common, @reached) = @_;
+    open my $in, '-|', 'blood', 'test', '--list', '--json', (@reached ? ('--all-reaching', @reached) : ()) or return;
+    my ($said) = grep { /^\{.*"choices":\[/ } <$in>;
+    my $ok = close $in;
+    return unless $said;
+    return {} if $said =~ /"refusals":\[\{"name":"","why":"no matching tests"\}\]/; # an unknown name says another thing
+    return if !$ok || $said !~ /"refusals":\[\]/;
+    my ($compiler) = $said =~ /"compiler_hash":"([0-9a-f]+)"/ or return;
+    my %keys;
+    my $count = () = $said =~ /"cone":/g;
+    while ($said =~ /\{"name":"((?:[^"\\]|\\.)*)","id":"[^"]*","depth":\d+,"reason":"\w+","cone":"([0-9a-f]{64})"/g) {
+        my ($name, $cone) = ($1, $2);
+        return if $name =~ /\\[^"\\]/;
+        $name =~ s/\\(.)/$1/g;
+        $keys{$name} = sha256_hex(join "\0", $common, $compiler, $cone, $name);
+    }
+    keys %keys == $count ? \%keys : undef;
+}
+
+# The pictures the tests left. They must still be there when the tests do not run.
+sub pictures {
+    my $sha = Digest::SHA->new(256);
+    for my $f (sort glob 'build/shots/*.png') { $sha->add("$f\0"); $sha->addfile($f, 'b') }
+    $sha->hexdigest;
+}
+
+sub emulated {
+    my ($common) = @_;
+    my $keys = tests($common, 'nds.Console.Emulated') or return;
+    %$keys ? ($keys, sha256_hex(join "\0", map { $keys->{$_} } sort keys %$keys)) : ();
+}
+
+my ($what, $common, $before) = @ARGV;
+if ($what eq 'common') { print common($common), "\n" }
+elsif ($what eq 'key') { my (undef, $key) = emulated($common); print "$key\n" if $key }
+elsif ($what eq 'others') {
+    my ($keys, $key) = emulated($common) or exit 1;
+    open my $f, '<', "$DIR/emulated-$key" or exit 1;
+    chomp(my $pictures = <$f> // '');
+    exit 1 if $pictures ne pictures();
+    my $all = tests($common) or exit 1;
+    print scalar(keys %$keys), "\n", map { "$_\n" } grep { !$keys->{$_} } sort keys %$all;
+}
+elsif ($what eq 'save') {
+    my ($keys, $key) = emulated($common) or exit;
+    exit if $key ne $before; # the code changed meanwhile
+    my $readers = tests($common, map { "std.sys.$_" } qw(SystemFs SystemProcess SystemEnv Net.Live)) or exit;
+    exit if grep { $readers->{$_} } keys %$keys;
+    make_path($DIR);
+    unlink grep { -M $_ > 7 } glob "$DIR/emulated-*";
+    open my $f, '>', "$DIR/emulated-$key" or exit;
+    print $f pictures(), "\n";
+}
+elsif ($what eq 'keys') { my $all = tests($common) or exit; print map { "$all->{$_}\t$_\n" } sort keys %$all }
+else { die "usage: kept common|key|others|save|keys ...\n" }

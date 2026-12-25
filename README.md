@@ -250,6 +250,10 @@ The console finds an open network already in its settings, and this computer pas
 
 `blood-nds test --rom` puts the `test` blocks themselves in a ROM and runs each on a DS of its own, several at a time. They get the DS's processor, memory and stack. `-k TEXT` picks those with TEXT in the name. Tests that use `?`, a `std.Tape` or `nds.Console.Emulated` are skipped, and it says so.
 
+### Tests that passed before
+
+Blood remembers the tests that passed and does not run them again until code they reach changes. `blood-nds` does the same for those on `nds.Console.Emulated` and in the ROM. It also counts itself, `nds.toml`, `assets/`, `c/` and the `BLOOD_*` variables, and says how many it kept. A test named with `-k` always runs, and `BLOOD_NO_VERDICT_CACHE=1` runs all of them: do that before a release. On this computer, tests that read files, the environment or the network run every time, and so do those that use `dbg` or `nds.Fake`. Keep them short: `--slowest 10` shows which are not.
+
 ### What it cannot tell
 
 The emulator is [melonDS DS](https://github.com/JesseTG/melonds-ds). Its pictures are the DSi's, but keep these for a real console:

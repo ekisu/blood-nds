@@ -13,15 +13,61 @@ color=$(magick build/emu/end.png -crop 1x1+30+330 +repage -format '%[fx:r<0.3&&g
 [ "$color" = 1 ] || { echo "timer failed: see examples/timer/build/emu/end.png" >&2; exit 1; }
 echo "== new game"; "$tool" new "$tmp/fresh" --from "path:$root"; cd "$tmp/fresh"; "$tool" test; "$tool" test --rom; "$tool" build
 echo "== tests that passed are not run again"
+"$tool" test --rom > /dev/null # what `new game` left
+cat > game/more.blood <<'END'
+namespace game
+
+fn twice(n: u32) -> u32 { n * 2u32 }
+END
 cat > game/kept_tests.blood <<'END'
 namespace game
 
-test "a sum" { let n = 2u32; assert n + 2u32 == 4u32 }
-test "an emulated DS" { provide { nds.Console.Emulated } { assert nds.Console.EmulatedControl.pixel(.Top, 0u32, 0u32) == nds.Color { r: 0u32, g: 0u32, b: 0u32 } } }
+test "a sum" { let n = 2u32; assert twice(n) == 4u32 }
+test "an emulated DS" { provide { nds.Console.Emulated } { assert nds.Console.EmulatedControl.pixel(.Top, 0u32, 0u32) == nds.Color { r: 0u32, g: 0u32, b: 0u32 } && twice(1u32) == 2u32 } }
 END
-"$tool" test > /dev/null; "$tool" test > "$tmp/said"
-grep -q "cached=[1-9]" "$tmp/said" || { cat "$tmp/said" >&2; exit 1; }
-rm game/kept_tests.blood
+says() { # WHAT IT SAYS, THEN THE COMMAND
+  local says=$1; shift
+  "$@" > "$tmp/said" 2>&1 && grep -q "$says" "$tmp/said" || { echo "not \"$says\": $*" >&2; cat "$tmp/said" >&2; exit 1; }
+}
+silent() { # WHAT IT MUST NOT SAY, THEN THE COMMAND
+  local says=$1; shift
+  "$@" > "$tmp/said" 2>&1 && ! grep -q "$says" "$tmp/said" || { echo "\"$says\": $*" >&2; cat "$tmp/said" >&2; exit 1; }
+}
+silent "did not run" "$tool" test
+says "cached=[1-9]" "$tool" test
+says "2 tests on an emulated DS .* did not run" "$tool" test
+says "executed=1" "$tool" test -k "an emulated DS" # asked for by name, it runs
+says "2 passed, 0 failed, in a ROM: 1 before" "$tool" test --rom
+says "2 passed, 0 failed, in a ROM: all before" "$tool" test --rom
+silent "before" "$tool" test --rom -k "a sum"
+silent "did not run" env BLOOD_NO_VERDICT_CACHE=1 "$tool" test
+silent "before" env BLOOD_NO_VERDICT_CACHE=1 "$tool" test --rom
+echo "// settings" >> nds.toml; sed -i '$ s/.*/# another setting/' nds.toml
+silent "did not run" "$tool" test
+silent "before" "$tool" test --rom
+# A mistake in what they use is found, each time, and the way back is still known.
+sed -i 's/n \* 2u32/n * 3u32/' game/more.blood
+for _ in 1 2; do
+  if "$tool" test > "$tmp/said" 2>&1 || ! grep -q "failed=2" "$tmp/said"; then cat "$tmp/said" >&2; exit 1; fi
+  if "$tool" test --rom > "$tmp/said" 2>&1 || ! grep -q "1 passed, 1 failed, in a ROM: 1 before" "$tmp/said"; then cat "$tmp/said" >&2; exit 1; fi
+done
+sed -i 's/n \* 3u32/n * 2u32/' game/more.blood
+says "did not run" "$tool" test
+says "all before" "$tool" test --rom
+# Blood does not see what a test finds in a file, however far from the test it is read.
+cat >> game/more.blood <<'END'
+fn told() -> u64 needs { std.sys.Fs } { (std.sys.Fs.read("told.txt") ?? Vec.new()).len() }
+END
+cat >> game/kept_tests.blood <<'END'
+test "a file and an emulated DS" { provide { std.sys.SystemFs, nds.Console.Emulated } { nds.Log.line("read"); assert told() == 3u64 } }
+END
+sed -i 's/^    caps: .*/&\n    test_caps: [.Fs]/' game/package.blood
+printf abc > told.txt
+silent "did not run" "$tool" test
+silent "did not run" "$tool" test
+printf abcd > told.txt
+if "$tool" test > "$tmp/said" 2>&1; then echo "it kept a test that reads a file" >&2; exit 1; fi
+rm game/kept_tests.blood game/more.blood told.txt
 echo "== tests that must fail"
 cat > game/wrong_tests.blood <<'END'
 namespace game

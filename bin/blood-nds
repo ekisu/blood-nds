@@ -217,11 +217,28 @@ test_here() {
   if grep -rqsF 'nds.Console.Emulated' --include='*.blood' --exclude-dir=.nds --exclude-dir=build --exclude-dir=.blood .; then
     need_emu
     build_console
+    # Blood remembers which tests passed, under every BLOOD_* variable: one that changes each time, or is not
+    # always there, makes it forget them all.
+    export BLOOD_NDS_EMU BLOOD_NDS_CONSOLE=$PWD/build/console/console.nds BLOOD_NDS_SHOTS=$PWD/build/shots
+    # With no arguments, the tests on an emulated DS run only when something they use has changed.
+    local common="" key="" names=() name status=0
+    if [ $# -eq 0 ] && [ -z "${BLOOD_NO_VERDICT_CACHE:-}" ]; then
+      common=$("$home/libexec/kept" common "$home")
+      mapfile -t names < <("$home/libexec/kept" others "$common")
+      if [ ${#names[@]} -gt 0 ]; then
+        echo "kept   ${names[0]} tests on an emulated DS passed before with all they use as it is now, and did not run"
+        for name in "${names[@]:1}"; do set -- "$@" -k "$name"; done
+        [ $# -eq 0 ] || blood test "$@"
+        return
+      fi
+      key=$("$home/libexec/kept" key "$common")
+    fi
     rm -rf build/shots; mkdir -p build/shots
     cards=$(mktemp -d); trap 'rm -rf "$cards"' EXIT
-    # Blood remembers which tests passed, under every BLOOD_* variable: one that changes each time makes it
-    # forget them all.
-    export NDS_TEST_CARDS=$cards BLOOD_NDS_EMU BLOOD_NDS_CONSOLE=$PWD/build/console/console.nds BLOOD_NDS_SHOTS=$PWD/build/shots
+    export NDS_TEST_CARDS=$cards
+    blood test "$@" || status=$?
+    [ "$status" -ne 0 ] || [ -z "$key" ] || "$home/libexec/kept" save "$common" "$key"
+    return "$status"
   fi
   blood test "$@"
 }
@@ -253,8 +270,20 @@ test_rom() {
   need_emu
   need_ds_game
   "$home/libexec/romtests" make "$entry" "$out"
+  # The tests run only when something they use has changed, unless one is asked for.
+  local common="" status=0
+  rm -f "$out/keys.tsv"
+  if [ ${#only[@]} -eq 0 ] && [ -z "${BLOOD_NO_VERDICT_CACHE:-}" ]; then
+    need_blood; sync_packages
+    common=$("$home/libexec/kept" common "$home")
+    "$home/libexec/kept" keys "$common" > "$out/keys.tsv"
+    if "$home/libexec/romtests" kept "$out"; then return; fi
+  fi
   (cd "$out" && emulated=1 name=tests heap=$test_heap build)
-  "$home/libexec/romtests" run "$BLOOD_NDS_EMU/bin/nds-emu" "$out/build/tests.nds" "$out" "${only[@]}"
+  "$home/libexec/romtests" run "$BLOOD_NDS_EMU/bin/nds-emu" "$out/build/tests.nds" "$out" "${only[@]}" || status=$?
+  # What changed while they ran is not what passed.
+  [ -z "$common" ] || "$home/libexec/kept" keys "$common" | cmp -s - "$out/keys.tsv" || rm -rf build/kept/rom
+  return "$status"
 }
 
 new() {
