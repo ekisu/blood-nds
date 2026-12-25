@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -80,6 +81,18 @@ static void keep_name_servers(void) {
     }
 }
 
+// Left alone, a host that says nothing keeps the console waiting for 18 seconds.
+#define CONNECT_MS 8000
+static bool reach(int fd, const struct addrinfo *to) {
+    int on = 1, off = 0, wrong = 0;
+    socklen_t size = sizeof(wrong);
+    ioctl(fd, FIONBIO, (char *)&on);
+    bool there = connect(fd, to->ai_addr, to->ai_addrlen) == 0
+        || (errno == EINPROGRESS && ready_to(fd, POLLOUT, CONNECT_MS) && getsockopt(fd, SOL_SOCKET, SO_ERROR, &wrong, &size) == 0 && !wrong);
+    ioctl(fd, FIONBIO, (char *)&off);
+    return there;
+}
+
 // A TCP connection, through TLS when tls is set.
 typedef struct { int fd; Tls *tls; } Link;
 static const Link no_link = {.fd = -1};
@@ -94,7 +107,7 @@ static Link dial(const char *host, u32 port, bool secure) {
     keep_name_servers();
     if (getaddrinfo(host, service, &hint, &found) != 0) return no_link;
     Link l = {.fd = socket(AF_INET, SOCK_STREAM, 0)};
-    bool there = l.fd >= 0 && connect(l.fd, found->ai_addr, found->ai_addrlen) == 0;
+    bool there = l.fd >= 0 && reach(l.fd, found);
     freeaddrinfo(found);
     problem = there ? "" : "the host does not answer";
     if (there && secure) {
