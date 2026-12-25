@@ -309,12 +309,11 @@ static bool sums(int fd, const char *path, u32 from, u32 count) {
 static bool send_part(int fd, const char *path, u32 from, u32 size) {
     char part[PATH_ROOM + 24];
     struct stat st;
-    struct statvfs card;
     NAME(part, path, PART);
     u32 have = file_there(part, &st) && !S_ISDIR(st.st_mode) ? st.st_size : 0;
     if (from > size || from > have || (from % PIECE && from != size)) return refuse(fd, "there is not that much of it here");
     if (file_there(path, &st) && S_ISDIR(st.st_mode)) return refuse(fd, "there is a folder with that name");
-    if (statvfs("sd:/", &card) == 0 && (u64)card.f_bavail * card.f_frsize + have < (u64)size + 1024 * 1024) return refuse(fd, "no room on the card");
+    if (!room_for(have, size, 1024 * 1024)) return refuse(fd, no_room);
     int file = open(part, O_WRONLY | O_CREAT, 0666);
     if (file < 0) return refuse(fd, "no such folder, or the card refused the file");
     if (ftruncate(file, from) != 0 || lseek(file, from, SEEK_SET) != (off_t)from) { close(file); return refuse(fd, "the card refused the file"); }
@@ -388,7 +387,10 @@ static bool any_file(int fd, const char *line, bool *ok) {
     else if (verb == 3) sscanf(line, "MOVE %7s %lu %n", how, &b, &at);
     else at = strlen(verbs[verb]);
     if (!at || !good_path(line + at) || (verb == 3 && strcmp(how, "new") && strcmp(how, "over"))) { *ok = refuse(fd, "bad request or path"); return true; }
+    // The patch comes with SEND, and with its name as it is here
+    if ((verb == 3 || verb == 5 || (verb == 2 && strcmp(line + at, PATCH + 3))) && own_name(line + at)) { *ok = refuse(fd, "the lab keeps that name for itself"); return true; }
     strcpy(path + 3, line + at);
+    old_back(path);
     if (verb) note("%.90s", line);
     if (verb == 0) *ok = say_file(fd, path);
     else if (verb == 1) *ok = sums(fd, path, a, b);
@@ -398,6 +400,39 @@ static bool any_file(int fd, const char *line, bool *ok) {
     else *ok = make_folder(fd, path);
     return true;
 }
+
+#ifdef NDS_EMU
+// What tests/lab-emu cannot do from outside:
+//   TEST full KEEP LIE   -> takes all of the card but KEEP bytes; the lab then sees LIE more than there are
+//   TEST empty           -> gives it back
+//   TEST name OLD|NEW    -> gives a file another name
+//   TEST start           -> what the lab does when it starts, for a card that a power cut left
+static bool test(int fd, char *line) {
+    static const char all[] = "sd:/lab/all-%d";
+    char name[40], from[PATH_ROOM + 4] = "sd:", to[PATH_ROOM + 4] = "sd:";
+    unsigned long keep, lie;
+    struct statvfs card;
+    bool good = true;
+    if (sscanf(line, "TEST full %lu %lu", &keep, &lie) == 2) {
+        for (int i = 0; i < 16 && good && statvfs("sd:/", &card) == 0; i++) {
+            u64 left = (u64)card.f_bavail * card.f_frsize, take = left > keep + card.f_frsize ? left - keep - card.f_frsize : 0;
+            if (take < card.f_frsize) break;
+            snprintf(name, sizeof(name), all, i);
+            int file = open(name, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+            good = file >= 0 && lseek(file, take > 1u << 30 ? 1u << 30 : take, SEEK_SET) >= 0;
+            if (file >= 0) close(file);
+        }
+        room_lie = lie;
+    } else if (!strcmp(line, "TEST empty")) {
+        room_lie = 0;
+        for (int i = 0; i < 16; i++) { snprintf(name, sizeof(name), all, i); remove(name); }
+    } else if (!strcmp(line, "TEST start")) { good = patch_recover(); swap_recover(); }
+    else good = sscanf(line, "TEST name %255[^|]|%255[^\n]", from + 3, to + 3) == 2 && rename(from, to) == 0;
+    if (!good || statvfs("sd:/", &card) != 0) return refuse(fd, "the test cannot do that");
+    snprintf(name, sizeof(name), "OK %llu\n", (u64)card.f_bavail * card.f_frsize);
+    return say(fd, name);
+}
+#endif
 
 static void run(int fd, const char *path) {
     char disk[220];
@@ -427,6 +462,9 @@ static void serve(int fd) {
             dropped = say(fd, "OK\n");
             return;
         }
+#ifdef NDS_EMU
+        if (!strncmp(line, "TEST ", 5)) { if (!test(fd, line)) return; continue; }
+#endif
         u32 start = frames;
         bool ok;
         if (any_file(fd, line, &ok)) {
@@ -435,7 +473,8 @@ static void serve(int fd) {
             if (!ok) return;
             continue;
         }
-        if (strlen(line) < 5 || sscanf(line + 4, "%199s %lu", path, &size) < 1 || strncmp(path, "/lab/", 5) || strstr(path, "..")) {
+        if (strlen(line) < 5 || sscanf(line + 4, "%199s %lu", path, &size) < 1 || strncmp(path, "/lab/", 5) || strstr(path, "..") ||
+            (!strncmp(line, "PUT ", 4) && own_name(path))) {
             if (!say(fd, "NO bad request\n")) return;
             continue;
         }
@@ -550,6 +589,7 @@ int main(void) {
     mkdir("sd:/lab", 0777);
     struct stat st;
     if (!patch_recover()) remember("a file is still half changed: see /lab/patch.bin");
+    swap_recover();
     if (stat("sd:/lab/lab.log", &st) == 0 && st.st_size > 65536) remove("sd:/lab/lab.log");
     if (!Wifi_InitDefault(INIT_ONLY | WIFI_ATTEMPT_DSI_MODE)) give_up("Wi-Fi did not start");
     connect_wifi(frames);

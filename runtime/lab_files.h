@@ -9,9 +9,11 @@
 #include <fcntl.h>
 #include <malloc.h>
 #include <nds.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <unistd.h>
@@ -20,7 +22,10 @@
 
 #define PIECE (64 * 1024) // what one read or write of the card moves; whole and at round places is its fastest
 #define PART ".lab-part"
+#define OLD ".lab-old"
+#define HALF ".lab-new"
 #define PATCH "sd:/lab/patch.bin"
+#define SWAP "sd:/lab/swap.txt" // the file that is changing places, while it does
 #define PATH_ROOM 256
 
 #define NAME(out, path, end) snprintf(out, sizeof(out), "%s%s", path, end)
@@ -37,6 +42,35 @@ static bool good_path(const char *path) {
         if ((c[1] == '/' || !c[1]) && (*c == '/' || *c == '.' || *c == ' ')) return false;
     }
     return true;
+}
+
+// Names the lab keeps for itself: what has one may be removed or taken for a change that a power cut stopped.
+// FAT makes no difference between a and A.
+static bool own_name(const char *path) {
+    static const char *const files[] = {PATCH, SWAP}, *const ends[] = {PART, OLD, HALF};
+    for (u32 i = 0; i < 2; i++) {
+        size_t n = strlen(files[i] + 3); // without sd:
+        if (!strncasecmp(path, files[i] + 3, n) && (!path[n] || path[n] == '/')) return true;
+    }
+    for (u32 i = 0; i < 3; i++) {
+        size_t n = strlen(path), end = strlen(ends[i]);
+        if (n > end && !strcasecmp(path + n - end, ends[i])) return true;
+    }
+    return false;
+}
+
+#ifdef NDS_EMU
+static u32 room_lie; // tests/lab-emu: free bytes that the card says it has, and has not
+#else
+#define room_lie 0
+#endif
+static const char no_room[] = "no room on the card";
+// Whether a file of `from` bytes can have `size`, and `spare` stay free. A card that does not know says yes.
+static bool room_for(u32 from, u32 size, u32 spare) {
+    struct statvfs card;
+    if (size <= from || statvfs("sd:/", &card) != 0 || !card.f_frsize) return true;
+    u64 one = card.f_frsize, more = ((size + one - 1) / one - (from + one - 1) / one) * one;
+    return card.f_bavail * one + room_lie >= more + spare;
 }
 
 // ---- the card in a thread of its own, so that it works while the network does ----
@@ -93,31 +127,80 @@ static void belt_end(void) { while (belt.on) cothread_yield(); }
 // ---- the new one in the place of the old one ----
 
 // Neither FAT nor the library puts one file over another, so for a moment the old one has another name. Whoever
-// looks then finds no file, and never half of one.
+// looks then finds no file, and never half of one. SWAP says which file that is, for when the power goes there.
+static bool swap_begin(const char *path) {
+    char line[PATH_ROOM + 16];
+    int n = NAME(line, path, "\n"), file = open(SWAP, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    if (file < 0) return false;
+    bool good = write(file, line, n) == n;
+    return close(file) == 0 && good;
+}
 static const char *take_place(const char *path, const char *with, bool over) {
     char old[PATH_ROOM];
     struct stat st;
     bool there = file_there(path, &st);
     if (there && S_ISDIR(st.st_mode)) return "there is a folder with that name";
     if (there && !over) return "there is already a file with that name";
-    NAME(old, path, ".lab-old");
-    if (there) {
-        remove(old);
-        if (rename(path, old) != 0) return "cannot move the old file";
-    }
-    if (rename(with, path) != 0) {
-        if (there) rename(old, path);
-        return "cannot name the new file";
-    }
+    if (!there) return rename(with, path) == 0 ? NULL : "cannot name the new file";
+    NAME(old, path, OLD);
     remove(old);
-    return NULL;
+    const char *why = NULL;
+    if (!swap_begin(path)) why = "the card is full or refused a note";
+    else if (rename(path, old) != 0) why = "cannot move the old file";
+    else if (rename(with, path) != 0) {
+        rename(old, path);
+        why = "cannot name the new file";
+    } else remove(old);
+    if (file_there(path, &st)) remove(SWAP);
+    return why;
+}
+
+// A power cut inside a rename can leave both names with the same bytes. To remove one would take them from the other.
+static bool same_bytes(const char *a, const char *b) {
+    struct stat one, two;
+    return file_there(a, &one) && file_there(b, &two) && one.st_ino && one.st_ino == two.st_ino;
+}
+
+// Finishes what SWAP says: the new file was whole and checked before it was written.
+static void swap_recover(void) {
+    char path[PATH_ROOM + 16] = "", old[PATH_ROOM + 32], part[PATH_ROOM + 32];
+    struct stat st;
+    int file = open(SWAP, O_RDONLY);
+    if (file < 0) return;
+    int n = read(file, path, sizeof(path) - 1);
+    close(file);
+    if (n > 4 && path[n - 1] == '\n') {
+        path[n - 1] = 0;
+        NAME(old, path, OLD);
+        NAME(part, path, PART);
+        if (!strncmp(path, "sd:", 3) && good_path(path + 3)) {
+            if (file_there(part, &st) && !same_bytes(path, part)) {
+                remove(path);
+                rename(part, path);
+            }
+            if (!file_there(path, &st)) rename(old, path);
+            else if (!same_bytes(path, old)) remove(old);
+        }
+    }
+    remove(SWAP);
+}
+
+// A lab from before SWAP may have left a file with only its other name. That one is whole; what waits
+// beside it may not be, by now.
+static void old_back(const char *path) {
+    char old[PATH_ROOM + 32];
+    struct stat st;
+    NAME(old, path, OLD);
+    // SWAP would now take what comes next for whole
+    if (!file_there(path, &st) && file_there(old, &st) && rename(old, path) == 0) remove(SWAP);
 }
 
 // ---- patches ----
 
 typedef struct {
     char magic[8];
-    u32 in_place;           // 1 writes the pieces over the old file; 0 makes a new one of them all
+    u32 in_place;           // 1 writes the pieces over the old file; 0 makes a new one of them all. In PATCH
+                            // it is 2: this lab makes the file as long as it will be before it writes a piece
     u32 old_size, old_time; // what it is for
     u32 size, pieces, data; // of the new file, and where in the patch the new bytes start
     char path[PATH_ROOM];   // from the root of the card
@@ -131,7 +214,7 @@ static const char *patch_open(const char *name, Patch *p, Piece **pieces, int *f
     *file = open(name, O_RDONLY);
     if (*file < 0) return "no patch";
     if (read(*file, p, sizeof(*p)) != sizeof(*p) || memcmp(p->magic, PATCH_MAGIC, 8) || p->pieces > MOST_PIECES ||
-        !memchr(p->path, 0, sizeof(p->path)) || !good_path(p->path)) return "that is not a patch";
+        !memchr(p->path, 0, sizeof(p->path)) || !good_path(p->path) || own_name(p->path)) return "that is not a patch";
     u32 bytes = p->pieces * sizeof(Piece);
     *pieces = malloc(bytes + 1);
     if (!*pieces) return "out of memory";
@@ -166,10 +249,22 @@ static bool piece_move(const Piece *a, int from, int into, u8 *room, void (*prog
 }
 
 // The second half of a patch in place. PATH has the name `half` until it is whole again, and it can be done
-// again from the start.
+// again from the start. When the card has no room for a longer one, the old file is back as it was.
 static const char *patch_write(const Patch *p, const Piece *pieces, int patch, const char *path, const char *half, u8 *room, void (*progress)(u32)) {
+    struct stat st;
+    bool good = file_there(half, &st);
     int file = open(half, O_RDWR);
-    bool good = file >= 0;
+    if (good && file >= 0 && (u32)st.st_size < p->size) {
+        // On a full card lseek stops earlier, and only the second one tells
+        good = lseek(file, p->size, SEEK_SET) >= 0 && lseek(file, 0, SEEK_CUR) == (off_t)p->size && fsync(file) == 0;
+        if (!good) {
+            // ftruncate goes back to where it was, and past the end that makes the file longer again
+            bool fresh = p->in_place == 2, back = lseek(file, 0, SEEK_SET) == 0 && ftruncate(file, fresh ? p->old_size : (u32)st.st_size) == 0;
+            if (close(file) == 0 && back && fresh && rename(half, path) == 0) return no_room;
+            file = -1;
+        }
+    }
+    good = good && file >= 0;
     for (u32 i = 0; good && i < p->pieces; i++)
         good = lseek(file, pieces[i].to, SEEK_SET) == (off_t)pieces[i].to && piece_move(&pieces[i], patch, file, room, progress);
     good = good && ftruncate(file, p->size) == 0;
@@ -196,19 +291,29 @@ static const char *patch_apply(void (*progress)(u32)) {
         why = "the patch did not arrive well";
         for (u32 i = 0; i < p.pieces; i++) if (!piece_move(&pieces[i], patch, -1, room, progress)) goto end;
         close(patch);
-        NAME(other, path, ".lab-new");
+        patch = -1;
+        why = no_room;
+        if (!room_for(p.old_size, p.size, PIECE)) goto end;
+        NAME(other, path, HALF);
         why = "cannot start to change the file";
         remove(PATCH);
-        patch = -1;
+        p.in_place = 2;
+        int mark = open(waiting, O_WRONLY);
+        if (mark < 0) goto end;
+        bool marked = lseek(mark, offsetof(Patch, in_place), SEEK_SET) >= 0 && write(mark, &p.in_place, 4) == 4;
+        if (close(mark) != 0 || !marked) goto end;
         if (rename(waiting, PATCH) != 0 || (patch = open(PATCH, O_RDONLY)) < 0) goto end;
         if (rename(path, other) != 0) { close(patch); patch = -1; remove(PATCH); goto end; }
         why = patch_write(&p, pieces, patch, path, other, room, progress);
         close(patch);
         patch = -1;
-        if (!why) remove(PATCH);
+        if (!why || why == no_room) remove(PATCH);
         goto end;
     }
     NAME(other, path, PART);
+    remove(other);
+    why = no_room;
+    if (!room_for(0, p.size, PIECE)) goto end;
     why = "cannot write to the card";
     old = open(path, O_RDONLY);
     file = open(other, O_WRONLY | O_CREAT | O_TRUNC, 0666);
@@ -249,14 +354,15 @@ static bool patch_recover(void) {
     const char *why = patch_open(PATCH, &p, &pieces, &patch);
     if (!why) {
         NAME(path, "sd:", p.path);
-        NAME(half, path, ".lab-new");
+        NAME(half, path, HALF);
         // A whole one came since, or it is not known which is the file: the one with its name stays
-        if (file_there(path, &st)) remove(half);
+        if (file_there(path, &st)) { if (!same_bytes(path, half)) remove(half); }
         else if (file_there(half, &st)) why = room ? patch_write(&p, pieces, patch, path, half, room, no_progress) : "out of memory";
     }
     if (patch >= 0) close(patch);
     free(pieces);
     free(room);
-    if (!why) remove(PATCH);
-    return !why;
+    if (why && why != no_room) return false;
+    remove(PATCH);
+    return true;
 }

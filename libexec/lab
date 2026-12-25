@@ -257,7 +257,10 @@ sub upload {
         $from = $all if $have == $all && $there eq $sums;
         print "going on after ", size_of($from), "\n" if $from;
     }
-    want($s, "SEND $from $all $path");
+    my $may = ask($s, "SEND $from $all $path");
+    fail("there is no room on the card for the " . size_of($all - $from) . " of $path: nothing that was there changed")
+        if $may eq 'NO no room on the card';
+    fail("SEND $from $all $path: $may") unless $may =~ /^OK/;
     my $start = time;
     pour($s, $data, $from);
     my $answer = answer($s);
@@ -405,6 +408,8 @@ sub send_file {
     my %o = map { s/^--//r => 1 } @flags;
     fail("name the file on the card in full, from its root: /folder/name")
         if $path !~ m{^/[^\\:*?"<>|\x00-\x1f\x7f]+$} || $path =~ m{//|[/. ](?:/|$)} || length $path > 230;
+    fail("the lab keeps the name $path for itself")
+        if $path =~ m{^/lab/(?:patch\.bin|swap\.txt)(?:/|$)}i || $path =~ /.\.lab-(?:part|old|new)$/i;
     fail("$file: not a file") unless -f $file;
     fail("$file: larger than 2 GB") if -s $file >= 1 << 31;
     my $data = slurp($file);

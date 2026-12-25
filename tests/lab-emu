@@ -44,6 +44,16 @@ put("$tmp/card/folder/mine.txt", "do not lose this\n");
     put("$tmp/card/lab/patch.bin", $patch . "\0" x (65536 - length $patch) . $new);
     put("$tmp/card/folder/half.bin.lab-new", 'o' x 70000 . 'half' . 'o' x 129996);
 }
+# And one between the two names of a file that was replaced
+put("$tmp/card/folder/swap.bin.lab-old", 'the old one');
+put("$tmp/card/folder/swap.bin.lab-part", 'the new one, whole');
+put("$tmp/card/lab/swap.txt", "sd:/folder/swap.bin\n");
+# For the full card
+my $seed = 7;
+sub noise { my ($n) = @_; join '', map { $seed = ($seed * 1103515245 + 12345) & 0x7fffffff; pack('V', $seed) } 1 .. $n / 4 }
+my $block = noise(1 << 20);
+sub blocks { join '', map { my $k = pack 'N', $_ * 2654435761 % 4294967296; $block ^ ($k x (1 << 18)) } 1 .. $_[0] }
+put("$tmp/card/folder/k.bin", blocks(24));
 chdir "$tmp/rom" or die;
 {
     local $ENV{BLOOD_NDS_LAB_EMU} = 1;
@@ -87,11 +97,14 @@ my $emu = child(sub {
     open STDIN, '<', '/dev/null';
     open STDOUT, '>', "$tmp/log";
     open STDERR, '>&', \*STDOUT;
-    exec "$ENV{BLOOD_NDS_EMU}/bin/nds-emu", "$tmp/rom/lab.nds", "$tmp/out", 60 + $mb * 40, 'live', "$tmp/card" or die;
+    exec "$ENV{BLOOD_NDS_EMU}/bin/nds-emu", "$tmp/rom/lab.nds", "$tmp/out", 300 + $mb * 40, 'live', "$tmp/card" or die;
 });
 
+# Whoever stops answering ends the test, instead of holding it
+$SIG{ALRM} = sub { print "FAILED nothing for five minutes\n" . get("$tmp/log"); chdir '/'; exit 1 };
+alarm 300;
 my $bad = 0;
-sub check { my ($ok, $what, $said) = @_; print $ok ? "ok     $what\n" : "FAILED $what\n" . ($said // '') . get("$tmp/log"); $bad ||= !$ok }
+sub check { alarm 300; my ($ok, $what, $said) = @_; print $ok ? "ok     $what\n" : "FAILED $what\n" . ($said // '') . get("$tmp/log"); $bad ||= !$ok }
 # The tool's own words, how it ended, and the bytes the lab got
 sub run {
     unlink "$tmp/moved";
@@ -110,16 +123,36 @@ sub dial { my $s = IO::Socket::INET->new(PeerAddr => '127.0.0.1', PeerPort => 50
 sub ask { my ($s, $line) = @_; print $s "$line\n"; my $a = <$s> // ''; chomp $a; return $a }
 sub fetch { my ($path) = @_; my $s = dial(); my ($n) = ask($s, "GET $path") =~ /^OK (\d+)/ or return; my $data; read $s, $data, $n; return $data }
 
+# Whether the file on the card has these bytes and no others, by the lab's sums
+sub has {
+    my ($path, $data) = @_;
+    my $s = dial();
+    print $s "SUM 0 0 $path\n";
+    my ($size, $n) = (<$s> // '') =~ /^OK (\d+) (\d+)$/ or return 0;
+    return 0 if $size != length $data;
+    read $s, my $sums, $n * 48;
+    for my $i (0 .. $n - 1) { return 0 if substr($sums, $i * 48, 16) ne md5(substr $data, $i * 65536, 65536) }
+    return 1;
+}
+sub gone { my $s = dial(); return !grep { ask($s, "STAT $_") !~ /^NO no such file/ } @_ }
+# A new file, by the lab's own requests, and then with a name that they refuse
+sub place {
+    my ($path, $data, $name) = @_;
+    my $s = dial();
+    ask($s, "SEND 0 ${\ length $data} $path") eq 'OK' or die "$path: no SEND\n";
+    print $s $data;
+    <$s> eq "OK\n" or die "$path: not taken\n";
+    ask($s, "MOVE new ${\ length $data} $path") =~ /^OK/ or die "$path: no MOVE\n";
+    if (defined $name) { my $a = ask($s, "TEST name $path|$name"); $a =~ /^OK/ or die "$name: $a\n" }
+}
+sub test { my $s = dial(); return ask($s, "TEST @_") }
+
 my $found;
 for (1 .. 40) { ($found) = run('find', '127.0.0.1'); last if !$found; sleep 1 }
 check(!$found, 'the lab on an emulated DSi answers');
 if ($found) { chdir '/'; exit 1 }
 
-my $seed = 7;
-sub noise { my ($n) = @_; join '', map { $seed = ($seed * 1103515245 + 12345) & 0x7fffffff; pack('V', $seed) x 1 } 1 .. $n / 4 }
-my $block = noise(1 << 20);
-my $big = join '', map { my $k = pack 'N', $_ * 2654435761 % 4294967296; $block ^ ($k x (1 << 18)) } 1 .. $mb;
-$big .= 'the end';
+my $big = blocks($mb) . 'the end';
 put("$tmp/big", $big);
 my $path = '/folder/a big one.bin';
 
@@ -132,6 +165,8 @@ printf "       %.1f MB in %.1f s: %s", length($big) / 1048576, $took, $said =~ /
     check($is =~ /^OK ${\ length $big} \d+$/ && ask($s, "STAT $path.lab-part") =~ /^NO/, 'it has its size and leaves nothing else', "$is\n");
     check(ask($s, 'STAT /folder/half.bin') =~ /^OK 150000 / && ask($s, 'STAT /lab/patch.bin') =~ /^NO/ && ask($s, 'STAT /folder/half.bin.lab-new') =~ /^NO/,
         'a change that a power cut stopped is finished when the lab starts');
+    check(ask($s, 'STAT /folder/swap.bin') =~ /^OK 18 / && !grep({ ask($s, "STAT $_") !~ /^NO/ } '/folder/swap.bin.lab-old', '/folder/swap.bin.lab-part', '/lab/swap.txt'),
+        'and so is a file that was between two names');
     print $s "SUM 1 1 /folder/half.bin\n";
     my $a = <$s>;
     read $s, my $sum, 48;
@@ -141,7 +176,8 @@ printf "       %.1f MB in %.1f s: %s", length($big) / 1048576, $took, $said =~ /
     read $s, $sum, 48;
     check($sum eq md5("do not lose this\n") . "\0" x 32, 'a small file shows none of its bytes');
     for my $wrong ('STAT /folder/../lab/lab.log', 'STAT folder/mine.txt', 'STAT /folder/', 'STAT /nand:/x', 'SEND 0 5 /folder', 'SEND 65536 65537 /folder/none',
-        'SEND 0 5 /nowhere/x', 'SEND 0 4294967295 /folder/huge', 'MOVE new 5 /folder/none', 'MOVE maybe 5 /folder/none', 'APPLY', 'SUM 0 0 /folder', 'GET /folder/mine.txt') {
+        'SEND 0 5 /nowhere/x', 'SEND 0 4294967295 /folder/huge', 'MOVE new 5 /folder/none', 'MOVE maybe 5 /folder/none', 'APPLY', 'SUM 0 0 /folder', 'GET /folder/mine.txt',
+        'MOVE new 5 /lab/patch.bin', 'SEND 0 5 /LAB/Patch.bin', 'PUT /lab/patch.bin 5', 'FOLDER /lab/patch.bin/x', 'SEND 0 5 /lab/swap.txt', 'SEND 0 5 /folder/x.lab-old') {
         my $no = ask($s, $wrong);
         check($no =~ /^NO /, "$wrong: $no");
     }
@@ -159,6 +195,7 @@ check($code == 1 && $said =~ /no folder/, 'a folder that is not there is not mad
 ($code, $said) = send_it("$tmp/other", '/nowhere/deep/x.txt', '--mkdir');
 check($code == 0, 'unless asked', $said);
 ($code, $said) = send_it("$tmp/other", $_) , check($code == 1 && $said =~ /in full/, "refuses $_", $said) for 'folder/x', '/folder/', '/folder/../x';
+($code, $said) = send_it("$tmp/other", $_, '--replace') , check($code == 1 && $said =~ /keeps the name/, "refuses $_", $said) for '/lab/patch.bin', '/Lab/PATCH.bin', '/folder/x.lab-new';
 ($code, $said, $moved) = send_it("$tmp/big", $path, '--replace');
 check($code == 0 && $said =~ /already/ && $moved < 1000, 'nothing is sent when nothing changed', $said);
 
@@ -195,6 +232,77 @@ substr($new, 200000, 600000) = noise(600000);
 put("$tmp/big", $new);
 ($code, $said, $moved) = send_it("$tmp/big", '/folder/cut.bin', '--replace');
 check($code == 0 && $said =~ /break/ && $said =~ /read back/ && $moved < 1300000, "also in the middle of a change: $moved bytes", $said);
+
+# A card where the changes fit and the longer file does not
+{
+    my $k = '/folder/k.bin';
+    my @rest = ("$k.lab-new", "$k.lab-part", "$k.lab-old", '/lab/patch.bin', '/lab/patch.bin.lab-part');
+    my $old = blocks(24);
+    my $longer = $old . noise(4 << 20);
+    put("$tmp/longer", $longer);
+    my ($free) = (my $is = test('full 6500000 0')) =~ /^OK (\d+)/;
+    check($free && $free < 6600000 && $free > 6300000, "a card with $free bytes free", "$is\n");
+    my $was = do { my $s = dial(); ask($s, "STAT $k") };
+    ($code, $said) = send_it("$tmp/longer", $k, '--replace');
+    check($code == 1 && $said =~ /4\.\d MB of 28\.0 MB changed/ && $said =~ /the lab did not do it: NO no room on the card/ && $said =~ /there is no room on the card for the 28\.0 MB/, 'has no room for 4 MB more, and the tool says so', $said);
+    check($was eq do { my $s = dial(); ask($s, "STAT $k") } && has($k, $old) && gone(@rest), 'the old file has its name, date and bytes, and nothing is left');
+    # The card may be wrong about its room, and then the file does not get longer
+    test('full 6500000 100000000');
+    ($code, $said) = send_it("$tmp/longer", $k, '--replace');
+    check($code == 1 && $said =~ /the lab did not do it: NO no room on the card/, 'also when the card says that there is room', $said);
+    { my $s = dial(); ask($s, "DROPPART $k") }
+    check(has($k, $old) && gone(@rest), 'the old file is whole there too');
+    ($free) = test('full 6500000 0') =~ /^OK (\d+)/;
+    check($free && $free > 6300000, 'and the room it took is free again');
+
+    # What a power cut leaves of a change that makes a file longer, with and without room for it
+    my $piece = noise(8 << 20);
+    my $patch = sub {
+        my ($how) = @_;
+        my $head = pack('a8 V6 a256', 'LABPAT01', $how, 100000, 1, 65536 + length $piece, 1, 65536, '/folder/h.bin') . pack('V4', 65536, 65536, 0, 65536) . md5(substr $piece, 0, 65536);
+        return $head . "\0" x (65536 - length $head) . substr $piece, 0, 65536;
+    };
+    my $h = 'h' x 100000;
+    for my $how (2, 1) {
+        place('/folder/h1', $h, '/folder/h.bin.lab-new');
+        place('/folder/h2', $patch->($how), '/lab/patch.bin');
+        my $said = test('start');
+        if ($how == 2) { check($said =~ /^OK/ && has('/folder/h.bin', $h) && gone('/folder/h.bin.lab-new', '/lab/patch.bin'), 'without room, a start gives the old file back', "$said\n") }
+        else { check($said =~ /^NO/ && gone('/folder/h.bin') && has('/folder/h.bin.lab-new', $h), 'but not one that an older lab may have changed', "$said\n") }
+        test('name /folder/h.bin|/folder/h.old') if $how == 2;
+    }
+    test('empty');
+    test('start');
+    { my $s = dial(); check(ask($s, 'STAT /folder/h.bin') =~ /^OK ${\ (65536 + length $piece)} / && ask($s, 'STAT /lab/patch.bin') =~ /^NO/, 'which is finished when there is room') }
+    ($code, $said) = send_it("$tmp/longer", $k, '--replace');
+    check($code == 0 && $said =~ /4\.\d MB of 28\.0 MB changed/ && has($k, $longer) && gone(@rest), 'with room, the longer file takes the place of the old one', $said);
+}
+
+# Power cuts while a file takes the place of another, at each step
+{
+    my $w = '/folder/w.bin';
+    my $put = sub { my ($name, $data) = @_; place('/folder/w1', $data, $name) };
+    my $note = sub { $put->('/lab/swap.txt', "sd:$w\n") };
+    my @rest = ("$w.lab-old", "$w.lab-part", '/lab/swap.txt');
+    $note->(); $put->($w, 'old'); $put->("$w.lab-part", 'the new');
+    test('start');
+    check(has($w, 'the new') && gone(@rest), 'a cut before the old file moved');
+    $note->(); test("name $w|$w.lab-old"); $put->("$w.lab-part", 'a newer');
+    test('start');
+    check(has($w, 'a newer') && gone(@rest), 'a cut between the names');
+    $note->(); $put->("$w.lab-old", 'old');
+    test('start');
+    check(has($w, 'a newer') && gone(@rest), 'a cut before the old file went');
+    $note->(); test("name $w|$w.lab-old");
+    test('start');
+    check(has($w, 'a newer') && gone(@rest), 'without the new file, the old one is back');
+    # An older lab left no note
+    test("name $w|$w.lab-old"); $put->("$w.lab-part", 'perhaps half');
+    check(has($w, 'a newer') && gone("$w.lab-old"), 'and also without the note, when someone asks for it');
+    $put->('/lab/swap.txt', 'sd:/folder/w.b');
+    test('start');
+    check(has($w, 'a newer') && gone('/lab/swap.txt'), 'half a note does nothing');
+}
 
 # The requests of before
 {

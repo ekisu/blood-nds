@@ -292,6 +292,8 @@ blood-nds lab send pack.bin /mygame/pack.bin --replace   # writes over the one t
 - It shows how far and how fast it is, and reads back what it wrote to check it.
 - The file takes its name on the card only when all of it is there. Until then it is beside it, as `pack.bin.lab-part`. After a break the tool goes on from there by itself, and so does the same command later.
 - With `--replace` it sends only what changed, also when a change moved the rest of the file. If the rest stayed at its place, the lab writes the changes into the file on the card, which has another name (`.lab-new`) for that time; if the power goes then, the lab finishes the work when it next opens. If the rest moved, the lab makes a new file from the old one, so the card needs room for both.
+- When the card has no room, the tool says so, and the old file keeps its name and bytes. If the power goes while the new file takes the old one's place, the lab finishes that too when it next opens.
+- The lab keeps some names for itself: `/lab/patch.bin`, `/lab/swap.txt` and those that end in `.lab-part`, `.lab-new` or `.lab-old`. It refuses to put a file there.
 - The computer remembers what it sent, and trusts that while the file's size and time on the card are the same. `--check` reads the whole file instead.
 
 A lab from an older blood-nds takes files only in `/lab`, whole and without the check. `blood-nds lab update` brings the new one.
@@ -324,7 +326,7 @@ The rewrite edits text the compiler prints, so blood-nds accepts one Blood versi
 
 ## Tests
 
-`nix develop .#dev --command tests/run` tests the `nds` package, the examples and a new game, on this computer and in ROMs. `tests/selftest` does the same text, 64-bit, float and heap work on both and compares the results. `tests/lab-emu` runs the lab app on an emulated DSi and sends it files; `tests/lab-emu 50` does it with one of 50 MB. `tests/suite` then uses every service, checks that `nds.Fake` and `nds.Console.Emulated` keep the same rules, and `tests/suite/against-dsi` compares its pictures and times with those a real DSi left in `tests/suite/dsi`. For what an emulator lacks, such as WPA2, cameras and the microphone, run it on a DSi: `cd tests/suite && ../../bin/blood-nds lab run HOST`. It plays sounds and listens for them, so leave the volume up.
+`nix develop .#dev --command tests/run` tests the `nds` package, the examples and a new game, on this computer and in ROMs. `tests/selftest` does the same text, 64-bit, float and heap work on both and compares the results. `tests/lab-emu` runs the lab app on an emulated DSi and sends it files, also with the card full and as power cuts leave it; `tests/lab-emu 50` does it with one of 50 MB. `tests/suite` then uses every service, checks that `nds.Fake` and `nds.Console.Emulated` keep the same rules, and `tests/suite/against-dsi` compares its pictures and times with those a real DSi left in `tests/suite/dsi`. For what an emulator lacks, such as WPA2, cameras and the microphone, run it on a DSi: `cd tests/suite && ../../bin/blood-nds lab run HOST`. It plays sounds and listens for them, so leave the volume up.
 
 ## License
 
