@@ -85,6 +85,7 @@ sub tests {
     my $compiler = $list->{compiler_hash};
     my $choices = $list->{choices};
     return unless $list->{ok} && $list->{listing} && $list->{scope} eq 'Workspace' && $compiler =~ /^[0-9a-f]{64}$/
+        && $list->{source} eq 'Default' && length($list->{target})
         && $list->{head} =~ /^[0-9a-f]{64}$/ && $list->{head} eq $list->{evaluated}
         && ref $list->{exclusions} eq 'ARRAY' && !@{$list->{exclusions}}
         && ref $choices eq 'ARRAY' && @$choices && @$choices == $list->{listed} && @$choices == $list->{picked}
@@ -96,7 +97,10 @@ sub tests {
         return unless length($name) && $name !~ /[\0\r\n\t]/ && $cone =~ /^[0-9a-f]{64}$/;
         utf8::encode($name);
         return if exists $keys{$name};
-        $keys{$name} = sha256_hex(join "\0", $common, $compiler, $cone, $name);
+        # A different case range or time limit can change the result of the same code.
+        my @plan = @$test{qw(engine tier limit_ms first cases process tape fibers)};
+        return unless ref $test->{widths} eq 'ARRAY' && !grep { !defined } @plan;
+        $keys{$name} = sha256_hex(join "\0", $common, $compiler, $list->{target}, $cone, $name, @plan, @{$test->{widths}});
     }
     \%keys;
 }
