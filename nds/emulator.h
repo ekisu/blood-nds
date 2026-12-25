@@ -19,7 +19,7 @@ static bool verbose;       // say what the core says
 static int frame;          // frames the console has run
 static bool cut, news;     // whether the internet is cut off, and the core has yet to hear of it
 static bool dsi;           // the ROM has dsi = true
-static bool live;          // today's date and the internet, through this computer
+static bool live;          // today's date, and a card from a folder
 
 // ---- the core's settings ----
 
@@ -35,11 +35,13 @@ static const char *const options[][2] = {
     {"melonds_start_time_absolute_month", "1"}, {"melonds_start_time_absolute_day", "1"},
     {"melonds_start_time_absolute_hour", "12"}, {"melonds_start_time_absolute_minute", "0"},
     {"melonds_start_time_absolute_second", "0"},
+    // Its Wi-Fi is an open network, already in the console's settings, and goes through this computer.
+    {"melonds_network_mode", "indirect"}, {"melonds_firmware_wfc_dns", "10.64.64.2"},
 };
 
-// Its Wi-Fi is an open network, already in the console's settings.
+// What `emu live` changes.
 static const char *const live_options[][2] = {
-    {"melonds_start_time_mode", "real"}, {"melonds_network_mode", "indirect"}, {"melonds_firmware_wfc_dns", "10.64.64.2"},
+    {"melonds_start_time_mode", "real"},
     {"melonds_homebrew_sync_sdcard_to_host", "enabled"}, {"melonds_dsi_sdcard_sync_sdcard_to_host", "enabled"}, // or it does not read the folder of the card
     {"melonds_mic_input", "noise"}, {"melonds_mic_input_active", "always"}, // HTTPS makes its keys from it
 };
@@ -235,7 +237,7 @@ static const char *console_on(const char *core_path, const char *rom_path) {
     dsi = size > 0x12 && ((unsigned char *)rom)[0x12] == 3; // 2, for both consoles, runs on a DS
     frame = shots = 0;
     held = 0;
-    touching = false;
+    touching = cut = news = false;
     pixels = NULL;
     CORE(void (*)(void *), "set_environment")(on_environment);
     CORE(void (*)(void *), "set_video_refresh")(on_video);

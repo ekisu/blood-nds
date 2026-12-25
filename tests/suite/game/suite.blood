@@ -424,7 +424,7 @@ priv fn storage() needs { nds.Game, nds.Device, Tally } {
         .Some(f) => { check("open in the ROM", nds.Files.read_at(f, 9u32, mut word) == 3u32 && word[0..3].to_vec() == b"ROM".to_vec()); nds.Files.close(move f) }
         .None => check("open in the ROM", false),
     }
-    check("list in the ROM", nds.Files.list("nitro:/words") == [nds.Entry { name: "hello.txt", folder: false }])
+    check("list in the ROM", nds.Files.list("nitro:/words") == [nds.Entry { name: "hello.txt", folder: false, size: 13u32 }])
     let _ = nds.Files.make_folder("/blood-suite")
     if !nds.Files.write("/blood-suite/a.txt", b"hello ") {
         if nds.Machine.is_dsi() { check("card", false) } else { nds.Log.line("no card") }
@@ -442,7 +442,9 @@ priv fn storage() needs { nds.Game, nds.Device, Tally } {
         }
         .None => check("open", false),
     }
-    check("list", nds.Files.list("/blood-suite") == [nds.Entry { name: "a.txt", folder: false }])
+    let found = nds.Files.list("/blood-suite")
+    // The card's date is the console's, give or take the two seconds FAT counts in.
+    check("list", found.len() == 1 && found[0].name == "a.txt" && found[0].size == 10u32 && (found[0].changed ?? nds.Clock.now()).year == t.year)
     check("missing", nds.Files.read("/blood-suite/b.txt") is .None)
     let big: Vec<u8> = Vec.filled<u8>(200000, 7u8)
     let start = nds.Clock.micros()
@@ -451,8 +453,31 @@ priv fn storage() needs { nds.Game, nds.Device, Tally } {
     let back = nds.Files.read("/blood-suite/big.bin") ?? Vec.new()
     check("200 KB there and back", wrote && back == big)
     nds.Log.line("us write ${middle - start} read ${nds.Clock.micros() - middle}")
+    let counted = 0u32
+    while nds.Files.room() is .None && counted < 600u32 { let _ = nds.Frame.next(); counted += 1u32 }
+    let free = nds.Files.room() ?? 0
+    nds.Log.line("free ${free / 1024} KB after $counted frames")
+    check("free space", free > 0)
+    check("count", nds.Files.count("/").to_u64() == nds.Files.list("/").len())
+    pieces_of_folders()
+    let copying = nds.Files.copy("/blood-suite/big.bin", "/blood-suite/twin.bin")
+    let frames = 0u32
+    while frames < 600u32 && nds.Files.copied() is .Some(p) && p.state == .Moving { let _ = nds.Frame.next(); frames += 1u32 }
+    check("copy in the background", copying && nds.Files.copied() is .Some(p) && p.state == .Done && nds.Files.read("/blood-suite/twin.bin") == .Some(big.clone()) && nds.Files.remove("/blood-suite/twin.bin"))
+    nds.Log.line("frames copying $frames")
     check("remove", nds.Files.remove("/blood-suite/a.txt") && nds.Files.remove("/blood-suite/big.bin") && nds.Files.remove("/blood-suite"))
     check("save", nds.Save.write(b"kept") && nds.Save.read() == b"kept".to_vec())
+}
+
+priv fn pieces_of_folders() needs { nds.Game, nds.Device, Tally } {
+    let pieces: Vec<nds.Entry> = Vec.new()
+    let list = nds.Files.start_list("/blood-suite") ?? 0u32
+    let whole = nds.Files.list("/blood-suite")
+    while true { let part = nds.Files.list_on(list, 1u32) ?? Vec.new(); for e in part { pieces.push(e.clone()) }; if part.is_empty() { break } }
+    check("list in pieces", !whole.is_empty() && pieces == whole && nds.Files.list_on(list, 1u32) is .None && nds.Files.start_list("/blood-none") is .None)
+    let _ = nds.Files.write("/blood-suite/a long name.txt", b"x")
+    check("short name", nds.Files.short_name("/blood-suite/a long name.txt") == .Some("ALONGN~1.TXT") && nds.Files.size("/blood-suite/ALONGN~1.TXT") == .Some(1) && nds.Files.short_name("/blood-none") is .None)
+    let _ = nds.Files.remove("/blood-suite/a long name.txt")
 }
 
 /// The picture is not kept: only whether the camera gave one.
@@ -530,9 +555,12 @@ priv fn network() needs { nds.Game, nds.Device, Tally } {
     check("http refuses a line break", nds.Net.get_with("http://example.com/", [nds.Header { name: "X", value: "a\r\nY: b" }]) is .None && nds.Net.problem().starts_with("a header"))
     check("http missing host", nds.Net.get("http://nothing.invalid/") is .None)
     secure()
-    match nds.Net.open("example.com", 80u32) {
+    match nds.Net.open_soon("example.com", 80u32, 10u32) {
         .Some(c) => {
-            let _ = nds.Net.send(c, b"HEAD / HTTP/1.0\r\nHost: example.com\r\n\r\n")
+            let waited = 0u32
+            while waited < 1200u32 && nds.Net.progress(c) is .Some(p) && p.state == .Moving { let _ = nds.Frame.next(); waited += 1u32 }
+            check("opens in the background", waited > 0u32 && nds.Net.progress(c) is .Some(p) && p.state == .Done)
+            let _ = nds.Net.send_some(c, b"HEAD / HTTP/1.0\r\nHost: example.com\r\n\r\n")
             let got: Vec<u8> = Vec.new()
             for _ in 0u32..600u32 {
                 match nds.Net.receive(c) { .Some(part) => { for b in part { got.push(b) } }, .None => { break } }

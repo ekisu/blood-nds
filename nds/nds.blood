@@ -343,9 +343,22 @@ pub service Save {
     fn write(data: [u8]) -> bool;
 }
 
-/// A name in a folder.
+/// A file or a folder.
 @derive(Eq)
-pub struct Entry { pub name: str, pub folder: bool }
+pub struct Entry {
+    pub name: str
+    pub folder: bool
+    /// In bytes; 0 for a folder.
+    pub size: u32 = 0u32
+    /// When it last changed. Nothing at `nitro:/`.
+    pub changed: Option<Time> = Option.None
+}
+/// The last name of a path; empty for `/`.
+pub fn last_name(path: str) -> str {
+    let last = ""
+    for part in path.split("/") { if !part.is_empty() { last = part.clone() } }
+    last
+}
 
 /// A file that stays open, from [[nds.Files.open]]. Forgetting to close it, or using it later, does not
 /// compile.
@@ -370,9 +383,39 @@ pub service Files {
     /// Whether the file now holds `data` and nothing else.
     fn write(path: str, data: [u8]) -> bool;
     fn append(path: str, data: [u8]) -> bool;
+    /// Remove a file or an empty folder.
     fn remove(path: str) -> bool;
     fn make_folder(path: str) -> bool;
     fn list(path: str) -> Vec<Entry>;
+    /// How many files and folders a folder has. Faster than [[nds.Files.list]].
+    fn count(path: str) -> u32;
+    /// Begin to read a folder in pieces, as thousands of files take longer than a frame. The answer is a
+    /// number for [[nds.Files.list_on]], or nothing when there is no such folder.
+    fn start_list(path: str) -> Option<u32>;
+    /// The next files and folders, up to `most`. Fewer than that were the last ones, and the list is over.
+    /// Nothing means that it is not open any more: only 23 are at once, and the oldest leaves for a new one.
+    fn list_on(list: u32, most: u32) -> Option<Vec<Entry>>;
+    /// Give up a list before its end.
+    fn stop_list(list: u32);
+    /// The short name by which FAT also finds what is at `path`, such as `LONGNA~1.TXT`. Nothing when there
+    /// is no file, or no other name.
+    fn short_name(path: str) -> Option<str>;
+    /// What is at `path`, or nothing.
+    fn about(path: str) -> Option<Entry>;
+    /// Give a file or folder another path on the card. A name in use is not replaced, and a folder
+    /// does not go inside itself.
+    fn rename(from: str, to: str) -> bool;
+    fn set_changed(path: str, time: Time) -> bool;
+    /// Copy a file while the program does other things. It says no when `to` exists or another copy
+    /// is going. Ask [[nds.Files.copied]] when it is done, and leave both files alone until then.
+    fn copy(from: str, to: str) -> bool;
+    /// How the last copy is doing.
+    fn copied() -> Option<Progress>;
+    /// End the copy that is going. What it wrote so far stays at `to`.
+    fn stop_copy();
+    /// The free bytes of the card. Some cards have to be counted first, for up to a few seconds and in
+    /// the background: ask again while the answer is nothing.
+    fn room() -> Option<u64>;
 }
 
 // ---- the console ----
@@ -458,12 +501,39 @@ priv fn header_lines(headers: [Header]) -> str {
     lines
 }
 
+/// Where [[nds.Net.receive_file]] puts what arrives.
+@derive(Copy, Eq)
+pub enum Place {
+    /// In a new file, over the one that was there.
+    New
+    /// From this byte of the file on; what it had after that is dropped.
+    From(u32)
+    /// After the last byte.
+    End
+}
+/// How something in the background is doing: a file on its way, or a connection that opens.
+@derive(Copy, Eq)
+pub struct Progress { pub bytes: u32, pub state: Travel }
+@derive(Copy, Eq)
+pub enum Travel {
+    Moving
+    Done
+    /// The other side is gone, or the file cannot be read.
+    Broken
+    /// The card is full, or refused the file.
+    Full
+}
+
 /// The internet, through the networks saved in the console's settings. A DS joins open and WEP
 /// networks; a DSi also WPA2. HTTPS and [[nds.Net.open_secure]] need `https = true` in the game's
 /// `nds.toml`, and the right date on the console.
 pub service Net {
     /// Try the saved networks for up to `seconds`.
     fn connect(seconds: u32) -> bool;
+    /// The same while the program does other things. [[nds.Net.online]] says when it worked, and
+    /// [[nds.Net.joining]] whether it is still trying.
+    fn join(seconds: u32);
+    fn joining() -> bool;
     /// Whether the network still answers. After a loss it takes up to 40 seconds of frames to say so;
     /// [[nds.Net.connect]] then joins again.
     fn online() -> bool;
@@ -482,20 +552,46 @@ pub service Net {
     fn post(url: str, body: [u8]) -> Option<Reply>;
     /// The same with headers of your own, under the rules of [[nds.Net.get_with]].
     fn post_with(url: str, headers: [Header], body: [u8]) -> Option<Reply>;
-    /// Open a TCP connection. Up to 7 at once.
+    /// Open a TCP connection. Up to 7 at once, or 19 with `dsi = true`.
     fn open(host: str, port: u32) -> Option<u32>;
     /// The same through TLS, once the host has proved who it is.
     fn open_secure(host: str, port: u32) -> Option<u32>;
-    /// Why the last `get`, `post` or `open` failed, in English; empty when it worked.
+    /// Open a TCP connection while the program does other things, for up to `seconds` and the time to
+    /// find the host's address. [[nds.Net.progress]] says when it is `Done`; until then, the
+    /// connection can only be closed.
+    fn open_soon(host: str, port: u32, seconds: u32) -> Option<u32>;
+    /// Why the last `get`, `post` or `open` failed, or what [[nds.Net.progress]] last called
+    /// `Broken` or `Full`, in English; empty when it worked.
     fn problem() -> str;
+    /// Send all of it. It waits while the other side takes no more, for up to 10 seconds each time.
     fn send(connection: u32, data: [u8]) -> bool;
+    /// Send what the network takes now, without waiting: how many bytes, maybe 0; `.None` once the
+    /// connection is gone. Keep the rest for a later frame. Through TLS it is [[nds.Net.send]].
+    fn send_some(connection: u32, data: [u8]) -> Option<u32>;
     /// What has arrived, maybe nothing yet; `.None` once the other side has closed.
     fn receive(connection: u32) -> Option<Vec<u8>>;
     fn close(connection: u32);
-    /// Accept connections on `port`.
+    /// Accept connections on `port`. Up to 4 ports at once, or 8 with `dsi = true`.
     fn listen(port: u32) -> bool;
-    /// The next waiting connection.
+    fn stop_listening(port: u32);
+    /// The next waiting connection, on any port.
     fn accept() -> Option<u32>;
+    /// The next one on `port`.
+    fn accept_from(port: u32) -> Option<u32>;
+    /// The address of the other side.
+    fn peer(connection: u32) -> str;
+    /// Send a file of [[nds.Files]] from byte `start` on while the program does other things: the
+    /// fastest way. Ask [[nds.Net.progress]] when it is done, and leave the connection and the file
+    /// alone until then; closing the connection stops it. Not through TLS.
+    fn send_file(connection: u32, path: str, start: u32) -> bool;
+    /// The same the other way: all that arrives until the other side closes goes to the file. Once
+    /// [[nds.Net.close]] returns, nothing more is written.
+    fn receive_file(connection: u32, path: str, place: Place) -> bool;
+    /// How the connection's last file is doing, or its opening.
+    fn progress(connection: u32) -> Option<Progress>;
+    /// Rest until something arrives, someone knocks or a file is done, and return true; or until
+    /// just before the next frame, and return false. For answering at once between two frames.
+    fn wait() -> bool;
 }
 
 /// Notes for whoever is developing: they show in `blood-nds emu run`, `blood-nds lab run` and melonDS's terminal.

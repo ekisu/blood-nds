@@ -187,14 +187,19 @@ _Noreturn void nds_trap(const Trap *t) {
     stop(trap_names[kind], where);
 }
 
-// ---- the stack ----
+// ---- the stacks ----
+
+// Going past the end of a stack writes over other data without a word, so what is free is marked. The marks
+// tell how deep it has been, and the last ones are looked at to stop the program when it went too far.
+static bool overflowed(const vu32 *end) {
+    for (int i = 0; i < 8; i++) if (end[i] != UNTOUCHED) return true;
+    return false;
+}
 
 // The program's stack is what is left of the 16 KB of fast memory, 11.4 KB, and goes on below it in SPILL
 // bytes of main memory. Those are the last ones malloc would give out, on a DS and on a DSi, so main takes
 // them from it first. They are slower, and on a DS they have no cache. With NDS_STACK_KB the program has a
-// stack of its own instead, all in main memory.
-// Going past the end writes over other data without a word, so what is free is marked. The marks tell how
-// deep the program has been, and the last ones are looked at in every frame.
+// stack of its own instead, all in main memory. It is looked at in every frame.
 extern u32 __sp_usr[];
 #ifdef NDS_STACK_KB
 #define STACK_END ((u32 *)(__heap_base + HEAP_BYTES))
@@ -220,7 +225,28 @@ u32 nds_stack_used(void) {
     return (u32)STACK_TOP - (u32)at;
 }
 static void check_stack(void) {
-    for (int i = 0; i < 8; i++) if (((vu32 *)STACK_END)[i] != UNTOUCHED) stop("stack overflow", "in this frame or before:\n keep less in locals, or mark\n big parts @inline(never)");
+    if (overflowed(STACK_END)) stop("stack overflow", "in this frame or before:\n keep less in locals, mark big\n parts @inline(never), or set a\n larger stack_kb in nds.toml");
+}
+// For a thread of `size` bytes, the first thing it does. The bytes above it are taken for used.
+u32 *thread_paint(u32 size) {
+    u32 here = (u32)__builtin_frame_address(0);
+    u32 *low = (u32 *)((here - size + 512) & ~3);
+    for (vu32 *p = low; p < (vu32 *)(here - 256); p++) *p = UNTOUCHED;
+    return low;
+}
+// The last thing it does. `most` is the most any of its kind has used.
+void thread_check(const char *name, const u32 *low, u32 size, u32 *most) {
+    if (overflowed(low)) stop("stack overflow, in the runtime", name);
+    u32 spare = 0;
+    while (spare < size / 4 && low[spare] == UNTOUCHED) spare++;
+    u32 used = size - spare * 4;
+    if (used <= *most) return;
+    *most = used;
+#if defined(NDS_EMU) || defined(NDS_LAB)
+    char how[64];
+    snprintf(how, sizeof(how), "stack of %s: used %lu of %lu", name, used, size);
+    nds_log((const u8 *)how, strlen(how));
+#endif
 }
 
 // ---- frame and controls ----
@@ -313,8 +339,18 @@ int main(int argc, char **argv) {
     char how[32];
     snprintf(how, sizeof(how), "end: %d", code);
     finish(how, false, code);
+#ifndef NDS_EMU
+    // Back to the loader that opened this, or to the console's menu.
+    if (code == 0) exit(0);
+#endif
     snprintf(how, sizeof(how), "program ended (%d)", code);
-    text_put(TOP, 22, 1, how, strlen(how));
+    if (!ui_frame) text_put(TOP, 22, 1, how, strlen(how));
+    else if (code != 0) { // a screen of points has no letters of the console
+        crash_screen();
+        printf("\n %s", how);
+        fflush(stdout);
+        while (1) swiWaitForVBlank();
+    }
     while (1) nds_frame();
 }
 

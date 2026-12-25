@@ -191,8 +191,12 @@ for my $path (files("$src/fonts", 'ttf|otf')) {
     for my $size (grep { length } split /_/, $sizes) {
         $size >= 6 && $size <= 96 or fail("$path: a font size goes from 6 to 96");
         my @glyphs = ('n n', map { my $c = chr; $c eq '%' ? '%%' : $c eq '\\' ? '\\\\' : $c eq '@' ? '\\@' : $c } 33 .. 126);
-        my @draw = ('magick', '-background', 'black', '-fill', 'white', '-font', $path, '-pointsize', $size, map({ "label:$_" } @glyphs, 'nn'), '-depth', '8');
-        open my $p, '-|', @draw, '-format', '%w %h\n', 'info:-' or fail("$path: $!");
+        my @pen = ('magick', '-background', 'black', '-fill', 'white', '-font', $path, '-pointsize', $size);
+        my @draw = (@pen, map({ "label:$_" } @glyphs, 'nn'), '-depth', '8');
+        open my $p, '-|', @pen, map({ "label:$_$_" } @glyphs[1 .. 94]), '-format', '%w\n', 'info:-' or fail("$path: $!");
+        chomp(my @twice = (0, <$p>));
+        close $p && @twice == 95 or fail("$path: not a font ImageMagick can read");
+        open $p, '-|', @draw, '-format', '%w %h\n', 'info:-' or fail("$path: $!");
         my @boxes = map { [split] } <$p>;
         close $p && @boxes == 96 or fail("$path: not a font ImageMagick can read");
         open $p, '-|', @draw, 'gray:-' or fail("$path: $!");
@@ -217,21 +221,28 @@ for my $path (files("$src/fonts", 'ttf|otf')) {
             }
         }
         $top < $bottom or fail("$path: size $size draws nothing");
-        my (@data, @at, @wide);
+        my (@data, @at, @wide, @cell);
         for (@cells[0 .. 94]) {
             my ($w, $h, $gray) = @$_;
             push @at, scalar @data;
-            push @wide, $w;
+            # A label is a pixel or so wider than its letters: keep only what the letter draws or moves the pen by
+            my $step = @wide ? $twice[@wide] - $w : $w;
+            my $ink = 0;
+            for my $y (0 .. $h - 1) { substr($gray, $y * $w, $w) =~ /^(.*[\x40-\xFF])/s and length $1 > $ink and $ink = length $1 }
+            my $keep = $step > $ink ? $step : $ink;
+            $keep = $w if $keep > $w || $keep < 1;
+            push @wide, $step < 1 ? $keep : $step;
+            push @cell, $keep;
             for my $y ($top .. $bottom - 1) {
                 my @row = $y < $h ? map { int($_ / 64) } unpack 'C*', substr $gray, $y * $w, $w : (0) x $w;
-                for (my $x = 0; $x < $w; $x += 4) { my $v = 0; for my $k (0 .. 3) { $v |= ($row[$x + $k] // 0) << 2 * $k } push @data, $v }
+                for (my $x = 0; $x < $keep; $x += 4) { my $v = 0; for my $k (0 .. 3) { $v |= ($row[$x + $k] // 0) << 2 * $k } push @data, $v }
             }
         }
         my $tall = $bottom - $top;
         (my $file = $path) =~ s{^\Q$src\E/}{};
         $blood .= "\n/// assets/$file at $size pixels\npub const FONT_" . uc("${face}_$size") . ": nds.Font = nds.Font {\n    id: ${id}u32, tall: ${tall}i32, base: " . ($base - $top) . "i32\n    wide: [" . join(', ', map { "${_}u8" } @wide) . "]\n}\n";
-        push @c, "static const u8 font_$id\[] = {\n" . table(32, '%d', @data) . "}, font_wide_$id\[] = {" . join(',', @wide) . "};\nstatic const u32 font_at_$id\[] = {" . join(',', @at) . "};\n";
-        push @rows, "    {$tall, font_$id, font_wide_$id, font_at_$id}, // ${face}_$size";
+        push @c, "static const u8 font_$id\[] = {\n" . table(32, '%d', @data) . "}, font_wide_$id\[] = {" . join(',', @wide) . "}, font_cell_$id\[] = {" . join(',', @cell) . "};\nstatic const u32 font_at_$id\[] = {" . join(',', @at) . "};\n";
+        push @rows, "    {$tall, font_$id, font_wide_$id, font_cell_$id, font_at_$id}, // ${face}_$size";
         $id++;
     }
 }

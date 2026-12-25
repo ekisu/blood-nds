@@ -14,7 +14,9 @@
 typedef struct { u16 w, h; s16 palette; const void *pixels; } NdsImage; // palette -1: 16-bit pixels
 typedef struct { u16 w, h, tile_count, palette_count; const u32 *tiles; const u16 *palettes, *map; const u8 *pixels; } NdsBackground; // tiles and a map, or pixels when it has too many colors for that
 typedef struct { u16 w, h; const u16 *pixels, *colors; u32 count; } NdsTexture; // a palette of 4, 16 or 256, or none and 16-bit pixels
-typedef struct { u32 tall; const u8 *pixels, *wide; const u32 *at; } NdsFont; // ASCII 32 to 126; 2 bits a pixel, rows start on a byte
+// ASCII 32 to 126; 2 bits a pixel, rows start on a byte. wide moves the pen; cell is how many columns the
+// letter has, more when it reaches over the next one.
+typedef struct { u32 tall; const u8 *pixels, *wide, *cell; const u32 *at; } NdsFont;
 typedef struct { u32 scale; const u32 *list; } NdsModel; // graphics commands, after how many words they take
 
 extern const u32 nds_image_count, nds_sprite_palette_count, nds_background_count, nds_texture_count, nds_font_count, nds_model_count;
@@ -36,6 +38,14 @@ bool rom_ready(void);
 
 _Noreturn void stop(const char *why, const char *where);
 bool card_ready(void);
+// A thread calls the first when it begins and the second before it ends; `most` is a static of its own.
+u32 *thread_paint(u32 size);
+void thread_check(const char *name, const u32 *low, u32 size, u32 *most);
+u32 frame_count(void); // screens drawn by the console, not by the program
+int file_open(const char *path, u32 len, int how); // as open(), with a path of nds.Files
+u32 file_seek(int fd, u32 at, int how); // as lseek(), up to 4 GB
+enum { MOVES = 1, MOVED, MOVE_BROKE, MOVE_FULL }; // nds.Travel: how something in the background is doing
+#define CARD_FULL "the card is full, or refused the file"
 void alive(void); // long waits call this, so the lab does not take them for a hang
 void video_init(void);
 void video_frame(void);

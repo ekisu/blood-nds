@@ -8,3 +8,4 @@ entry = "game.main"
 heap_kb = 2048
 # Let nds.Net use https:// addresses. It makes the ROM bigger.
 https = false
+# There are also dsi, ui, stack_kb and test_heap_kb: see the README of blood-nds.

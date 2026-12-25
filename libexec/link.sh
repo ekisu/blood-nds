@@ -21,9 +21,11 @@ if [ "$1" != lab ] && [ -n "${BLOOD_NDS_TLS:-}" ]; then
   https="-DNDS_HTTPS -I$BLOOD_NDS_TLS/include -DMBEDTLS_USER_CONFIG_FILE=\"mbedtls_nds.h\""
 fi
 specs=ds_arm9 pack=
-if [ -n "${BLOOD_NDS_DSI:-}" ]; then specs=dsi_arm9 pack="-uc 3"; fi # 15 MB of memory, and only a DSi opens it
-# The lab, always on a DSi, moves large files: it has the DSWifi of nix/dswifi.nix.
-if [ "$1" = lab ]; then specs=dsi_arm9 pack="-uc 3" wifi=$BLOOD_NDS_WIFI arm7=$BLOOD_NDS_WIFI/arm7.elf; fi
+# A DSi has memory for the larger DSWifi of nix/dswifi.nix. The lab, always on a DSi, has it too.
+if [ "$1" = lab ] || [ -n "${BLOOD_NDS_DSI:-}" ]; then
+  # 15 MB of memory, and only a DSi opens it
+  specs=dsi_arm9 pack="-uc 3" wifi=$BLOOD_NDS_WIFI arm7=$BLOOD_NDS_WIFI/arm7.elf
+fi
 # What nitro:/ has: the game's files and what gen/ puts there.
 dirs=
 if [ "$1" != lab ]; then for d in "${BLOOD_NDS_ASSETS:-../assets}/files" gen/rom; do [ ! -d "$d" ] || dirs="$dirs $d"; done; fi

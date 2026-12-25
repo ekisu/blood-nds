@@ -479,7 +479,9 @@ static void start_rows(int s) {
     REG_DMA_DEST(channel) = (u32)offset;
     REG_DMA_CR(channel) = DMA_ENABLE | DMA_REPEAT | DMA_32_BIT | DMA_START_HBL | DMA_DST_RESET | 4;
 }
-void video_vblank(void) { start_rows(TOP); start_rows(BOTTOM); }
+static vu32 screens;
+u32 frame_count(void) { return screens; }
+void video_vblank(void) { screens++; start_rows(TOP); start_rows(BOTTOM); }
 
 static void rows_frame(int s) {
     bool bends = false;

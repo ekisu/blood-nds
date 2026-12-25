@@ -24,3 +24,9 @@ A test that passed runs again only when code it reaches changes. `cached=N` on t
 A `BLOOD_*` environment variable whose value changes between runs empties the whole cache, so give yours another prefix.
 
 Tests that must run every time should be short: `blood-nds test --slowest 10` shows which are not.
+
+## Beyond tests
+
+- `blood-nds emu run 10 script.txt` plays the game without a window, with keys, stylus, screenshots and moments without a network; `emu live CARD` does it at a console's pace, with a folder as the card.
+- "stack overflow": keep less in locals and mark big parts `@inline(never)`; or set `stack_kb` in `nds.toml`, slower memory.
+- blood-nds's README has the settings, the script's lines and what the emulator cannot tell.

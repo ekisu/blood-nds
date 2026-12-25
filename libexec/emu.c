@@ -8,6 +8,7 @@
 #define _GNU_SOURCE
 #include "emulator.h"
 
+#include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
 #include <signal.h>
@@ -27,8 +28,10 @@ static int said; // standard output, which the core would also print to
 static volatile sig_atomic_t stopped;
 static void stop(int sig) { stopped = sig; }
 
+static void begin_steps(const char *line);
 static void game_said(const char *line) {
-    dprintf(said, "%s\n", line);
+    begin_steps(line);
+    if (dprintf(said, "%s\n", line) < 0 && errno == EPIPE) stopped = SIGPIPE; // nobody reads any more
     if (log_file) fprintf(log_file, "%s\n", line);
 }
 static void save_as(const char *kind, int number) {
@@ -42,28 +45,32 @@ static void keep_shot(int number) { save_as("shot", number); }
 // ---- scripts ----
 
 static const char *const key_names[12] = {"A", "B", "SELECT", "START", "RIGHT", "LEFT", "UP", "DOWN", "R", "L", "X", "Y"};
-typedef struct { int from, to, x, y; uint32_t keys; bool shot; } Step;
+typedef struct { int from, to, length, x, y; uint32_t keys; bool shot, offline; char after[64]; } Step;
 static Step steps[1024];
 static int step_count;
+static bool net_off; // `net off`, until `net on`
 
-// Read `KEY FRAMES`, `touch X Y FRAMES` or `shot`.
+// Read `KEY FRAMES`, `touch X Y FRAMES`, `offline FRAMES`, when nothing on the network answers, or `shot`.
 static bool read_step(const char *line, Step *s) {
     char what[16];
-    int at = 0, length = 0;
+    int at = 0;
+    s->length = 0;
     bool good = sscanf(line, "%15s %n", what, &at) == 1;
     if (good && !strcasecmp(what, "shot")) s->shot = true;
     else if (good && !strcasecmp(what, "touch"))
-        good = sscanf(line + at, "%d %d %d", &s->x, &s->y, &length) == 3 && s->x >= 0 && s->x < 256 && s->y >= 0 && s->y < 192;
+        good = sscanf(line + at, "%d %d %d", &s->x, &s->y, &s->length) == 3 && s->x >= 0 && s->x < 256 && s->y >= 0 && s->y < 192;
     else if (good) {
-        good = sscanf(line + at, "%d", &length) == 1;
+        good = sscanf(line + at, "%d", &s->length) == 1;
         for (int i = 0; i < 12; i++) if (!strcasecmp(what, key_names[i])) s->keys = 1u << i;
-        good = good && s->keys;
+        s->offline = !strcasecmp(what, "offline");
+        good = good && (s->keys || s->offline);
     }
-    s->to = s->from + length;
+    s->to = s->from + s->length;
     return good;
 }
 
-// A script has one step per line, after the frame it starts in.
+// A script has one step per line, after the frame it starts in. Instead of the frame, `"WORDS"` waits
+// for the game to write that line in its log, each time it does.
 static bool read_script(const char *path) {
     FILE *f = fopen(path, "r");
     if (!f) { fprintf(stderr, "nds-emu: cannot read %s\n", path); return false; }
@@ -73,22 +80,36 @@ static bool read_script(const char *path) {
         Step s = {.x = -1};
         int at = 0;
         if (line[strspn(line, " \t\r")] == 0) continue;
-        if (sscanf(line, "%d %n", &s.from, &at) != 1 || step_count == 1024 || !read_step(line + at, &s)) { fprintf(stderr, "nds-emu: %s:%d: want FRAME KEY FRAMES, FRAME touch X Y FRAMES or FRAME shot\n", path, n); fclose(f); return false; }
+        bool good = true;
+        if (sscanf(line, " \"%63[^\"]\" %n", s.after, &at) == 1 && at) s.from = -1;
+        else good = sscanf(line, "%d %n", &s.from, &at) == 1;
+        if (!good || step_count == 1024 || !read_step(line + at, &s)) { fprintf(stderr, "nds-emu: %s:%d: want FRAME KEY FRAMES, FRAME touch X Y FRAMES, FRAME offline FRAMES or FRAME shot\n", path, n); fclose(f); return false; }
+        if (s.after[0]) s.to = s.from; // it has not begun
         steps[step_count++] = s;
     }
     fclose(f);
     return true;
 }
 
+static void begin_steps(const char *line) {
+    for (int i = 0; i < step_count; i++) {
+        Step *s = &steps[i];
+        if (s->after[0] && !strcmp(s->after, line)) s->to = (s->from = frame + 1) + s->length;
+    }
+}
+
 static void play_script(void) {
     held = 0;
     touching = false;
+    bool off = net_off;
     for (int i = 0; i < step_count; i++) {
         const Step *s = &steps[i];
         if (frame < s->from || frame >= s->to) continue;
         held |= s->keys;
+        off |= s->offline;
         if (s->x >= 0) { touching = true; touch_x = s->x; touch_y = s->y; }
     }
+    if (off != cut) { cut = off; news = true; }
 }
 
 // ---- live ----
@@ -105,13 +126,13 @@ static void hear_steps(void) {
         line[length] = 0;
         length = 0;
         if (line[strspn(line, " \t\r")] == 0) continue;
-        if (!strcmp(line, "net off") || !strcmp(line, "net on")) { cut = line[5] == 'f'; news = true; continue; }
+        if (!strcmp(line, "net off") || !strcmp(line, "net on")) { net_off = line[5] == 'f'; continue; }
         int kept = 0;
         for (int i = 0; i < step_count; i++) if (steps[i].to >= frame) steps[kept++] = steps[i];
         step_count = kept;
         Step s = {.x = -1, .from = frame};
         if (step_count < 1024 && read_step(line, &s)) steps[step_count++] = s;
-        else fprintf(stderr, "nds-emu: want KEY FRAMES, touch X Y FRAMES, shot, net off or net on, not: %s\n", line);
+        else fprintf(stderr, "nds-emu: want KEY FRAMES, touch X Y FRAMES, offline FRAMES, shot, net off or net on, not: %s\n", line);
     }
 }
 
@@ -164,9 +185,11 @@ int main(int argc, char **argv) {
     out = argv[2];
     verbose = getenv("NDS_EMU_VERBOSE") != NULL;
     said = dup(1);
+    signal(SIGPIPE, SIG_IGN); // see game_said; and the emulated network writes to connections that the other side has closed
     if (!verbose && !freopen("/dev/null", "w", stdout)) return fail("no /dev/null");
     int limit = (int)(atof(argv[3]) * RATE);
     live = argc > 5 && !strcmp(argv[4], "live");
+    bool paced = live || getenv("NDS_EMU_PACE"); // as slow as a console, for real servers with clocks of their own
     bool testing = argc > 4 && !live && strcmp(argv[4], "-");
     if (argc > 5 && !live && !read_script(argv[5])) return 2;
     char path[1024];
@@ -176,7 +199,7 @@ int main(int argc, char **argv) {
     struct sigaction action = {.sa_handler = stop};
     sigemptyset(&action.sa_mask);
     if (sigaction(SIGTERM, &action, NULL) || sigaction(SIGINT, &action, NULL) ||
-        sigaction(SIGHUP, &action, NULL) || sigaction(SIGPIPE, &action, NULL))
+        sigaction(SIGHUP, &action, NULL))
         return fail("cannot install signal handlers");
     char card[] = "/tmp/nds-emu-XXXXXX";
     folder = mkdtemp(card);
@@ -200,7 +223,8 @@ int main(int argc, char **argv) {
     int last = 0;
     bool lost = false;
     while (!stopped && frame < limit && box->state == EMU_RUNNING) {
-        if (live) { keep_pace(); hear_steps(); }
+        if (paced) keep_pace();
+        if (live) hear_steps();
         if (step_count || live) play_script();
         run_frame();
         if ((lost = box_lost())) break;

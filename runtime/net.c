@@ -1,6 +1,8 @@
 // Wi-Fi: the console's saved networks, TCP connections and HTTP. tls.c adds HTTPS.
 #include <dswifi9.h>
 #include <errno.h>
+#include <fcntl.h>
+#include <malloc.h>
 #include <netdb.h>
 #include <netinet/in.h>
 #include <poll.h>
@@ -24,9 +26,15 @@ u32 nds_net_problem(char *out, u32 room) {
 
 static void keep_name_servers(void);
 static WifiWatch watch;
-static bool gone; // DSWifi still says "connected", but nobody answers any more
+static bool gone; // what DSWifi may still call "connected" is over: nobody answers, or the program left
 static void watch_wifi(void) {
-    if (!wifi_lost(&watch)) return;
+    // The time to miss an answer is the console's: a program busy with news shows few pictures
+    static u32 seen;
+    u32 now = frame_count(), passed = now - seen;
+    seen = now;
+    if (passed > 8) passed = 8; // it did not look for a while, so nor did it hear what was answered
+    while (passed && !wifi_lost(&watch)) passed--;
+    if (!passed) return;
     gone = true;
     net_frame = NULL;
     wifi_watch_end(&watch);
@@ -34,28 +42,91 @@ static void watch_wifi(void) {
 }
 static bool online(void) { return !gone && Wifi_CheckInit() && Wifi_AssocStatus() == ASSOCSTATUS_ASSOCIATED && Wifi_GetIP(); }
 
-// Tries the networks saved in the console's settings until one works or time runs out.
-u32 nds_net_connect(u32 seconds) {
-    if (!Wifi_CheckInit() && !Wifi_InitDefault(INIT_ONLY | WIFI_ATTEMPT_DSI_MODE)) return 0;
-    bool trying = gone = false;
-    for (u32 frames = seconds * 60; frames; frames--) {
-        if (online()) { keep_name_servers(); net_frame = watch_wifi; return 1; }
-        if (!trying) { Wifi_AutoConnect(); trying = true; }
-        else if (Wifi_AssocStatus() == ASSOCSTATUS_CANNOTCONNECT) {
-            Wifi_DisconnectAP();
-            for (int i = 0; i < 60; i++) cothread_yield_irq(IRQ_VBLANK);
-            trying = false;
-        }
-        alive();
-        cothread_yield_irq(IRQ_VBLANK);
+static void rest(void) { alive(); cothread_yield_irq(IRQ_VBLANK); }
+// End what there is of a connection. DSWifi takes a moment for it, and takes the old one for the new
+// until then. The address goes when it is really off; one that stays for ten seconds says nothing. It
+// takes from the frames there are, and says whether it is off.
+static bool let_go(const volatile bool *leave, u32 *frames) {
+    Wifi_DisconnectAP();
+    for (int i = 0; i < 60 || (Wifi_GetIP() && i < 600); i++) {
+        if (!*frames || (leave && *leave)) return false;
+        --*frames;
+        rest();
     }
-    return online();
+    return Wifi_AssocStatus() != ASSOCSTATUS_ASSOCIATED;
+}
+#define NOWHERE 240 // frames without getting anywhere, after which a try is lost
+
+// Tries the networks saved in the console's settings until one works or time runs out.
+static u32 join(u32 seconds, const volatile bool *leave) {
+    if (!Wifi_CheckInit() && !Wifi_InitDefault(INIT_ONLY | WIFI_ATTEMPT_DSI_MODE)) return 0;
+    u32 frames = seconds * 60, lost = 0;
+    if (!online()) {
+        net_frame = NULL; // nobody watches a network that is not there
+        wifi_watch_end(&watch);
+        while (gone) {
+            if (let_go(leave, &frames)) gone = false;
+            else if (!frames || (leave && *leave)) return 0;
+        }
+    }
+    bool trying = false;
+    while (!(leave && *leave)) {
+        if (online()) { keep_name_servers(); net_frame = watch_wifi; return 1; }
+        if (!frames) break;
+        int now = Wifi_AssocStatus();
+        // The router did not take the console: DSWifi says so for a moment in every try, but then for good
+        lost = trying && now == ASSOCSTATUS_DISCONNECTED ? lost + 1 : 0;
+        if (!trying) { Wifi_AutoConnect(); trying = true; }
+        else if (now == ASSOCSTATUS_CANNOTCONNECT || lost > NOWHERE) {
+            if (!let_go(leave, &frames)) break;
+            trying = false;
+            lost = 0;
+            continue;
+        }
+        rest();
+        frames--;
+    }
+    // The next time should not find half a connection: it waits until this one is off
+    gone = true;
+    Wifi_DisconnectAP();
+    return 0;
+}
+// The same while the program goes on: a thread tries.
+static struct { volatile bool on, leave; u32 seconds; } joining;
+#define JOIN_STACK (16 * 1024)
+static int join_on(void *of) {
+    (void)of;
+    static u32 most;
+    u32 *low = thread_paint(JOIN_STACK);
+    join(joining.seconds, &joining.leave);
+    thread_check("joining Wi-Fi", low, JOIN_STACK, &most);
+    joining.on = false;
+    return 0;
+}
+void nds_net_join(u32 seconds) {
+    if (joining.on || online()) return;
+    joining.on = true;
+    joining.leave = false;
+    joining.seconds = seconds;
+    if (cothread_create(join_on, NULL, JOIN_STACK, COTHREAD_DETACHED) < 0) joining.on = false;
+}
+u32 nds_net_joining(void) { return joining.on; }
+static void stop_joining(void) {
+    joining.leave = true;
+    while (joining.on) cothread_yield();
+}
+u32 nds_net_connect(u32 seconds) {
+    stop_joining();
+    return join(seconds, NULL);
 }
 u32 nds_net_online(void) { return online(); }
 void nds_net_leave(void) {
+    stop_joining();
     net_frame = NULL;
     wifi_watch_end(&watch);
-    if (Wifi_CheckInit()) Wifi_DisconnectAP();
+    if (!Wifi_CheckInit()) return;
+    gone = true; // DSWifi goes on for a moment, and that is not the next connection
+    Wifi_DisconnectAP();
 }
 u32 nds_net_address(void) { return online() ? ntohl(Wifi_GetIP()) : 0; }
 
@@ -83,12 +154,17 @@ static void keep_name_servers(void) {
 
 // Left alone, a host that says nothing keeps the console waiting for 18 seconds.
 #define CONNECT_MS 8000
-static bool reach(int fd, const struct addrinfo *to) {
+// In short waits when there is `leave`, to notice that the program gave up.
+static bool reach(int fd, const struct addrinfo *to, u32 ms, const volatile bool *leave) {
     int on = 1, off = 0, wrong = 0;
     socklen_t size = sizeof(wrong);
     ioctl(fd, FIONBIO, (char *)&on);
-    bool there = connect(fd, to->ai_addr, to->ai_addrlen) == 0
-        || (errno == EINPROGRESS && ready_to(fd, POLLOUT, CONNECT_MS) && getsockopt(fd, SOL_SOCKET, SO_ERROR, &wrong, &size) == 0 && !wrong);
+    bool there = connect(fd, to->ai_addr, to->ai_addrlen) == 0;
+    if (!there && errno == EINPROGRESS) {
+        u64 end = nds_micros() + ms * 1000ull;
+        while (!there && !(leave && *leave) && nds_micros() < end) there = ready_to(fd, POLLOUT, leave ? 100 : ms);
+        there = there && getsockopt(fd, SOL_SOCKET, SO_ERROR, &wrong, &size) == 0 && !wrong;
+    }
     ioctl(fd, FIONBIO, (char *)&off);
     return there;
 }
@@ -107,7 +183,7 @@ static Link dial(const char *host, u32 port, bool secure) {
     keep_name_servers();
     if (getaddrinfo(host, service, &hint, &found) != 0) return no_link;
     Link l = {.fd = socket(AF_INET, SOCK_STREAM, 0)};
-    bool there = l.fd >= 0 && reach(l.fd, found);
+    bool there = l.fd >= 0 && reach(l.fd, found, CONNECT_MS, NULL);
     freeaddrinfo(found);
     problem = there ? "" : "the host does not answer";
     if (there && secure) {
@@ -157,19 +233,34 @@ static void link_close(Link l) {
 
 // ---- connections: small numbers, 0 is none ----
 
-#define CONNECTIONS 7 // DSWifi has 8 sockets, and watching the network takes one
-static struct { bool used; Link link; } links[CONNECTIONS + 1];
-static int listener = -1;
+// The SDK's DSWifi has 8 sockets, and watching the network takes one. nix/dswifi.nix has 28.
+#if NDS_DSI
+#define CONNECTIONS 19
+#define LISTENERS 8
+#else
+#define CONNECTIONS 7
+#define LISTENERS 4
+#endif
+// What a connection is busy with: a file on its way, or its own opening. why says what broke it.
+typedef struct { volatile u32 state, moved; u32 at; int file; bool up, leave; u8 *room; const char *why; } Moving;
+static struct { bool used; Link link; Moving moving; } links[CONNECTIONS + 1];
+static struct { u32 port; int fd; } listeners[LISTENERS]; // port 0 is free
+static volatile bool something; // a file or an opening ended since the last nds_net_wait
 
 static u32 keep(Link l) {
     if (l.fd < 0) return 0;
     for (u32 i = 1; i <= CONNECTIONS; i++)
-        if (!links[i].used) { links[i].used = true; links[i].link = l; return i; }
+        if (!links[i].used) {
+            links[i].used = true;
+            links[i].link = l;
+            links[i].moving = (Moving){0};
+            return i;
+        }
     link_close(l);
     problem = "too many connections";
     return 0;
 }
-static Link link_of(u32 c) { return c >= 1 && c <= CONNECTIONS && links[c].used ? links[c].link : no_link; }
+static Link link_of(u32 c) { return c >= 1 && c <= CONNECTIONS && links[c].used && !links[c].moving.leave ? links[c].link : no_link; }
 
 u32 nds_net_open(const char *host, u32 len, u32 port, u32 secure) {
     char name[128];
@@ -180,33 +271,265 @@ u32 nds_net_open(const char *host, u32 len, u32 port, u32 secure) {
     return keep(dial(name, port, secure));
 }
 u32 nds_net_send(u32 c, const u8 *data, u32 len) { Link l = link_of(c); return l.fd >= 0 && link_send(l, data, len); }
+// What the network takes now of data, without waiting: the bytes, or -1 when the connection is gone.
+s32 nds_net_send_some(u32 c, const u8 *data, u32 len) {
+    Link l = link_of(c);
+    if (l.fd < 0) return -1;
+#ifdef NDS_HTTPS
+    if (l.tls) return tls_send(l.tls, data, len) ? (s32)len : -1;
+#endif
+    if (len == 0 || !ready_to(l.fd, POLLOUT, 0)) return 0;
+    int n = send(l.fd, data, len, MSG_DONTWAIT);
+    return n >= 0 ? n : errno == EWOULDBLOCK || errno == EAGAIN ? 0 : -1;
+}
 // Bytes read, 0 when nothing has arrived, -1 when the other side closed.
 s32 nds_net_receive(u32 c, u8 *out, u32 room) {
     Link l = link_of(c);
     int n = l.fd < 0 ? LINK_ENDED : link_receive(l, out, room);
     return n < 0 ? -1 : n;
 }
+// ---- opening while the program goes on: a thread waits for the host ----
+
+typedef struct { u32 c, port, seconds; char host[128]; } Call;
+
+// The socket, or -1 with the reason in m->why.
+static int call_host(const Call *call, Moving *m) {
+    char service[8];
+    snprintf(service, sizeof(service), "%lu", (unsigned long)call->port);
+    struct addrinfo hint = {.ai_family = AF_INET, .ai_socktype = SOCK_STREAM}, *found;
+    m->why = "no such host";
+    keep_name_servers();
+    if (getaddrinfo(call->host, service, &hint, &found) != 0) return -1;
+    int on = 1, fd = socket(AF_INET, SOCK_STREAM, 0);
+    m->why = fd < 0 ? "too many connections" : "the host does not answer";
+    bool there = fd >= 0 && reach(fd, found, call->seconds * 1000, &m->leave);
+    freeaddrinfo(found);
+    if (there) {
+        setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &on, sizeof(on));
+        return fd;
+    }
+    if (fd >= 0) close(fd);
+    return -1;
+}
+#define CALL_STACK (12 * 1024)
+static int call_and_keep(void *of) {
+    static u32 most;
+    u32 *low = thread_paint(CALL_STACK);
+    Call *call = of;
+    u32 c = call->c;
+    Moving *m = &links[c].moving;
+    int fd = links[c].link.fd = call_host(call, m);
+    free(call);
+    if (m->leave) { if (fd >= 0) link_close(links[c].link); links[c].used = false; }
+    thread_check("calling a host", low, CALL_STACK, &most);
+    m->state = fd >= 0 ? MOVED : MOVE_BROKE;
+    something = true;
+    return 0;
+}
+u32 nds_net_open_soon(const char *host, u32 len, u32 port, u32 seconds) {
+    problem = "not connected to Wi-Fi";
+    if (!online()) return 0;
+    problem = "the host's name is too long";
+    if (len >= sizeof(((Call *)0)->host)) return 0;
+    u32 c = 1;
+    while (c <= CONNECTIONS && links[c].used) c++;
+    problem = "too many connections";
+    if (c > CONNECTIONS) return 0;
+    problem = "out of memory";
+    Call *call = malloc(sizeof(Call));
+    if (!call) return 0;
+    *call = (Call){.c = c, .port = port, .seconds = seconds};
+    memcpy(call->host, host, len);
+    call->host[len] = 0;
+    links[c].used = true;
+    links[c].link = no_link;
+    links[c].moving = (Moving){.state = MOVES};
+    if (cothread_create(call_and_keep, call, CALL_STACK, COTHREAD_DETACHED) >= 0) { problem = ""; return c; }
+    links[c].used = false;
+    free(call);
+    return 0;
+}
+
 void nds_net_close(u32 c) {
+    if (c >= 1 && c <= CONNECTIONS && links[c].used && links[c].link.fd < 0) { // it did not open, or not yet
+        if (links[c].moving.state == MOVES) links[c].moving.leave = true;
+        else links[c].used = false;
+        return;
+    }
     Link l = link_of(c);
     if (l.fd < 0) return;
+    if (links[c].moving.state == MOVES) { // its thread is using it, and closes it
+        links[c].moving.leave = true;
+        shutdown(l.fd, SHUT_RDWR);
+        // At most a quarter of a second, so that the program can remove or read what it wrote
+        while (links[c].moving.up && links[c].moving.state == MOVES) cothread_yield();
+        return;
+    }
     link_close(l);
     links[c].used = false;
 }
+// The address of the other side.
+u32 nds_net_peer(u32 c) {
+    struct sockaddr_in who;
+    socklen_t size = sizeof(who);
+    Link l = link_of(c);
+    return l.fd >= 0 && getpeername(l.fd, (struct sockaddr *)&who, &size) == 0 ? ntohl(who.sin_addr.s_addr) : 0;
+}
+void nds_net_deafen(u32 port) {
+    for (u32 i = 0; i < LISTENERS; i++)
+        if (port && listeners[i].port == port) { close(listeners[i].fd); listeners[i].port = 0; }
+}
 u32 nds_net_listen(u32 port) {
-    if (listener >= 0) close(listener);
-    if (!online()) return 0;
-    struct sockaddr_in here = {.sin_family = AF_INET, .sin_port = htons(port)};
-    listener = socket(AF_INET, SOCK_STREAM, 0);
-    if (listener >= 0 && bind(listener, (struct sockaddr *)&here, sizeof(here)) == 0 && listen(listener, 4) == 0) return 1;
-    if (listener >= 0) close(listener);
-    listener = -1;
+    nds_net_deafen(port);
+    if (!online() || port == 0) return 0;
+    for (u32 i = 0; i < LISTENERS; i++) {
+        if (listeners[i].port) continue;
+        struct sockaddr_in here = {.sin_family = AF_INET, .sin_port = htons(port)};
+        int on = 1, fd = socket(AF_INET, SOCK_STREAM, 0);
+        if (fd < 0) return 0;
+        setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on));
+        if (bind(fd, (struct sockaddr *)&here, sizeof(here)) || listen(fd, 4)) { close(fd); return 0; }
+        listeners[i].port = port;
+        listeners[i].fd = fd;
+        return 1;
+    }
     return 0;
 }
-u32 nds_net_accept(void) {
-    if (listener < 0 || !ready_to(listener, POLLIN, 0)) return 0;
-    return keep((Link){.fd = accept(listener, NULL, NULL)});
+// port 0 is any of them.
+u32 nds_net_accept(u32 port) {
+    for (u32 i = 0; i < LISTENERS; i++) {
+        if (!listeners[i].port || (port && listeners[i].port != port) || !ready_to(listeners[i].fd, POLLIN, 0)) continue;
+        Link l = {.fd = accept(listeners[i].fd, NULL, NULL)};
+        int on = 1;
+        if (l.fd >= 0) setsockopt(l.fd, IPPROTO_TCP, TCP_NODELAY, &on, sizeof(on)); // answers leave at once
+        return keep(l);
+    }
+    return 0;
+}
+// ---- files that travel by themselves: each has a thread, so the program goes on ----
+
+#define TRAVEL (64 * 1024) // what one read or write of the card moves; whole and at round places is its fastest
+#define TRAVEL_WAIT 30000  // how long the other side may say nothing
+
+// Each gives the state the file ends in, and says why when it broke.
+static u32 travel_out(Moving *m, int fd) {
+    while (!m->leave) {
+        int n = read(m->file, m->room, TRAVEL - (m->at & (TRAVEL - 1)));
+        if (n == 0) return MOVED;
+        if (n < 0) { m->why = "the file cannot be read"; return MOVE_BROKE; }
+        for (int sent = 0; sent < n && !m->leave;) {
+            int k = send(fd, m->room + sent, n - sent, 0);
+            if (k <= 0) { m->why = "the connection broke"; return MOVE_BROKE; }
+            sent += k;
+            m->moved += k;
+        }
+        m->at += n;
+    }
+    return MOVE_BROKE;
+}
+static u32 travel_in(Moving *m, int fd) {
+    u32 quiet = 0;
+    while (!m->leave) {
+        u32 have = 0, room = TRAVEL - (m->at & (TRAVEL - 1));
+        int n = 1;
+        while (have < room && !m->leave) {
+            n = recv(fd, m->room + have, room - have, MSG_DONTWAIT);
+            if (n < 0 && errno == EWOULDBLOCK) {
+                // In short waits, to notice that the program closed the connection
+                if (!ready_to(fd, POLLIN, 250) && (quiet += 250) >= TRAVEL_WAIT) break;
+                continue;
+            }
+            if (n <= 0) break;
+            quiet = 0;
+            have += n;
+            m->moved += n;
+        }
+        if (have && write(m->file, m->room, have) != (int)have) return MOVE_FULL;
+        m->at += have;
+        if (n == 0) return MOVED;
+        if (n < 0) { m->why = "the connection broke"; return MOVE_BROKE; }
+    }
+    return MOVE_BROKE;
+}
+#define THREAD_STACK (12 * 1024)
+static int travel(void *of) {
+    static u32 most;
+    u32 *low = thread_paint(THREAD_STACK);
+    u32 c = (u32)of;
+    Moving *m = &links[c].moving;
+    u32 end = m->up ? travel_in(m, links[c].link.fd) : travel_out(m, links[c].link.fd);
+    // The file is safe on the card only when closing it worked.
+    if (close(m->file) != 0 && m->up) end = MOVE_FULL;
+    if (end == MOVE_FULL) m->why = CARD_FULL;
+    free(m->room);
+    if (m->leave) { link_close(links[c].link); links[c].used = false; }
+    thread_check(m->up ? "a file coming in" : "a file going out", low, THREAD_STACK, &most);
+    m->state = end;
+    something = true;
+    return 0;
 }
 
+// how: 0 sends the file from byte `from` on; 1 writes a new one; 2 writes from byte `from` on and
+// drops what the file had after it; 3 adds to its end.
+u32 nds_net_travel(u32 c, const char *path, u32 len, u32 from, u32 how) {
+    static const int ways[] = {O_RDONLY, O_WRONLY | O_CREAT | O_TRUNC, O_WRONLY | O_CREAT, O_WRONLY | O_CREAT};
+    Link l = link_of(c);
+    problem = "no such connection, or it is busy";
+    if (l.fd < 0 || how > 3 || links[c].moving.state == MOVES) return 0;
+    problem = "files do not travel through TLS";
+    if (l.tls) return 0;
+    Moving *m = &links[c].moving;
+    *m = (Moving){.up = how > 0, .file = file_open(path, len, ways[how])};
+    problem = "cannot open the file";
+    if (m->file < 0) return 0;
+    if (how != 1) {
+        u32 end = file_seek(m->file, 0, SEEK_END);
+        if (how == 3) from = end;
+        bool good = end >= from && file_seek(m->file, from, SEEK_SET) == from;
+        if (how == 2) good = good && ftruncate(m->file, from) == 0;
+        if (!good) { problem = "the file is not that long"; close(m->file); return 0; }
+        m->at = from;
+    }
+    problem = "out of memory";
+    m->room = memalign(32, TRAVEL);
+    m->state = MOVES;
+    if (m->room && cothread_create(travel, (void *)c, THREAD_STACK, COTHREAD_DETACHED) >= 0) { problem = ""; return 1; }
+    free(m->room);
+    close(m->file);
+    m->state = 0;
+    return 0;
+}
+// 0 when nothing was asked, or one of the MOVES in runtime.h. out takes the bytes so far.
+u32 nds_net_travelled(u32 c, u32 *out, u32 room) {
+    if (c < 1 || c > CONNECTIONS || !links[c].used || links[c].moving.leave || room < 1) return 0;
+    const Moving *m = &links[c].moving;
+    out[0] = m->moved;
+    if (m->state == MOVE_BROKE || m->state == MOVE_FULL) problem = m->why;
+    return m->state;
+}
+
+// Rests until something happens on the network or the picture is about to end. True for the network.
+u32 nds_net_wait(void) {
+    static u32 rested; // the frame that last had its turn
+    u32 frame = frame_count();
+    // Something the program leaves unread would be news forever, and no picture would ever show
+    if (frame - rested > 4) { rested = frame; return 0; }
+    while (1) {
+        if (something) { something = false; return 1; }
+        struct pollfd p[CONNECTIONS + LISTENERS];
+        u32 n = 0;
+        for (u32 i = 1; i <= CONNECTIONS; i++)
+            if (links[i].used && links[i].link.fd >= 0 && links[i].moving.state != MOVES) p[n++] = (struct pollfd){.fd = links[i].link.fd, .events = POLLIN};
+        for (u32 i = 0; i < LISTENERS; i++)
+            if (listeners[i].port) p[n++] = (struct pollfd){.fd = listeners[i].fd, .events = POLLIN};
+        if (n && poll(p, n, 0) > 0) return 1;
+        for (u64 end = nds_micros() + 500; nds_micros() < end;) {
+            // A little before the picture ends: a program that is late for it, because another thread works, waits a whole one
+            if ((REG_VCOUNT >= 150 && REG_VCOUNT < 192) || frame_count() != frame) { rested = frame_count(); return 0; }
+            cothread_yield();
+        }
+    }
+}
 // ---- HTTP/1.0, so the answer is never chunked ----
 
 static u8 *answer;
