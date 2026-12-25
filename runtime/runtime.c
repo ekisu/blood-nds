@@ -18,15 +18,17 @@
 extern int blood_main(int argc, char **argv, char **envp);
 
 // Blood's allocator owns [__heap_base, nds_mem_pages() * 64 KiB). A stack made with NDS_STACK_KB comes right
-// after it, so that going past its end reaches the last of the program's own heap, which is seldom in use, and
-// not what the runtime needs to say so.
+// after it, so that going past its end and its marks reaches the last of the program's own heap, which is seldom
+// in use, and not what the runtime needs to say so.
+#define MARKED 512 // bytes below a stack that nothing may touch
 #ifdef NDS_STACK_KB
 #define STACK_BYTES (NDS_STACK_KB * 1024)
+#define HEAP_AND_STACK (HEAP_BYTES + MARKED + STACK_BYTES)
 #else
-#define STACK_BYTES 0
+#define HEAP_AND_STACK HEAP_BYTES
 #endif
 #define HEAP_BYTES (NDS_HEAP_KB * 1024)
-__attribute__((aligned(65536))) u8 __heap_base[HEAP_BYTES + STACK_BYTES];
+__attribute__((aligned(65536))) u8 __heap_base[HEAP_AND_STACK];
 u32 nds_mem_pages(void) { return ((u32)__heap_base + HEAP_BYTES) >> 16; }
 
 static u32 pressed, touch_word;
@@ -199,34 +201,52 @@ static bool overflowed(const vu32 *end) {
 // The program's stack is what is left of the 16 KB of fast memory, 11.4 KB, and goes on below it in SPILL
 // bytes of main memory. Those are the last ones malloc would give out, on a DS and on a DSi, so main takes
 // them from it first. They are slower, and on a DS they have no cache. With NDS_STACK_KB the program has a
-// stack of its own instead, all in main memory. It is looked at in every frame.
-extern u32 __sp_usr[];
+// stack of its own instead, all in main memory.
+//
+// Two things look after it. A function of the program with 256 bytes of locals or more asks as it begins
+// whether they fit, and stops the program before it writes anything (libexec/lower puts that in). Smaller ones,
+// and C, whose locals are under 200 bytes, cannot pass over the MARKED bytes without writing there.
+extern u32 __sp_usr[], nds_stack_end[];
+#define STACK_END nds_stack_end
+#define TEXT(x) #x
+#define SET_END(x) __asm__(".global nds_stack_end\n.set nds_stack_end, " TEXT(x))
 #ifdef NDS_STACK_KB
-#define STACK_END ((u32 *)(__heap_base + HEAP_BYTES))
+SET_END(__heap_base + HEAP_BYTES + MARKED);
 #define STACK_TOP (STACK_END + STACK_BYTES / 4)
 static bool take_stack(void) { return true; }
 #else
 #define SPILL 16384
 #define DTCM 0x02FF4000 // __dtcm_start
-#define STACK_END ((u32 *)(DTCM - SPILL))
+SET_END(DTCM - SPILL);
 #define STACK_TOP __sp_usr
-static bool take_stack(void) { return reduceHeapSize(SPILL) == 0; } // fails when malloc already gave some of it out
+static bool take_stack(void) { return reduceHeapSize(SPILL + MARKED) == 0; } // fails when malloc already gave some of it out
 #endif
 __attribute__((noinline)) static void mark_stack(void) {
     vu32 *end = STACK_TOP;
 #ifndef NDS_STACK_KB
     end = (vu32 *)__builtin_frame_address(0) - 64; // this one is in use
 #endif
-    for (vu32 *at = STACK_END; at < end; at++) *at = UNTOUCHED;
+    for (vu32 *at = STACK_END - MARKED / 4; at < end; at++) *at = UNTOUCHED;
 }
 u32 nds_stack_used(void) {
     vu32 *at = STACK_END;
     while (at < (vu32 *)STACK_TOP && *at == UNTOUCHED) at++;
     return (u32)STACK_TOP - (u32)at;
 }
-static void check_stack(void) {
-    if (overflowed(STACK_END)) stop("stack overflow", "in this frame or before:\n keep less in locals, mark big\n parts @inline(never), or set a\n larger stack_kb in nds.toml");
+__attribute__((used)) _Noreturn static void stack_overflow(void) {
+    stop("stack overflow", "in this frame or before:\n keep less in locals, mark big\n parts @inline(never), or set a\n larger stack_kb in nds.toml");
 }
+// Where a function goes that has no room. What is in the stack is of no use any more, so this begins it again.
+__attribute__((naked, noreturn, used)) void nds_too_deep(void) {
+    __asm__("ldr sp, =%c0\n b stack_overflow" :: "i"(STACK_TOP));
+}
+// Marks stay changed, so an eighth of them in each frame finds what wrote there.
+static void check_marks(void) {
+    static u32 at;
+    if (overflowed(STACK_END - MARKED / 4 + at) || overflowed(STACK_END - MARKED / 4 + at + 8)) stack_overflow();
+    at = (at + 16) % (MARKED / 4);
+}
+static void check_stack(void) { for (int i = 0; i < 8; i++) check_marks(); }
 // For a thread of `size` bytes, the first thing it does. The bytes above it are taken for used.
 u32 *thread_paint(u32 size) {
     u32 here = (u32)__builtin_frame_address(0);
@@ -260,7 +280,7 @@ static void show_frame(void) {
     video_frame();
 }
 u32 nds_frame(void) {
-    check_stack();
+    check_marks();
     show_frame();
 #ifdef NDS_EMU
     box->frames++;

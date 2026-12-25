@@ -9,7 +9,7 @@ set -euo pipefail
 # Both build/blood.sum and the shared verdicts depend on the programs that made blood.o.
 ld=$WONDERFUL_TOOLCHAIN/toolchain/gcc-arm-none-eabi/bin/arm-none-eabi-ld
 if [[ $1 == --tools ]]; then
-  for name in blood-nds-split llvm-as llvm-link opt llc llvm-dis "$ld"; do
+  for name in blood-nds-split llvm-as llvm-link opt llc llvm-mc perl llvm-dis "$ld"; do
     path=$(command -v "$name")
     sha256sum "$(readlink -f "$path")"
   done
@@ -138,8 +138,28 @@ compile() {
     return
   fi
   opt -mcpu=arm946e-s -mattr=+strict-align -passes='function(lower-atomic),default<O2>' "$i.bc" -o "$i.opt"
-  llc -mcpu=arm946e-s -mattr=+strict-align -float-abi=soft -O2 -function-sections -data-sections -frame-pointer=none \
-    -filetype=obj "$i.opt" -o "$i.o"
+  # With shrink wrapping, llc can move the prologue past a branch, where
+  # ip or the flags may already be live when we check the stack.
+  llc -enable-shrink-wrap=false -mcpu=arm946e-s -mattr=+strict-align -float-abi=soft -O2 -function-sections -data-sections -frame-pointer=none \
+    -asm-verbose=0 -filetype=asm "$i.opt" -o - |
+    perl -pe '
+      # A large frame can skip the marks below the stack. Check it after the
+      # last subtraction, before the body can use ip or the condition flags.
+      BEGIN { $/ = "\t.fnend\n" }
+      my $room = 0;
+      $room += $_ for /^\t\.pad\t#(\d+)$/mg;
+      next if $room < 256;
+      my $label = ".Lnds_end" . ++$n;
+      # Keep the literal in the same section, before the entry label.
+      # Accept only register saves and frame setup before the subtractions.
+      my $arm = qr/^\t\.p2align\t[26]\n\t\.type\t.*\n\t\.code\t32\n/m;
+      my $save = qr/\t\.save\t.*\n\tpush\t.*\n/;
+      my $fp = qr/\t\.setfp\t.*\n\t(?:add|mov)\tr11, sp.*\n/;
+      my $pad = qr/\t\.pad\t#(\d+)\n\tsub\tsp, sp, #\g{-1}\n/;
+      s{$arm\K([^\t\n].*:\n\t\.fnstart\n$save?$fp?$pad+)(?![\s\S]*\t\.pad\t)}
+       {$label:\n\t.long\tnds_stack_end\n$1\tldr\tip, $label\n\tcmp\tsp, ip\n\tbllo\tnds_too_deep\n}
+        or die "blood-nds: this llc makes room in the stack in another way: see libexec/lower\n";
+    ' | llvm-mc -triple=armv5te-none-unknown-eabi -mcpu=arm946e-s -mattr=+strict-align -filetype=obj -o "$i.o"
   llvm-dis "$i.opt" -o - | perl -ne 'print "$1\n" while /i32 (\d+)(?=, i32)/g' > "$i.ids"
   if [[ -n $cache ]]; then
     new=$(mktemp -d "$cache/.new.XXXXXXXX") || return 0
@@ -150,7 +170,7 @@ compile() {
 cache=${XDG_CACHE_HOME:-$HOME/.cache}/blood-nds/arm
 mkdir -p "$cache" 2>/dev/null && [[ -w $cache ]] || cache=
 split=$(command -v blood-nds-split)
-tool=$(sha256sum "$0" "$split" "$(command -v opt)" "$(command -v llc)" "$(command -v llvm-dis)" | sha256sum)
+tool=$(sha256sum "$0" "$split" "$(command -v opt)" "$(command -v llc)" "$(command -v llvm-mc)" "$(command -v perl)" "$(command -v llvm-dis)" | sha256sum)
 tool=${tool%% *}
 out=$(realpath -s "$out")
 functions=$(realpath -s "$functions")
