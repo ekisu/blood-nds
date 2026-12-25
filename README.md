@@ -240,7 +240,7 @@ Run these with `blood-nds test`. It builds a ROM with the runtime and your asset
 
 ### The whole game: `emu run`
 
-`blood-nds emu run` builds the game and runs it. It prints what `nds.Log.line` wrote, saves `out.log`, each `nds.Log.shot` and the last screen in `build/emu/`, and exits with 1 if the game crashed, hung or returned anything but 0. It stops after 60 seconds of the console's time; `emu run 10` stops after 10.
+`blood-nds emu run` builds the game and runs it. It prints what `nds.Log.line` wrote, saves `out.log`, each `nds.Log.shot` and the last screen in `build/emu/`, and exits with 1 if the game crashed, hung or returned anything but 0. It stops after 60 seconds of the console's time; `emu run 10` stops after 10. If the emulator itself stops making progress, a separate watchdog allows 300 real seconds to start and 30 between frames. Set `NDS_EMU_START_TIMEOUT` and `NDS_EMU_PROGRESS_TIMEOUT` in whole seconds to change these limits.
 
 A script plays the game: `blood-nds emu run 10 tests/start.txt`. Each line starts with the frame it happens in, and there are about 60 a second:
 

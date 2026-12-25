@@ -28,6 +28,25 @@ static int said; // standard output, which the core would also print to
 static volatile sig_atomic_t stopped;
 static void stop(int sig) { stopped = sig; }
 
+// SECONDS counts frames. A core stuck inside a single call needs a clock outside the DS.
+// Give the ordinary cleanup path a chance, then let the next alarm kill a wedged core.
+static volatile sig_atomic_t starting = 1;
+static void timeout(int sig) {
+    stopped = sig;
+    alarm(2);
+    static const char start[] = "nds-emu: timed out waiting for the console to start\n";
+    static const char next[] = "nds-emu: timed out waiting for the next frame\n";
+    ssize_t unused = starting ? write(2, start, sizeof start - 1) : write(2, next, sizeof next - 1);
+    (void)unused;
+}
+static unsigned seconds(const char *name, unsigned fallback) {
+    const char *s = getenv(name);
+    if (!s) return fallback;
+    char *end;
+    long n = strtol(s, &end, 10);
+    return !*end && n > 0 && n <= 86400 ? (unsigned)n : 0;
+}
+
 static void begin_steps(const char *line);
 static void game_said(const char *line) {
     begin_steps(line);
@@ -201,7 +220,17 @@ int main(int argc, char **argv) {
     if (sigaction(SIGTERM, &action, NULL) || sigaction(SIGINT, &action, NULL) ||
         sigaction(SIGHUP, &action, NULL))
         return fail("cannot install signal handlers");
-    char card[] = "/tmp/nds-emu-XXXXXX";
+    unsigned startup = seconds("NDS_EMU_START_TIMEOUT", 300), progress = seconds("NDS_EMU_PROGRESS_TIMEOUT", 30);
+    if (!startup || !progress) return fail("timeouts are whole seconds from 1 to 86400");
+    action.sa_handler = timeout;
+    action.sa_flags = SA_RESETHAND;
+    if (sigaction(SIGALRM, &action, NULL)) return fail("cannot install the watchdog");
+    alarm(startup);
+    // A supervisor can then remove this card even if the core dies before console_off().
+    const char *tmp = getenv("NDS_EMU_TMPDIR");
+    char card[4096];
+    if (snprintf(card, sizeof card, "%s/nds-emu-XXXXXX", tmp ? tmp : "/tmp") >= (int)sizeof card)
+        return fail("path for the temporary card is too long");
     folder = mkdtemp(card);
     if (!folder) return fail("no temporary folder");
 
@@ -219,10 +248,12 @@ int main(int argc, char **argv) {
     if (problem) { remove_folder(folder); return fail(problem); }
     if (testing) box->test = atoi(argv[4]);
 
+    starting = 0;
     uint32_t shown = 0;
     int last = 0;
     bool lost = false;
     while (!stopped && frame < limit && box->state == EMU_RUNNING) {
+        alarm(progress);
         if (paced) keep_pace();
         if (live) hear_steps();
         if (step_count || live) play_script();
@@ -243,6 +274,7 @@ int main(int argc, char **argv) {
     console_off();
     remove_folder(folder);
     fclose(log_file);
+    alarm(0);
     if (stopped) return 128 + stopped;
     fprintf(stderr, "%.1f s on the DS, %u frames shown in %d\n", frame / RATE, shown, frame);
     if (lost) { fprintf(stderr, "crashed: the game wrote over the runtime's memory, as endless recursion does\n"); return 1; }
