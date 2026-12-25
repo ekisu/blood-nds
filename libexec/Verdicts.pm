@@ -13,7 +13,8 @@ my $dir = ($ENV{XDG_CACHE_HOME} || "$ENV{HOME}/.cache") . '/blood-nds/kept';
 sub lock {
     eval { make_path($dir) };
     open my $lock, '<', $dir or return;
-    flock $lock, LOCK_EX or return;
+    # If another checkout is busy, run the tests and leave the cache alone.
+    flock $lock, LOCK_EX | LOCK_NB or return;
     $lock;
 }
 
