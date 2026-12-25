@@ -49,13 +49,31 @@ static void inferAttributes(Module &m, PassBuilder &pb) {
     pm.run(m, modules);
 }
 
-// Give each definition one home. Hash names, not positions: inserting a function
-// should leave the others in place. Small helpers with one caller can stay with
-// it for inlining; limit both size and chain length to avoid enormous frames.
+// A Blood name starts with blood$package_namespace. Keep medium-sized namespaces
+// together so LLVM can inline their loops and specialize helpers for constant
+// arguments. Reserve at least half the parts for the rest, hashed by symbol.
 static Owners assign(Module &m) {
     Owners part;
-    for (auto &g : m.global_values())
-        if (!g.isDeclaration()) part[&g] = xxHash64(g.getName()) % parts;
+    DenseMap<StringRef, unsigned> sizes, ids;
+    for (auto &f : m)
+        if (!f.isDeclaration()) sizes[f.getName().split('.').first] += f.getInstructionCount();
+    unsigned used = 0;
+    for (auto &f : m) {
+        auto name = f.getName().split('.').first;
+        if (!f.isDeclaration() && sizes[name] >= 3000 && sizes[name] < 16384 &&
+            !ids.count(name) && used < parts / 2)
+            ids[name] = used++;
+    }
+    for (auto &g : m.global_values()) {
+        if (g.isDeclaration()) continue;
+        auto name = g.getName();
+        auto it = ids.find(name.split('.').first);
+        if (!isa<Function>(g)) part[&g] = xxHash64(name) % parts;
+        else if (it != ids.end()) part[&g] = it->second;
+        else part[&g] = used + xxHash64(name) % (parts - used);
+    }
+    // Keep small single-use helpers near the caller, even across namespaces.
+    // Bound both size and chain length to avoid enormous stack frames.
     for (int depth = 0; depth < 12; ++depth) {
         for (auto &f : m) {
             if (f.isDeclaration() || !f.hasOneUse() || f.getInstructionCount() >= 160 ||

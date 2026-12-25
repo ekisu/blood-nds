@@ -9,7 +9,7 @@ set -euo pipefail
 # Both build/blood.sum and the shared verdicts depend on the programs that made blood.o.
 ld=$WONDERFUL_TOOLCHAIN/toolchain/gcc-arm-none-eabi/bin/arm-none-eabi-ld
 if [[ $1 == --tools ]]; then
-  for name in blood-nds-split llvm-link opt llc llvm-dis "$ld"; do
+  for name in blood-nds-split llvm-as llvm-link opt llc llvm-dis "$ld"; do
     path=$(command -v "$name")
     sha256sum "$(readlink -f "$path")"
   done
@@ -156,8 +156,14 @@ out=$(realpath -s "$out")
 functions=$(realpath -s "$functions")
 cache=${cache:+$(realpath "$cache")}
 cd "$tmp"
-# Assemble batches in parallel. Keep input order, including which definition wins a tie.
-printf '%s\0' *.ll | xargs -0 -P 10 -n 8 bash -ec 'llvm-link "$@" -o "$1.group"' _
+# Assemble in parallel, in input order. For short lists keep the original link
+# order even inside each batch: changing it changes inlining on the DS.
+shards=(*.ll)
+if (( ${#shards[@]} <= 40 )); then
+  printf '%s\0' *.ll | xargs -0 -P 10 -n 1 bash -ec 'llvm-as "$1" -o "$1.group"' _
+else
+  printf '%s\0' *.ll | xargs -0 -P 10 -n 8 bash -ec 'llvm-link "$@" -o "$1.group"' _
+fi
 "$split" *.group
 export cache tool
 export -f compile
