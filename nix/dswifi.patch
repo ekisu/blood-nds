@@ -1,3 +1,25 @@
+diff --git a/source/arm7/twl/ath/wmi.twl.c b/source/arm7/twl/ath/wmi.twl.c
+index b6b8abf..0344d29 100644
+--- a/source/arm7/twl/ath/wmi.twl.c
++++ b/source/arm7/twl/ath/wmi.twl.c
+@@ -399,6 +399,9 @@ void wmi_handle_pkt(u16 pkt_cmd, u8* pkt_data, u32 len, u32 ack_len)
+                         pkt_data[4], pkt_data[5], pkt_data[6], pkt_data[7]);
+             WLOG_FLUSH();
+ 
++            WifiData->stats[WSTAT_HW_1B1]++; // how often the router let go, and the last reason
++            WifiData->stats[WSTAT_HW_1B2] = pkt_data[8];
++
+             // TODO: Do different things depending on the disconnect reason?
+ 
+             ap_connected = false;
+@@ -1238,6 +1241,7 @@ void data_handle_auth(u8 *pkt_data, u32 len, const u8* dev_bssid, const u8 *ap_b
+     {
+         WLOG_PUTS("T: Group message\n");
+         WLOG_FLUSH();
++        WifiData->stats[WSTAT_HW_1B0]++; // only a DS has that register: how often the network changed its key
+ 
+         // Send our OK before we actually load keys
+         data_send_wpa_gtkrenew(ap_bssid_, dev_bssid, replay);
 diff --git a/source/arm7/twl/card.h b/source/arm7/twl/card.h
 index 67ebf31..003ee89 100644
 --- a/source/arm7/twl/card.h
