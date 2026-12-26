@@ -1,0 +1,83 @@
+#!/usr/bin/env bash
+# tests/call: how long nds.Net.open_soon goes on calling a host: the code of runtime/net.c with made-up sockets and
+# a made-up clock. lwIP gives up on a host that says nothing after 13 seconds, whatever time the program gave.
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+{
+    cat <<'END'
+#include <errno.h>
+#include <netdb.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <poll.h>
+#include <stdbool.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <sys/socket.h>
+#define IRQ_VBLANK 0
+typedef unsigned u32;
+typedef unsigned long long u64;
+typedef struct { int state; volatile bool leave; const char *why; } Moving;
+typedef struct { u32 c, port, seconds; char host[128]; } Call;
+static Moving m;
+static u64 now; // microseconds
+static u64 called, answers_at, leaves_at; // since when the call that is on; when the host answers, and the program gives up
+static int refuses, sockets, open_now, no_route;
+static u64 nds_micros(void) { return now; }
+static void cothread_yield_irq(int x) { (void)x; now += 16667; }
+static void keep_name_servers(void) {}
+#define getaddrinfo(a, b, c, d) (*(d) = &(struct addrinfo){0}, 0)
+#define freeaddrinfo(x) ((void)(x))
+#define socket(a, b, c) (sockets++, open_now++, 3)
+#define close(x) ((void)(x), open_now--)
+#define ioctl(a, b, c) ((void)(c), 0)
+#define setsockopt(a, b, c, d, e) ((void)(d), 0)
+static int called_now(void) { called = now; errno = EINPROGRESS; return -1; }
+#define connect(a, b, c) called_now()
+static int failed(void) { return no_route || now - called >= 13000000 ? ECONNABORTED : refuses && now - called >= 50000 ? ECONNRESET : 0; }
+static bool ready_to(int fd, short what, int ms) {
+    (void)fd; (void)what;
+    for (u64 end = now + ms * 1000ull; now < end; now += 10000) {
+        if (leaves_at && now >= leaves_at) m.leave = true;
+        if (failed() || (answers_at && now >= answers_at)) return true;
+    }
+    return false;
+}
+static int error_of(int *out) { *out = failed(); return 0; }
+#define getsockopt(a, b, c, d, e) ((void)(e), error_of(d))
+END
+    sed -n '/^static bool reach(/,/^}/p; /^static int call_host(/,/^}/p' "$root/runtime/net.c"
+    cat <<'END'
+static int bad;
+static void is(const char *what, u32 seconds, bool there, double least, double most, int calls) {
+    Call c = {.port = 1, .seconds = seconds, .host = "host"};
+    m = (Moving){0};
+    now = called = sockets = open_now = 0;
+    bool got = call_host(&c, &m) >= 0;
+    double took = now / 1e6;
+    bool good = got == there && took >= least && took <= most && sockets == calls && open_now == there;
+    printf("%s     %s: %s after %.1f s, %d calls\n", good ? "ok" : "FAILED", what, got ? "there" : m.why, took, sockets);
+    bad += !good;
+}
+int main(void) {
+    is("nobody, for 5 s", 5, false, 5, 5.2, 1);
+    is("nobody, for 40 s", 40, false, 40, 40.2, 4);
+    answers_at = 20000000;
+    is("a host that wakes up after 20 s", 30, true, 20, 20.2, 2);
+    answers_at = 0;
+    refuses = 1;
+    is("one that refuses", 40, false, 0, 0.2, 1);
+    refuses = 0;
+    leaves_at = 15000000;
+    is("a program that gives up after 15 s", 40, false, 15, 15.2, 2);
+    leaves_at = 0;
+    no_route = 1;
+    is("no network, for 1 s, a call a frame at most", 1, false, 1, 1.2, 60);
+    return bad != 0;
+}
+END
+} > "$tmp/call.c"
+cc -Wall -Wno-unused-function -Wno-unused-variable -Wno-unused-value -o "$tmp/call" "$tmp/call.c"
+"$tmp/call"

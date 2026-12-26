@@ -152,18 +152,20 @@ static void keep_name_servers(void) {
     }
 }
 
-// Left alone, a host that says nothing keeps the console waiting for 18 seconds.
+// Left alone, lwIP asks a host that says nothing 13 times, once a second, and then gives up: nix/dswifi.patch.
 #define CONNECT_MS 8000
-// In short waits when there is `leave`, to notice that the program gave up.
-static bool reach(int fd, const struct addrinfo *to, u32 ms, const volatile bool *leave) {
-    int on = 1, off = 0, wrong = 0;
-    socklen_t size = sizeof(wrong);
+// In short waits when there is `leave`, to notice that the program gave up. `wrong` says how it failed, or 0 when
+// the time was over.
+static bool reach(int fd, const struct addrinfo *to, u32 ms, const volatile bool *leave, int *wrong) {
+    int on = 1, off = 0;
+    *wrong = 0;
+    socklen_t size = sizeof(*wrong);
     ioctl(fd, FIONBIO, (char *)&on);
     bool there = connect(fd, to->ai_addr, to->ai_addrlen) == 0;
     if (!there && errno == EINPROGRESS) {
         u64 end = nds_micros() + ms * 1000ull;
         while (!there && !(leave && *leave) && nds_micros() < end) there = ready_to(fd, POLLOUT, leave ? 100 : ms);
-        there = there && getsockopt(fd, SOL_SOCKET, SO_ERROR, &wrong, &size) == 0 && !wrong;
+        there = there && getsockopt(fd, SOL_SOCKET, SO_ERROR, wrong, &size) == 0 && !*wrong;
     }
     ioctl(fd, FIONBIO, (char *)&off);
     return there;
@@ -183,7 +185,8 @@ static Link dial(const char *host, u32 port, bool secure) {
     keep_name_servers();
     if (getaddrinfo(host, service, &hint, &found) != 0) return no_link;
     Link l = {.fd = socket(AF_INET, SOCK_STREAM, 0)};
-    bool there = l.fd >= 0 && reach(l.fd, found, CONNECT_MS, NULL);
+    int wrong;
+    bool there = l.fd >= 0 && reach(l.fd, found, CONNECT_MS, NULL, &wrong);
     freeaddrinfo(found);
     problem = there ? "" : "the host does not answer";
     if (there && secure) {
@@ -292,7 +295,8 @@ s32 nds_net_receive(u32 c, u8 *out, u32 room) {
 
 typedef struct { u32 c, port, seconds; char host[128]; } Call;
 
-// The socket, or -1 with the reason in m->why.
+// The socket, or -1 with the reason in m->why. A host that says nothing is asked again until the time is over, also
+// after lwIP gave up on it. One that refuses is not.
 static int call_host(const Call *call, Moving *m) {
     char service[8];
     snprintf(service, sizeof(service), "%lu", (unsigned long)call->port);
@@ -300,16 +304,23 @@ static int call_host(const Call *call, Moving *m) {
     m->why = "no such host";
     keep_name_servers();
     if (getaddrinfo(call->host, service, &hint, &found) != 0) return -1;
-    int on = 1, fd = socket(AF_INET, SOCK_STREAM, 0);
-    m->why = fd < 0 ? "too many connections" : "the host does not answer";
-    bool there = fd >= 0 && reach(fd, found, call->seconds * 1000, &m->leave);
+    int on = 1, fd, wrong;
+    u64 now = nds_micros(), end = now + call->seconds * 1000000ull;
+    do {
+        fd = socket(AF_INET, SOCK_STREAM, 0);
+        m->why = fd < 0 ? "too many connections" : "the host does not answer";
+        if (fd < 0) break;
+        if (reach(fd, found, (end - now) / 1000, &m->leave, &wrong)) {
+            setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &on, sizeof(on));
+            break;
+        }
+        close(fd);
+        fd = -1;
+        cothread_yield_irq(IRQ_VBLANK); // a network that is gone fails at once
+        now = nds_micros();
+    } while (wrong == ECONNABORTED && !m->leave && now < end);
     freeaddrinfo(found);
-    if (there) {
-        setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &on, sizeof(on));
-        return fd;
-    }
-    if (fd >= 0) close(fd);
-    return -1;
+    return fd;
 }
 #define CALL_STACK (12 * 1024)
 static int call_and_keep(void *of) {
