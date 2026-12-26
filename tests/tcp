@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+# tcp: what the clock that nix/dswifi.patch gives to lwIP does over made-up networks, with tests/tcp-sim.c. A lost
+# packet must not stop a game for long, and what only comes late must not be sent again for nothing.
+#   tests/tcp        the checks
+#   tests/tcp all    every network, beside lwIP's own clock
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+mkdir "$tmp/arch"
+cat > "$tmp/arch/cc.h" <<'END2'
+#include <stdio.h>
+#include <stdlib.h>
+#define LWIP_RAND() ((u32_t)rand())
+#define LWIP_PLATFORM_ASSERT(x) do { printf("assert %s\n", x); abort(); } while (0)
+#define LWIP_PLATFORM_DIAG(x) do { printf x; } while (0)
+END2
+# What the patch sets of TCP and its queues; the rest is what a computer without threads needs.
+grep -E '^\+#define (TCP_|LWIP_TCP_|MEMP_NUM_TCP_)' "$root/nix/dswifi.patch" | sed 's/^+//' > "$tmp/ours.h"
+grep -q TCP_TMR_INTERVAL "$tmp/ours.h"
+cat > "$tmp/lwipopts.h" <<'END2'
+#define NO_SYS 1
+#define SYS_LIGHTWEIGHT_PROT 0
+#define LWIP_SOCKET 0
+#define LWIP_NETCONN 0
+#define MEM_LIBC_MALLOC 1
+#define MEMP_MEM_MALLOC 1
+#define MEM_ALIGNMENT 8
+#define LWIP_IPV6 0
+#define LWIP_ARP 0
+#define LWIP_SINGLE_NETIF 1
+#define LWIP_STATS 0
+#define TCP_MSS 1460
+#define LWIP_TCP_KEEPALIVE 1
+#include "ours.h"
+#ifdef OWN_CLOCK
+#undef TCP_TMR_INTERVAL
+#undef LWIP_TCP_RTO_TIME
+#endif
+END2
+core=("$BLOOD_NDS_LWIP"/source/core/*.c "$BLOOD_NDS_LWIP"/source/core/ipv4/*.c)
+for clock in ours own; do
+  define=(); [ $clock = ours ] || define=(-DOWN_CLOCK)
+  "${BLOOD_CC:-clang}" -O2 -w "${define[@]}" -I"$tmp" -I"$BLOOD_NDS_LWIP/include" "$root/tests/tcp-sim.c" "${core[@]}" -o "$tmp/$clock"
+done
+runs=20
+# CLOCK WORK LINK: the mean of each number over the runs.
+mean() {
+  seq $runs | xargs -P 8 -I{} "$tmp/$1" "$2" "$3" {} | awk -v runs=$runs '
+    { for (i = 1; i <= NF; i++) s[i] += $i } END { if (NR != runs) exit 1; for (i = 1; i <= NF; i++) printf "%.1f ", s[i] / NR; print "" }'
+}
+if [ "${1:-}" = all ]; then
+  echo "WORK LINK CLOCK: half, 99%, worst, late of 1000, packets, bytes again, needless packets, needless bytes, broken"
+  for work in game up down; do
+    for link in $(sed -n 's/^    {"\(.*\)/"\1/p' "$root/tests/tcp-sim.c" | grep -o '"[a-z0-9]*"' | tr -d '"'); do
+      for clock in own ours; do echo "$work $link $clock: $(mean $clock $work $link)"; done
+    done
+  done
+  exit
+fi
+# WORK LINK, then what must hold: half p99 worst late packets again needless wasted broken
+check() {
+  local numbers; numbers=$(mean ours "$1" "$2")
+  echo "$numbers" | awk "{ half = \$1; p99 = \$2; worst = \$3; late = \$4; packets = \$5; needless = \$7; broken = \$9; exit !($3 && broken == 0) }" ||
+    { echo "tcp: $1 over $2 should have $3: $numbers" >&2; exit 1; }
+  echo "ok     $1 over $2: $3"
+}
+check game loss1 "p99 < 400 && late < 3"
+check game hiccup120 "p99 < 400 && late < 5"
+check game loss5 "p99 < 1000"
+for link in good rtt150 rtt400 rtt800 jitter250 slow8k slow2k; do check game $link "needless < 0.5"; done
+check game jitter600 "needless < 2"
+check game spike600 "needless < 0.05 * packets"
+for link in good rtt800 jitter250 spike600 slow8k; do check up $link "needless < 0.5"; done
+check up slow2k "needless < 0.01 * packets"
+check up loss5 "half < 9000"
+check down loss5 "half < 1500"

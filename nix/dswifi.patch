@@ -379,7 +379,7 @@ index decab16..7a76496 100644
  #define MEMP_NUM_REASSDATA          32
  #define MEMP_NUM_ARP_QUEUE          10
  
-@@ -117,9 +117,10 @@ void sys_check_core_locking(void);
+@@ -117,9 +117,16 @@ void sys_check_core_locking(void);
  
  #define LWIP_RAW                    1
  
@@ -389,10 +389,16 @@ index decab16..7a76496 100644
 -#define TCP_SND_BUF                 (8 * TCP_MSS)
 +// More than this at once overflows the DSi's Wi-Fi card, which then drops packets
 +#define TCP_SND_BUF                 (16 * TCP_MSS)
++// The clock of what TCP sends again, in ms, twice in each tick. lwIP waits for 3 ticks at least and doubles that
++// each time: with its own 250, one packet the Wi-Fi lost kept a game without answers for 1.3 seconds.
++#define TCP_TMR_INTERVAL            50
++// Until there is a measure. A connection that opens asks once in each of these.
++#define LWIP_TCP_RTO_TIME           1000
++#define TCP_SYNMAXRTX               12
  #define TCP_LISTEN_BACKLOG          1
  
  #define LWIP_TCP_KEEPALIVE          1
-@@ -142,13 +143,15 @@ void sys_check_core_locking(void);
+@@ -142,13 +149,15 @@ void sys_check_core_locking(void);
  #define LWIP_NETCONN_FULLDUPLEX     0
  
  // Maxmimum number of sockets
@@ -409,7 +415,7 @@ index decab16..7a76496 100644
  
  // lwIP system integration settings
  // ================================
-@@ -164,10 +167,10 @@ void sys_check_core_locking(void);
+@@ -164,10 +173,10 @@ void sys_check_core_locking(void);
  #define TCPIP_THREAD_STACKSIZE      4096
  
  // Sizes of all mailboxes
@@ -422,7 +428,7 @@ index decab16..7a76496 100644
  #define DEFAULT_ACCEPTMBOX_SIZE     10
  
  // Disable statistics
-@@ -178,7 +181,8 @@ void sys_check_core_locking(void);
+@@ -178,7 +187,8 @@ void sys_check_core_locking(void);
  #define LINK_STATS                  0
  
  // Checksum algorithm used by lwIP
