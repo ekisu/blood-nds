@@ -38,8 +38,13 @@ cat > "$tmp/lwipopts.h" <<'END2'
 #endif
 END2
 core=("$BLOOD_NDS_LWIP"/source/core/*.c "$BLOOD_NDS_LWIP"/source/core/ipv4/*.c)
+# How much longer it waits after each try is in tcp.c itself.
+sed -n '/^diff .*core\/tcp\.c$/,/^diff /p' "$root/nix/dswifi.patch" | sed '$d' > "$tmp/tcp.patch"
+mkdir -p "$tmp/lwip/source/core"; cp "$BLOOD_NDS_LWIP/source/core/tcp.c" "$tmp/lwip/source/core/"; chmod u+w "$tmp/lwip/source/core/tcp.c"
+(cd "$tmp" && patch -s -p1 < tcp.patch)
 for clock in ours own; do
-  define=(); [ $clock = ours ] || define=(-DOWN_CLOCK)
+  define=(); [ $clock = ours ] || { define=(-DOWN_CLOCK); cp "$BLOOD_NDS_LWIP/source/core/tcp.c" "$tmp/lwip/source/core/"; }
+  for i in "${!core[@]}"; do [[ ${core[i]} != */core/tcp.c ]] || core[i]=$tmp/lwip/source/core/tcp.c; done
   "${BLOOD_CC:-clang}" -O2 -w "${define[@]}" -I"$tmp" -I"$BLOOD_NDS_LWIP/include" "$root/tests/tcp-sim.c" "${core[@]}" -o "$tmp/$clock"
 done
 runs=20
@@ -67,6 +72,14 @@ check() {
 check game loss1 "p99 < 400 && late < 3"
 check game hiccup120 "p99 < 400 && late < 5"
 check game loss5 "p99 < 1000"
+# After a second or two without a link, not as long again.
+check game out1000 "p99 < 1700"
+check game out1500 "p99 < 1950"
+check game out2000 "p99 < 2400"
+check game out3000 "p99 < 4000"
+# A network that becomes slow for good, or stops for a moment, does not get everything many times.
+check game step800 "needless < 0.05 * packets"
+check game spike1500 "needless < 0.05 * packets"
 for link in good rtt150 rtt400 rtt800 jitter250 slow8k slow2k; do check game $link "needless < 0.5"; done
 check game jitter600 "needless < 2"
 check game spike600 "needless < 0.05 * packets"

@@ -18,14 +18,15 @@ static u32_t now;
 u32_t sys_now(void) { return now; }
 
 // ---- the link: one way delay, random part of it, loss, outages, spikes and speed ----
-typedef struct { const char *name; u32_t delay, jitter; double loss; u32_t out_every, out_long, spike_every, spike; u32_t speed, room; } LinkOf;
+typedef struct { const char *name; u32_t delay, jitter; double loss; u32_t out_every, out_long, spike_every, spike; u32_t speed, room, more; } LinkOf; // more: added to the delay after 20 s, for good
 static const LinkOf links[] = {
     {"good", 5, 2, 0}, {"loss1", 5, 2, .01}, {"loss5", 5, 2, .05}, {"loss15", 5, 2, .15},
-    {"hiccup120", 5, 2, 0, 8000, 120}, {"out400", 5, 2, 0, 10000, 400}, {"out1000", 5, 2, 0, 15000, 1000}, {"out3000", 5, 2, 0, 25000, 3000},
+    {"hiccup120", 5, 2, 0, 8000, 120}, {"out400", 5, 2, 0, 10000, 400}, {"out1000", 5, 2, 0, 15000, 1000}, {"out1500", 5, 2, 0, 15000, 1500}, {"out2000", 5, 2, 0, 20000, 2000}, {"out3000", 5, 2, 0, 25000, 3000},
     {"rtt150", 75, 5, 0}, {"rtt400", 200, 10, 0}, {"rtt800", 400, 10, 0}, {"rtt150loss5", 75, 5, .05}, {"rtt400loss5", 200, 10, .05},
     {"jitter250", 10, 125, 0}, {"jitter600", 20, 300, 0}, {"jitter250loss2", 10, 125, .02},
-    {"spike300", 5, 2, 0, 0, 0, 4000, 300}, {"spike600", 5, 2, 0, 0, 0, 4000, 600}, {"spike1500", 5, 2, 0, 0, 0, 8000, 1500},
-    {"slow8k", 30, 5, 0, 0, 0, 0, 0, 8000, 32000}, {"slow2k", 50, 5, 0, 0, 0, 0, 0, 2000, 16000}, {"slow8kloss2", 30, 5, .02, 0, 0, 0, 0, 8000, 32000},
+    {"spike300", 5, 2, 0, 0, 0, 4000, 300}, {"spike600", 5, 2, 0, 0, 0, 4000, 600}, {"spike1000", 5, 2, 0, 0, 0, 8000, 1000}, {"spike1500", 5, 2, 0, 0, 0, 8000, 1500},
+    {"step300", 5, 2, 0, 0, 0, 0, 0, 0, 0, 150}, {"step800", 5, 2, 0, 0, 0, 0, 0, 0, 0, 400}, {"step2000", 5, 2, 0, 0, 0, 0, 0, 0, 0, 1000},
+    {"slow8k", 30, 5, 0, 0, 0, 0, 0, 8000, 32000}, {"slow2k", 50, 5, 0, 0, 0, 0, 0, 2000, 16000}, {"slow4k", 40, 5, 0, 0, 0, 0, 0, 4000, 32000}, {"slow8kloss2", 30, 5, .02, 0, 0, 0, 0, 8000, 32000},
 };
 static const LinkOf *k;
 typedef struct Packet { struct Packet *next; u32_t at, len; u8_t data[1600]; } Packet;
@@ -43,7 +44,7 @@ static int put(int to, const u8_t *data, u32_t len) {
         free_at[to] += (len + 14) * 1000 / k->speed + 1;
         start = free_at[to];
     }
-    u32_t at = start + k->delay + (k->jitter ? (u32_t)(chance() * k->jitter) : 0);
+    u32_t at = start + k->delay + (now >= 20000 ? k->more : 0) + (k->jitter ? (u32_t)(chance() * k->jitter) : 0);
     if (k->spike_every && now % k->spike_every < k->spike) { u32_t end = now - now % k->spike_every + k->spike; if (at < end) at = end; }
     if (at < last_at[to]) at = last_at[to]; // a queue keeps its order
     last_at[to] = at;
