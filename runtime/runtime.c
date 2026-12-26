@@ -160,7 +160,7 @@ typedef struct { u32 kind, expr; const char *fn; u32 len; } Trap;
 static const char *const trap_names[] = {
     "stopped", "integer overflow", "division by zero", "shift too large", "index out of bounds",
     "requires not met", "ensures not met", "out of memory", "step budget spent", "assertion failed",
-    "arena out of memory", "heap budget spent", "callback off thread", "host memory limit",
+    "text cut inside a letter", "heap budget spent", "callback off thread", "host memory limit",
     "call depth limit", "copy budget spent", "host step limit", "empty read", "use after free",
     "double free", "changed under a view", "deadlock",
 };
