@@ -56,12 +56,18 @@
         # melonDS DS with the open BIOS that melonDS has for the DSi, so dsi = true needs no files of a console.
         melondsds = pkgs.libretro.melondsds.overrideAttrs (old: { patches = (old.patches or [ ]) ++ [ ./nix/melondsds.patch ]; });
 
-        # The emulated DS and DSi of `emu run` and the tests: that library, and what runs a game on it.
-        emulator = pkgs.runCommandCC "blood-nds-emulator" { } ''
-          mkdir -p $out/bin $out/lib
-          cp ${melondsds}/lib/retroarch/cores/melondsds_libretro.so $out/lib/
-          $CC -O2 -Wall -Wextra -Werror -I${./nds} -I${./runtime} -DNDS_EMU_CORE="\"$out/lib/melondsds_libretro.so\"" ${./libexec/emu.c} -o $out/bin/nds-emu -ldl
-        '';
+        # Use the VFS declarations of the exact libretro-common that the core uses.
+        emulator =
+          let
+            prefix = "-DFETCHCONTENT_SOURCE_DIR_LIBRETRO-COMMON:STRING=";
+            common = pkgs.lib.removePrefix prefix (pkgs.lib.findFirst (pkgs.lib.hasPrefix prefix)
+              (throw "melondsds no longer specifies libretro-common") melondsds.cmakeFlags);
+          in pkgs.runCommandCC "blood-nds-emulator" { buildInputs = [ pkgs.openssl ]; } ''
+            mkdir -p $out/bin $out/lib
+            cp ${melondsds}/lib/retroarch/cores/melondsds_libretro.so $out/lib/
+            cp ${./libexec/card.h} card.h
+            $CC -O2 -Wall -Wextra -Werror -I. -I${common}/include -I${./nds} -I${./runtime} -DNDS_EMU_CORE="\"$out/lib/melondsds_libretro.so\"" ${./libexec/emu.c} -o $out/bin/nds-emu -ldl -lcrypto
+          '';
 
         # Link Blood's IR, remove dead code and divide the rest between LLVM workers.
         split = pkgs.runCommandCC "blood-nds-split" { nativeBuildInputs = [ pkgs.llvmPackages_21.llvm ]; } ''
@@ -95,14 +101,14 @@
       # Games reuse this shell: see template/flake.nix.
       devShells = each (pkgs: system: _: {
         default = pkgs.mkShellNoCC {
-          packages = [ self.packages.${system}.blood-nds self.packages.${system}.blood pkgs.clang pkgs.desmume ];
+          packages = [ self.packages.${system}.blood-nds self.packages.${system}.blood pkgs.clang pkgs.desmume pkgs.util-linux ]; # unshare, for offline servers
           BLOOD_CC = "${self.packages.${system}.clang}/bin/clang"; # links the tests that run on this computer
           shellHook = "unset NIX_CFLAGS_COMPILE NIX_LDFLAGS"; # headers of other packages in the shell stop the build of `ui`
         };
         # For tests/run in this repository: the tool from the checkout.
         dev = pkgs.mkShellNoCC {
           inputsFrom = [ self.devShells.${system}.default ];
-          packages = [ self.packages.${system}.split pkgs.llvmPackages_21.llvm pkgs.imagemagick pkgs.perl pkgs.util-linux ]; # unshare, for tests/lab
+          packages = [ self.packages.${system}.split pkgs.llvmPackages_21.llvm pkgs.imagemagick pkgs.perl ];
           BLOOD_CC = "${self.packages.${system}.clang}/bin/clang";
           inherit (self.packages.${system}.blocksds.variables) BLOCKSDS WONDERFUL_TOOLCHAIN;
           BLOOD_NDS_TLS = self.packages.${system}.mbedtls;

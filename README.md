@@ -240,7 +240,7 @@ Run these with `blood-nds test`. It builds a ROM with the runtime and your asset
 
 ### The whole game: `emu run`
 
-`blood-nds emu run` builds the game and runs it. It prints what `nds.Log.line` wrote, saves `out.log`, each `nds.Log.shot` and the last screen in `build/emu/`, and exits with 1 if the game crashed, hung or returned anything but 0. It stops after 60 seconds of the console's time; `emu run 10` stops after 10.
+`blood-nds emu run` builds the game and runs it. It prints what `nds.Log.line` wrote, saves `out.log`, each `nds.Log.shot` and the last screen in `build/emu/`, and exits with 1 if the game crashed, hung or returned anything but 0. It stops after 60 seconds of the console's time; `emu run 10` stops after 10. If the emulator itself stops making progress, a separate watchdog allows 300 real seconds to start and 30 between frames. Set `NDS_EMU_START_TIMEOUT` and `NDS_EMU_PROGRESS_TIMEOUT` in whole seconds to change these limits.
 
 A script plays the game: `blood-nds emu run 10 tests/start.txt`. Each line starts with the frame it happens in, and there are about 60 a second:
 
@@ -251,6 +251,18 @@ A script plays the game: `blood-nds emu run 10 tests/start.txt`. Each line start
 300 offline 600        # nothing on the network answers for 600 frames
 "halfway" offline 600  # the same, from when the game writes this line with nds.Log.line
 ```
+
+### Playing by frame: `emu replay`
+
+`blood-nds emu replay CARD [SECONDS] [EXTRA]` runs a game from a folder like the console's SD card. It starts at the fixed date of `emu run`. A controller reads the game's log and a line `.frame N` before each frame, starting at 0. Send any number of steps for that frame, then `.go N` on a line of its own. The steps are the ones of `emu live`: for example, `A 6` holds A for six frames and `shot` saves both screens after this frame. A local server can send its replies before the same `.go N`.
+
+Put reusable files in `CARD`. The first run makes a template under `build/emu-cards` from the names and contents of these files. A DS also puts the ROM on its card. The two most recently used templates stay on disk. A running game can keep using its private mapping after another game removes the template. Waiting for the cache lock takes up to `NDS_EMU_QUEUE_TIMEOUT` real seconds (300 by default), separately from the startup allowance.
+
+Each run discards its changes. `EXTRA` is a second folder of files to add only to this run, such as a temporary login. It may share directories with `CARD` but cannot replace a file. Keep both folders and `build/` private. `blood-nds clean` also removes the templates.
+
+Every frame is drawn. The emulator waits for the controller before advancing, and fails on EOF, a wrong frame number or a missing acknowledgment. `NDS_EMU_PACE=1` also holds replay to the console's speed, to check the same play at real pace. Use `emu live` for servers with a clock of their own.
+
+For a local server, start the controller, server and emulator together in a Linux network namespace with only the loopback interface up. The game sees `127.0.0.1` as `10.64.0.1`. If any other interface is present, replay keeps networking off, even on `net on`.
 
 ### On the internet: `emu live`
 
