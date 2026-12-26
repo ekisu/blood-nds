@@ -41,6 +41,11 @@ echo '// unrelated' >> "$tmp/tool/runtime/lab.c"
 (
   cd "$tmp/other"
   export BLOOD_NDS_HOME=$tmp/tool
+  # A tool with foreign services in a separate workspace has no bearing on this game.
+  mkdir -p tools/helper/game
+  cp workspace.blood tools/helper/
+  cp game/package.blood tools/helper/game/
+  printf 'namespace game\npub extern service Probe { fn read() -> u32 = "probe"; }\n' > tools/helper/game/main.blood
   says "did not run" "$tool" test
   cmp "$tmp/fresh"/build/shots/*.png build/shots/*.png
   says "all before" "$tool" test --rom

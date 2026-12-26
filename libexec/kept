@@ -105,16 +105,25 @@ sub tests {
     \%keys;
 }
 
-my @sources = qw(--include=*.blood --exclude-dir=.nds --exclude-dir=build);
+# A checkout can contain other games. Scan just this workspace's packages,
+# leaving out the copies of the kit and the generated asset names.
+sub packages {
+    open my $in, '<', 'workspace.blood' or return;
+    my $workspace = do { local $/; <$in> };
+    my @lists = $workspace =~ /\bmembers\s*:\s*(\[[^]]*\])/g;
+    return unless @lists == 1;
+    my @dirs = grep { !m{^\.nds/(?:nds|nds_ui|assets)$} } @{decode_json($lists[0])};
+    return if grep { !m{^\w[\w./-]*$} || m{(?:^|/)\.\.(?:/|$)} || !-f "$_/package.blood" } @dirs;
+    @dirs;
+}
 
 # A game may declare its own binding to e.g. getenv without linking any C.
 # Ask Blood for the service names in those files, including private declarations.
 sub foreign {
-    open my $in, '-|', 'grep', '-rlwZ', @sources, 'extern', '.' or return;
+    open my $in, '-|', 'grep', '-rlwZ', '--include=*.blood', 'extern', @_ or return;
     my @files;
     { local $/ = "\0"; chomp(@files = <$in>) }
     close $in or return $? == (1 << 8) ? {} : undef; # no declarations, or a read error
-    s{^\./}{} for @files;
     my $said = query('map', '--names', map { ('--file', $_) } @files) or return;
     my (%seen, %services);
     for my $def (@{decode_json($said)}) {
@@ -130,12 +139,12 @@ sub foreign {
 # Blood can walk back from several definitions at once. Ask for every kind of edge, to
 # any depth: a test may have a helper that reads a file, or a bundle that gives it one.
 sub emulated {
-    my ($keys) = @_;
+    my ($keys, @dirs) = @_;
     my $console = 'nds.Console.Emulated';
     # A test can provide just one layer from std.sys.Host, including the real clock or random source.
     my @targets = ($console, map { "std.sys.$_" } qw(SystemFs SystemProcess SystemEnv Net.Live
         Clock.Live Unix.Live Dns.Live Poll.Live Signals.Live SystemStdio Tty.Live Random.Live TlsRoots.Live));
-    my $foreign = foreign() or return;
+    my $foreign = foreign(@dirs) or return;
     push @targets, sort keys %$foreign;
     my $said = query('show', '--callers', '--all', @targets) or return;
     my $reply = decode_json($said);
@@ -223,14 +232,15 @@ sub run {
     # outside the kit, even in a comment, is enough to run the whole game.
     my $raw = '\b(Libc|Argv|ExitCleanup|TrapChild|[[:alnum:]_]+Sys|c_sources|libs|frameworks|ld_flags)\b';
     all() if -s 'package.lock'; # the scan cannot see inside third-party packages
-    my $scan = system('grep', '-rqE', @sources, $raw, '.');
+    my @dirs = eval { packages() } or all();
+    my $scan = system('grep', '-rqE', '--include=*.blood', $raw, @dirs);
     all() unless $scan == (1 << 8); # grep found nothing and had no trouble reading
     my $list = query('test', '--list');
     my $keys = eval { tests($common, $list) } or all();
     my @names = previous($keys);
     my $others = restore($keys, @names);
     unless ($others) {
-        @names = eval { emulated($keys) } or all();
+        @names = eval { emulated($keys, @dirs) } or all();
         $others = restore($keys, @names);
     }
     my $status = 0;
