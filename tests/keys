@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# tests/keys: which keys the Wi-Fi card gets from each message of the router: runtime/wpa_keys.h, which the
+# ARM7's DSWifi uses. An emulated DSi has no WPA2, so the card itself is only tried on a console.
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+cat > "$tmp/keys.c" <<'END'
+#include <stdio.h>
+#include "wpa_keys.h"
+
+#define OWN WPA_PUT_OWN
+#define GROUP WPA_PUT_GROUP
+#define THIRD WPA_MESSAGE_3
+#define RENEW WPA_GROUP_MESSAGE
+static const unsigned char a[16] = "own key one", b[16] = "own key two", x[32] = "group key one", y[32] = "group key two";
+static int wrong;
+static void is(const char *what, int got, int want) {
+    if (got != want) { printf("%s: put %d in, not %d\n", what, got, want); wrong = 1; }
+}
+int main(void) {
+    WpaKeys k;
+    wpa_keys_forget(&k);
+    is("joining puts both keys in", wpa_keys_take(&k, THIRD, a, x, 1), OWN | GROUP);
+    is("message 3 again puts none", wpa_keys_take(&k, THIRD, a, x, 1), 0);
+    is("a new group key goes in alone", wpa_keys_take(&k, RENEW, a, y, 2), GROUP);
+    is("the same group message again", wpa_keys_take(&k, RENEW, a, y, 2), 0);
+    is("the bit above the place says something else", wpa_keys_take(&k, RENEW, a, y, 2 | 4), 0);
+    is("the same key at another place", wpa_keys_take(&k, RENEW, a, y, 1), GROUP);
+    is("message 3 late, after the group key changed", wpa_keys_take(&k, THIRD, a, y, 1), 0);
+    is("a new handshake while joined", wpa_keys_take(&k, THIRD, b, y, 1), OWN);
+    is("a new handshake with both new", wpa_keys_take(&k, THIRD, a, x, 1), OWN | GROUP);
+    is("a group message without a key that can be read", wpa_keys_take(&k, RENEW, a, NULL, 0), 0);
+    is("which changes nothing", wpa_keys_take(&k, RENEW, a, x, 1), 0);
+    is("a group message never puts the own key", wpa_keys_take(&k, RENEW, b, x, 1), 0);
+    wpa_keys_forget(&k);
+    is("a new connection puts the same keys in again", wpa_keys_take(&k, THIRD, a, x, 1), OWN | GROUP);
+    wpa_keys_forget(&k);
+    is("message 3 without a group key still puts the own", wpa_keys_take(&k, THIRD, a, NULL, 0), OWN);
+    if (!wrong) puts("the Wi-Fi card gets each key once");
+    return wrong;
+}
+END
+${CC:-cc} -Wall -Wextra -Werror -I"$root/runtime" "$tmp/keys.c" -o "$tmp/keys"
+"$tmp/keys"
+# What the patch does with it: the own key only when told, and no other way in.
+patch=$root/nix/dswifi.patch
+grep -A1 -F '+        if (put & WPA_PUT_OWN)' "$patch" | grep -qF 'wmi_add_cipher_key(0, 0, tk, NULL)'
+[ "$(grep -cE '^\+.*wmi_add_cipher_key\(' "$patch")" = 2 ]

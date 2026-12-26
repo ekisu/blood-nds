@@ -1,8 +1,43 @@
 diff --git a/source/arm7/twl/ath/wmi.twl.c b/source/arm7/twl/ath/wmi.twl.c
-index b6b8abf..0344d29 100644
+index b6b8abf..112ca40 100644
 --- a/source/arm7/twl/ath/wmi.twl.c
 +++ b/source/arm7/twl/ath/wmi.twl.c
-@@ -399,6 +399,9 @@ void wmi_handle_pkt(u16 pkt_cmd, u8* pkt_data, u32 len, u32 ack_len)
+@@ -15,6 +15,7 @@
+ #include "arm7/debug.h"
+ #include "arm7/ipc.h"
+ #include "arm7/twl/ath/wmi.h"
++#include "arm7/twl/ath/wpa_keys.h"
+ #include "arm7/twl/ath/mbox.h"
+ #include "arm7/twl/ieee/wpa.h"
+ #include "arm7/twl/card.h"
+@@ -48,10 +49,11 @@ static u8 device_nonce[32];
+ static u8 device_ap_mic[16];
+ static gtk_keyinfo device_gtk_keyinfo;
+ static ptk_keyinfo device_ptk;
++static WpaKeys keys_in; // what the card has
+ 
+ static void wmi_set_bss_filter(u8 filter, u32 ieMask);
+ static void wmi_add_cipher_key(u8 idx, u8 usage, const u8 *key, const u8 *rsc);
+-static void wmi_post_handshake(const u8 *tk, const gtk_keyinfo *gtk_info, const u8 *rsc);
++static void wmi_post_handshake(int put, const u8 *tk, const gtk_keyinfo *gtk_info, const u8 *rsc);
+ static void wmi_set_scan_params(u8 flags, u16 maxact_chdwell_time,
+                                 u16 pas_chdwell_time, u16 minact_chdwell_time);
+ 
+@@ -382,11 +384,12 @@ void wmi_handle_pkt(u16 pkt_cmd, u8* pkt_data, u32 len, u32 ack_len)
+ 
+             ap_connected = true;
+             ap_connecting = false;
++            wpa_keys_forget(&keys_in);
+ 
+             if ((WifiData->curAp.security_type == AP_SECURITY_OPEN) ||
+                 (WifiData->curAp.security_type == AP_SECURITY_WEP))
+             {
+-                wmi_post_handshake(NULL, NULL, NULL);
++                wmi_post_handshake(0, NULL, NULL, NULL);
+             }
+ 
+             break;
+@@ -399,10 +402,14 @@ void wmi_handle_pkt(u16 pkt_cmd, u8* pkt_data, u32 len, u32 ack_len)
                          pkt_data[4], pkt_data[5], pkt_data[6], pkt_data[7]);
              WLOG_FLUSH();
  
@@ -12,14 +47,101 @@ index b6b8abf..0344d29 100644
              // TODO: Do different things depending on the disconnect reason?
  
              ap_connected = false;
-@@ -1238,6 +1241,7 @@ void data_handle_auth(u8 *pkt_data, u32 len, const u8* dev_bssid, const u8 *ap_b
-     {
-         WLOG_PUTS("T: Group message\n");
-         WLOG_FLUSH();
-+        WifiData->stats[WSTAT_HW_1B0]++; // only a DS has that register: how often the network changed its key
+             ap_connecting = false;
++            wpa_keys_forget(&keys_in);
  
+             break;
+         }
+@@ -914,6 +921,7 @@ void wmi_connect(void)
+         // Reset WPA handshake state
+         has_sent_hs2 = false;
+         has_sent_hs4 = false;
++        wpa_keys_forget(&keys_in);
+     }
+ 
+     wmi_set_bss_filter(4, 0); // current beacon
+@@ -957,7 +965,8 @@ bool wmi_is_ready(void)
+     return wmi_bIsReady;
+ }
+ 
+-static void wmi_post_handshake(const u8 *tk, const gtk_keyinfo *gtk_info, const u8 *rsc)
++// The keys to put in are of wpa_keys_take.
++static void wmi_post_handshake(int put, const u8 *tk, const gtk_keyinfo *gtk_info, const u8 *rsc)
+ {
+     u8 tmp8 = 1;
+     wmi_send_pkt(WMI_SYNCHRONIZE_CMD, MBOXPKT_REQACK, &tmp8, sizeof(tmp8)); // 0x0?
+@@ -968,11 +977,15 @@ static void wmi_post_handshake(const u8 *tk, const gtk_keyinfo *gtk_info, const
+ 
+     if (WifiData->curAp.security_type == AP_SECURITY_WPA2)
+     {
+-        wmi_add_cipher_key(0, 0, tk, NULL);
++        if (put & WPA_PUT_OWN)
++            wmi_add_cipher_key(0, 0, tk, NULL);
+ 
+-        wmi_add_cipher_key(gtk_info->keyidx, 1, gtk_info->key, rsc);
+-        WLOG_PRINTF("T: Added GTK 0x%x\n", gtk_info->keyidx);
+-        WLOG_FLUSH();
++        if (put & WPA_PUT_GROUP)
++        {
++            wmi_add_cipher_key(gtk_info->keyidx & 3, 1, gtk_info->key, rsc);
++            WLOG_PRINTF("T: Added GTK 0x%x\n", gtk_info->keyidx);
++            WLOG_FLUSH();
++        }
+     }
+ 
+     tmp8 = 1;
+@@ -1176,6 +1189,29 @@ void data_send_link(void *ip_data, u32 ip_data_len)
+     data_send_pkt_idk(ip_data, ip_data_len);
+ }
+ 
++// Decrypt the group key of a message and send AR6014 the keys it does not have yet.
++static void data_take_keys(u16 message, const u8 *body, u32 len, const u8 *rsc)
++{
++    wpa_decrypt_gtk(device_ptk.kek, body, len, &device_gtk_keyinfo);
++    bool found = device_gtk_keyinfo.keytype[3] != 0;
++    int put = wpa_keys_take(&keys_in, message, device_ptk.tk, found ? device_gtk_keyinfo.key : NULL,
++                            device_gtk_keyinfo.keyidx);
++
++    // Only a DS has these registers. Four counts of a byte each: messages 3 and group messages that came, own
++    // and group keys that went in.
++    u32 counts = WifiData->stats[WSTAT_HW_1B0];
++    u32 one = message == WPA_MESSAGE_3 ? 1 : 1 << 8;
++    if (put & WPA_PUT_OWN)
++        one += 1 << 16;
++    if (put & WPA_PUT_GROUP)
++        one += 1 << 24;
++    // Each byte goes around by itself.
++    WifiData->stats[WSTAT_HW_1B0] = ((counts & 0x7F7F7F7F) + one) ^ (counts & 0x80808080);
++
++    if (put)
++        wmi_post_handshake(put, device_ptk.tk, &device_gtk_keyinfo, rsc);
++}
++
+ void data_handle_auth(u8 *pkt_data, u32 len, const u8* dev_bssid, const u8 *ap_bssid_)
+ {
+     (void)len;
+@@ -1230,9 +1266,7 @@ void data_handle_auth(u8 *pkt_data, u32 len, const u8* dev_bssid, const u8 *ap_b
+         // Send our OK before we actually load keys
+         data_send_wpa_handshake4(ap_bssid_, dev_bssid, replay);
+ 
+-        // Decrypt GTK and send AR6014 our generated encryption keys
+-        wpa_decrypt_gtk(device_ptk.kek, auth_hdr->body, keydata_len, &device_gtk_keyinfo);
+-        wmi_post_handshake(device_ptk.tk, &device_gtk_keyinfo, auth_hdr->wpa_rsc);
++        data_take_keys(keyinfo, auth_hdr->body, keydata_len, auth_hdr->wpa_rsc);
+     }
+     else if (keyinfo == 0x1382)
+     {
+@@ -1242,9 +1276,7 @@ void data_handle_auth(u8 *pkt_data, u32 len, const u8* dev_bssid, const u8 *ap_b
          // Send our OK before we actually load keys
          data_send_wpa_gtkrenew(ap_bssid_, dev_bssid, replay);
+ 
+-        // Decrypt GTK and send AR6014 our generated encryption keys
+-        wpa_decrypt_gtk(device_ptk.kek, auth_hdr->body, keydata_len, &device_gtk_keyinfo);
+-        wmi_post_handshake(device_ptk.tk, &device_gtk_keyinfo, auth_hdr->wpa_rsc);
++        data_take_keys(keyinfo, auth_hdr->body, keydata_len, auth_hdr->wpa_rsc);
+     }
+     else
+     {
 diff --git a/source/arm7/twl/card.h b/source/arm7/twl/card.h
 index 67ebf31..003ee89 100644
 --- a/source/arm7/twl/card.h
@@ -386,7 +508,7 @@ index 0000000..5e6be0d
 +#endif // DSWIFI_ENABLE_LWIP
 \ No newline at end of file
 diff --git a/source/arm9/lwip/include/lwipopts.h b/source/arm9/lwip/include/lwipopts.h
-index decab16..7a76496 100644
+index decab16..6e68fe7 100644
 --- a/source/arm9/lwip/include/lwipopts.h
 +++ b/source/arm9/lwip/include/lwipopts.h
 @@ -53,9 +53,9 @@ void sys_check_core_locking(void);
