@@ -132,7 +132,7 @@ An emulated DS at 67 MHz takes:
 
 ## Settings
 
-`nds.toml` takes `name`, `title`, `author`, `entry`, `heap_kb` (up to 3072), `test_heap_kb` (the heap in the ROM of `test --rom`, the same as `heap_kb` unless given), `stack_kb` (see [Limits](#limits)), `dsi`, `https` and `ui`. With `dsi = true` the game opens only on a DSi, runs at 134 MHz and may use up to 12288 KB. Without it the game runs on every model, and `nds.Machine.is_dsi` tells them apart.
+`nds.toml` takes `name`, `title`, `author`, `entry`, `heap_kb` (up to 3072), `test_heap_kb` (the heap in the ROM of `test --rom`, the same as `heap_kb` unless given), `stack_kb` (see [Limits](#limits)), `dsi`, `https`, `ui` and `crash_log` (see [On a real DS](#on-a-real-ds)). With `dsi = true` the game opens only on a DSi, runs at 134 MHz and may use up to 12288 KB. Without it the game runs on every model, and `nds.Machine.is_dsi` tells them apart.
 
 ### HTTP headers
 
@@ -294,7 +294,9 @@ The emulator is [melonDS DS](https://github.com/JesseTG/melonds-ds). Its picture
 
 `blood-nds send HOST:PORT [DIR]` builds the game and uploads it to an FTP server such as ftpd. Copying `build/NAME.nds` to the card works too.
 
-If the game crashes, the top screen turns red and says why and where: `index out of bounds in game.step`.
+If the game crashes, the top screen turns red and says why and where: `index out of bounds in game.step (expr 41)`. In the game's folder, with the source that ROM was made from, `blood-nds where game.step 41` says which line that is. It works on Linux on x86-64.
+
+With `crash_log = "/mygame/crash.txt"` in `nds.toml`, the same goes to the end of that file on the card, with the time and the build: `2026-12-25 21:58:20  crash: index out of bounds in game.step (expr 41)  (mygame 1a2b3c4 program 5d6e7f80)`. The build is the commit of the game, with a `+` when it had changes, and the start of the program's own hash, which changes with blood-nds too. The file keeps the last crashes, up to 4 KB. The folder must exist. What stops the console itself, such as a bad address in a game's own C, is not there.
 
 ### Run on a DSi from your computer
 

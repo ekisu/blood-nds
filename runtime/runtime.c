@@ -1,8 +1,11 @@
 // Boot, the frame, the controls, the log, saves and crashes.
 #include <errno.h>
 #include <fat.h>
+#include <fcntl.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
+#include <unistd.h>
 
 #include "functions.h" // generated: nds_functions[]
 #include "runtime.h"
@@ -168,6 +171,48 @@ static const char *function_name(u32 id) {
     return "?";
 }
 
+// Add the crash to the file crash_log of nds.toml, for whoever did not write down what the screen said. The file
+// keeps the last ones, within a few KB. Nothing here asks for memory, which may be what ran out.
+#ifdef NDS_CRASH_LOG
+static void crash_keep(const char *what) {
+    static char kept[4096];
+    if (!card_ready()) return;
+    int f = file_open(NDS_CRASH_LOG, strlen(NDS_CRASH_LOG), O_RDWR | O_CREAT);
+    if (f < 0) return;
+    char line[200];
+    time_t now = time(NULL);
+    struct tm *t = gmtime(&now);
+    int n = snprintf(line, sizeof(line), "%04d-%02d-%02d %02d:%02d:%02d  %s  (%s %s)\n", t->tm_year + 1900, t->tm_mon + 1, t->tm_mday,
+                     t->tm_hour, t->tm_min, t->tm_sec, what, NDS_SAVE_NAME, NDS_BUILD);
+    if (n >= (int)sizeof(line)) { n = sizeof(line) - 1; line[n - 1] = '\n'; }
+    s32 size = lseek(f, 0, SEEK_END), from = size + n > (s32)sizeof(kept) ? size - (s32)sizeof(kept) / 2 : size;
+    s32 left = size - from;
+    // Too long: only its last half stays, from the start of a line.
+    if (left && lseek(f, from, SEEK_SET) == from && read(f, kept, left) == left) {
+        char *start = memchr(kept, '\n', left);
+        left = start ? left - (++start - kept) : 0;
+        lseek(f, 0, SEEK_SET);
+        if (left && write(f, start, left) != left) left = 0;
+        ftruncate(f, left);
+        lseek(f, left, SEEK_SET);
+    }
+    write(f, line, n);
+#ifdef NDS_EMU
+    // The card goes away with the emulator, so tests/run reads here what stayed.
+    s32 all = lseek(f, 0, SEEK_END);
+    lseek(f, 0, SEEK_SET);
+    left = read(f, kept, sizeof(kept));
+    s32 first = 0, last = left - 1;
+    while (first < left && kept[first] != '\n') first++;
+    while (last > 0 && kept[last - 1] != '\n') last--;
+    snprintf(line, sizeof(line), "crash log: %ld bytes, from %.*s to", (long)all, (int)first, kept);
+    nds_log((const u8 *)line, strlen(line));
+    if (last >= 0 && left > last) nds_log((const u8 *)kept + last, left - last - 1);
+#endif
+    close(f);
+}
+#endif
+
 _Noreturn void stop(const char *why, const char *where) {
     crash_screen();
     printf("\n BLOOD STOPPED\n\n %s\n\n %s", why, where);
@@ -175,7 +220,14 @@ _Noreturn void stop(const char *why, const char *where) {
     for (int i = 0; i < 16; i++) soundKill(i);
     char line[120];
     snprintf(line, sizeof(line), "crash: %s %s", why, where);
-    for (char *c = line; *c; c++) if (*c == '\n') *c = ' ';
+    for (char *c = line, *to = line; ; c++) {
+        if (*c == '\n') *c = ' ';
+        if (*c != ' ' || c[1] != ' ') *to++ = *c;
+        if (!*c) break;
+    }
+#ifdef NDS_CRASH_LOG
+    crash_keep(line);
+#endif
     finish(line, true, 1);
     while (1) swiWaitForVBlank();
 }

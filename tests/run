@@ -55,7 +55,7 @@ echo '// unrelated' >> "$tmp/tool/runtime/lab.c"
   silent "before" "$tool" test --rom
   sed -i '/^test "right moves/,/^}/d' game/main_tests.blood
   "$tool" test
-  ! compgen -G 'build/shots/*.png' || { echo "pictures from a deleted test" >&2; exit 1; }
+  for left in build/shots/*.png; do [ ! -e "$left" ] || { echo "a picture from a deleted test: $left" >&2; exit 1; }; done
 )
 cp "$root/runtime/video.c" "$tmp/tool/runtime/video.c"
 cat > game/more.blood <<'END'
@@ -374,6 +374,40 @@ says "a DSi: false" "$tool" emu live "$tmp/card" 20
 echo 'dsi = true' >> nds.toml
 says "a DSi: true" "$tool" emu live "$tmp/card" 20
 "$root/tests/replay" "$tmp/card"
+echo "== a crash on the card, and its line"
+"$tool" new "$tmp/crash" --from "path:$root" > /dev/null; cd "$tmp/crash"; rm game/*_tests.blood
+echo 'crash_log = "/crash/log.txt"' >> nds.toml
+cat > game/main.blood <<'END'
+namespace game
+
+fn far(x: i32, y: i32) -> i32 {
+    let near = x + 1i32
+    near + y * 65536i32 +
+        x * 268435456i32
+}
+pub fn main() -> u8 {
+    provide { nds.Console } { if far(nds.Files.list("/").len().to_i32() + 8i32, 1i32) == 0i32 { 0u8 } else { 1u8 } }
+}
+END
+mkdir -p "$tmp/crash-card/crash"
+crashes() { # WHAT THE FILE ON THE CARD HAS
+  must_fail 'crash: integer overflow in game.far (expr' "$tool" emu live "$tmp/crash-card" 20
+  grep -Eq "$1" "$tmp/said" || { echo "not $1" >&2; cat "$tmp/said" >&2; exit 1; }
+}
+crashes 'crash log: [0-9]{2,3} bytes, from 20'
+grep -Eq '20..-..-.. ..:..:..  crash: integer overflow in game.far \(expr [0-9]+\)  \(crash-emu .*program [0-9a-f]{8}\)' "$tmp/said" || { cat "$tmp/said" >&2; exit 1; }
+expr=$(sed -nE 's/.*\(expr ([0-9]+)\).*/\1/p' "$tmp/said" | head -1)
+says 'game/main.blood:6  (integer_overflow)' "$tool" where game.far "$expr"
+must_fail 'no function named game.near' "$tool" where game.near 1
+# One line more fits, and then the older half goes.
+for ((i = 100; i < 139; i++)); do printf '%s %095d\n' $i 0; done > "$tmp/crash-card/crash/log.txt"
+crashes 'crash log: (39|40)[0-9][0-9] bytes, from 100 '
+for ((i = 139; i < 141; i++)); do printf '%s %095d\n' $i 0; done >> "$tmp/crash-card/crash/log.txt"
+crashes 'crash log: 2[01][0-9][0-9] bytes, from 121 '
+# Without the folder it still says why on the screen.
+rm -r "$tmp/crash-card/crash"
+must_fail 'crash: integer overflow in game.far' "$tool" emu live "$tmp/crash-card" 20
+! grep -q "crash log" "$tmp/said" || exit 1
 echo "== a replay waits for the right frame, and for a new card only when the contents change"
 replay=("$BLOOD_NDS_EMU/bin/nds-emu" build/*-emu.nds build/emu 20 replay "$tmp/card")
 must_fail 'expected input and .go 0' "${replay[@]}" <<< '.go 1'

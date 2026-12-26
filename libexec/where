@@ -1,0 +1,77 @@
+#!/usr/bin/env perl
+# where IRDIR DYLIB FUNCTION EXPR : the line of the source where a crash happened.
+#
+# The crash screen numbers the expression that failed, because that is all Blood's wasm32 IR has. A library for
+# this computer, made without optimizing, has the line of each check instead, and the same checks in the same
+# order. So this puts the two lists side by side. Where they differ, for some checks are made for one of the two
+# only, the checks around the one asked about say between which lines it is.
+use strict; use warnings;
+my ($irdir, $dylib, $name, $expr) = @ARGV;
+
+# What each function checks, in order: the kind of trap and, in the IR, the expression.
+my %asked;
+for my $file (glob("$irdir/*.ll")) {
+  open(my $in, '<', $file) or die "$file: $!\n";
+  my $fn;
+  while (<$in>) {
+    if (/^define [^@]*\@"?blood\$([^("]+)"?\(/) { $fn = $1; undef $fn if short($fn) ne $name; $asked{$fn} = [] if $fn }
+    elsif (/^\}/) { undef $fn }
+    elsif ($fn && /call void \@__blood_trap_(\w+?)(?:_id)?\((?:i32 -?\d+, i32 (-?\d+))?/) { push @{$asked{$fn}}, [$1, $2 // -1] }
+  }
+}
+# The name the crash screen has: see the end of libexec/lower.
+sub short { my $n = shift; $n =~ s/\$[0-9a-f]{32}$//; $n =~ s/^(.+?)_(?=\1\.)//; $n =~ s/_[0-9a-f]{32,}$//; $n =~ s/[^\w.<>, ]/ /g; return substr $n, 0, 60 }
+die "where: no function named $name in this program: is this the source of that ROM?\n" unless %asked;
+
+open(my $elf, '<:raw', $dylib) or die "$dylib: $!\n";
+my $all = do { local $/; <$elf> };
+my @parts;
+my ($at, $count) = (unpack('Q<', substr($all, 32, 8)), unpack('v', substr($all, 56, 2)));
+for my $i (0 .. $count - 1) {
+  my ($type, undef, $off, $va, undef, $size) = unpack('VVQ<Q<Q<Q<', substr($all, $at + 56 * $i, 40));
+  push @parts, [$va, $off, $size] if $type == 1;
+}
+sub place { my $va = shift; for (@parts) { return $_->[1] + $va - $_->[0] if $va >= $_->[0] && $va < $_->[0] + $_->[2] } die "where: $dylib has nothing at $va\n" }
+# What a check says when it fails: where its function's name is, -2, and where its line is.
+sub line_of {
+  my $va = hex shift;
+  my (undef, $kind, $to) = unpack('l<l<l<', substr($all, place($va), 12));
+  return undef if $kind != -2;
+  my $from = place($va + $to);
+  return substr($all, $from, index($all, "\0", $from) - $from);
+}
+my %made;
+open(my $code, '-|', 'llvm-objdump', '-d', '--no-show-raw-insn', $dylib) or die "where: this needs llvm-objdump\n";
+my ($fn, $line);
+while (<$code>) {
+  if (/^[0-9a-f]+ <(.*)>:$/) { $fn = $1; $fn =~ s/^blood\$//; undef $line; undef $fn unless exists $asked{$fn} }
+  next unless $fn;
+  $line = line_of($1) if /# (?:0x)?([0-9a-f]+) <\.lsite_/;
+  push @{$made{$fn}}, [$1, $line] if /call.*<__blood_trap_(\w+?)(?:\@plt)?>/;
+}
+close($code) or die "where: llvm-objdump failed\n";
+
+my %said;
+for my $fn (sort keys %asked) {
+  my ($a, $b) = ($asked{$fn}, $made{$fn} // []);
+  # The longest run of checks that both have.
+  my @most = map { [(0) x (@$b + 1)] } 0 .. @$a;
+  for my $i (reverse 0 .. $#$a) { for my $j (reverse 0 .. $#$b) {
+    $most[$i][$j] = $a->[$i][0] eq $b->[$j][0] ? 1 + $most[$i + 1][$j + 1] : $most[$i + 1][$j] > $most[$i][$j + 1] ? $most[$i + 1][$j] : $most[$i][$j + 1];
+  } }
+  my ($i, $j, @lines) = (0, 0);
+  while ($i < @$a && $j < @$b) {
+    if ($a->[$i][0] eq $b->[$j][0]) { $lines[$i++] = $b->[$j++][1] }
+    elsif ($most[$i + 1][$j] >= $most[$i][$j + 1]) { $i++ } else { $j++ }
+  }
+  my $sure = @$a == @$b && $most[0][0] == @$a;
+  for my $n (grep { $a->[$_][1] == $expr } 0 .. $#$a) {
+    if ($sure && $lines[$n]) { $said{"$lines[$n]  ($a->[$n][0])"} = 1; next }
+    my ($before) = grep { defined } map { $lines[$_] } reverse 0 .. $n;
+    my ($after) = grep { defined } map { $lines[$_] } $n .. $#$a;
+    my ($x, $y) = ($before // $after, $after // $before);
+    $said{defined $x ? "about $x" . ($x eq $y ? '' : " to $y") . "  ($a->[$n][0])" : "somewhere in $name  ($a->[$n][0])"} = 1;
+  }
+}
+die "where: $name has no check numbered $expr: is this the source of that ROM?\n" unless %said;
+print "$_\n" for sort keys %said;

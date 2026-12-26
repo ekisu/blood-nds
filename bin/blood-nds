@@ -18,6 +18,7 @@ usage: blood-nds COMMAND
                           nds.Console.Emulated
   test --rom [-k TEXT]    run the tests themselves on an emulated DS, as ARM code
   build                   make build/NAME.nds
+  where FUNCTION EXPR     the line of the source of a crash "in FUNCTION (expr EXPR)", for the same source
   emu run [SECONDS] [SCRIPT]
                           run the game on an emulated DS, or DSi with dsi = true, as fast as this
                           computer can, without a window; SCRIPT plays keys and stylus
@@ -80,6 +81,9 @@ enter_game() {
     die "nds.toml: stack_kb is a multiple of 8, from 16 to 512"
   [ -z "$ui" ] || ((stack >= 64)) || die "nds.toml: ui needs a stack_kb of at least 64"
   heap=$(setting heap_kb 2048)
+  crash_log=$(setting crash_log "")
+  [ -z "$crash_log" ] || [[ $crash_log =~ ^/[A-Za-z0-9_/.-]{1,99}$ ]] ||
+    die 'nds.toml: crash_log is a file on the card, in full, as in "/mygame/crash.txt"'
   [[ $name =~ ^[a-z0-9_-]{1,24}$ ]] || die "nds.toml: name takes 1 to 24 of a-z 0-9 _ -"
   [[ $heap =~ ^[0-9]+$ ]] && ((heap % 64 == 0 && heap >= 64 && heap <= most)) ||
     die "nds.toml: heap_kb is a multiple of 64, from 64 to $most"
@@ -121,6 +125,27 @@ need_blocksds() {
     die "BLOCKSDS and WONDERFUL_TOOLCHAIN must point to the BlocksDS SDK (nix develop sets them)"
 }
 
+# What says which source a ROM is from: the game's commit, with a + when it had changes, and the program itself.
+build_id() {
+  local commit
+  commit=$(git rev-parse --short HEAD 2>/dev/null) || commit=
+  [ -z "$commit" ] || [ -z "$(git status --porcelain 2>/dev/null)" ] || commit+=+
+  echo "${commit:+$commit }program ${1:0:8}"
+}
+
+# The program again, without optimizing, for this computer: it knows the lines that the ROM leaves out.
+where() {
+  [ $# -eq 2 ] && [[ $2 =~ ^[0-9]+$ ]] || die "usage: blood-nds where FUNCTION EXPR, as the crash screen has them: in FUNCTION (expr EXPR)"
+  [ "$(uname -sm)" = "Linux x86_64" ] || die "where works on Linux on x86-64 only"
+  need_blood
+  sync_packages
+  local out=build/where
+  rm -rf "$out"; mkdir -p "$out"
+  BLOOD_CPU=-mno-simd128 blood build "$entry" --target wasm32-unknown-unknown --emit ir -o "$out/ir" > "$out/log" 2>&1 &&
+    blood build "$entry" --dev --emit dylib -o "$out/lines.so" >> "$out/log" 2>&1 || { cat "$out/log" >&2; exit 1; }
+  "$home/libexec/where" "$out/ir" "$out/lines.so" "$1" "$2"
+}
+
 build() {
   need_blood
   need_blocksds
@@ -150,6 +175,7 @@ build() {
   [ -z "$stack" ] || echo "#define NDS_STACK_KB $stack" >> build/gen/config.h
   [ -z "${lab_seconds:-}" ] || printf '#define NDS_LAB\n#define NDS_LAB_SECONDS %s\n' "$lab_seconds" >> build/gen/config.h
   [ -z "${emulated:-}" ] || echo '#define NDS_EMU' >> build/gen/config.h
+  [ -z "$crash_log" ] || printf '#define NDS_CRASH_LOG "%s"\n#define NDS_BUILD "%s"\n' "$crash_log" "$(build_id "$sum")" >> build/gen/config.h
   printf '%s' "$title${author:+;$author}" > build/gen/banner.txt
   rm -f build/gen/icon.bmp
   [ ! -f icon.bmp ] || cp icon.bmp build/gen/icon.bmp
@@ -296,7 +322,7 @@ test_rom() {
     "$home/libexec/kept" keys "$common" > "$out/keys.tsv"
     if "$home/libexec/romtests" kept "$out"; then return; fi
   fi
-  (cd "$out" && emulated=1 name=tests heap=$test_heap build)
+  (cd "$out" && emulated=1 name=tests heap=$test_heap crash_log= build)
   "$home/libexec/romtests" run "$BLOOD_NDS_EMU/bin/nds-emu" "$out/build/tests.nds" "$out" || status=$?
   # What changed while they ran is not what passed.
   if [ -n "$common" ] && [ -f "$out/passed" ] && [ "$common" = "$("$home/libexec/kept" common "$home")" ] &&
@@ -340,6 +366,7 @@ case ${1:-help} in
     if [ "${1:-}" = --rom ]; then shift; test_rom "$@"; exit; fi
     test_here "$@" ;;
   build) enter_game; build ;;
+  where) shift; enter_game; where "$@" ;;
   run)
     enter_game; build
     for emu in melonDS desmume desmume-cli; do
