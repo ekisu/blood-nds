@@ -61,6 +61,7 @@ priv fn flat() needs { nds.Game, Tally } {
 }
 
 /// Layers that turn, bend and mix many colors, and a sky that changes from row to row.
+@inline(never)
 priv fn effects() needs { nds.Game, Tally } {
     let sky: Vec<u16> = Vec.new()
     for y in 0u32..192u32 { sky.push(rgb(y / 8u32, 4u32 + y / 12u32, 31u32 - y / 16u32).bits().to_u16()) }
@@ -105,6 +106,7 @@ priv fn page(i: u32) -> nds.Image {
     all[(i % 18u32).to_u64()]
 }
 
+@inline(never)
 priv fn album() needs { nds.Game, nds.Clock, Tally } {
     let slowest = 0u64
     for i in 0u32..40u32 {
@@ -130,6 +132,7 @@ priv fn album() needs { nds.Game, nds.Clock, Tally } {
     check("more pictures than fit", true)
 }
 
+@inline(never)
 priv fn drawing() needs { nds.Game, nds.Canvas, nds.Clock, Tally } {
     nds.Canvas.open()
     nds.Canvas.fill(0i32, 0i32, 256i32, 192i32, rgb(28u32, 28u32, 24u32))
@@ -168,6 +171,7 @@ priv fn map_bytes(count: u32) -> Vec<u8> {
 
 /// A view of 15 by 11 tiles in three layers, as a game with loaded pictures puts it together: tiles from
 /// a file into a list, and the list on the canvas.
+@inline(never)
 priv fn pictures() needs { nds.Game, nds.Device, nds.Canvas, nds.Pixels, Tally } {
     let sheet: Vec<u16> = Vec.filled<u16>(32768, 0u16) // 128 tiles of 16x16, one after another
     for tile in 0u32..128u32 { for y in 0u32..16u32 { for x in 0u32..16u32 {
@@ -257,6 +261,7 @@ priv fn pastes() needs { nds.Log, nds.Pixels, Tally } {
 }
 
 /// 6 pictures of 32 KB for 3D: together they do not fit in the 128 KB of textures.
+@inline(never)
 priv fn posters() needs { nds.Game, nds.Device, nds.Space, Tally } {
     let all: [nds.Texture; 6] = [assets.TEXTURE_POSTER_0, assets.TEXTURE_POSTER_1, assets.TEXTURE_POSTER_2, assets.TEXTURE_POSTER_3, assets.TEXTURE_POSTER_4, assets.TEXTURE_POSTER_5]
     let slowest = 0u64
@@ -289,6 +294,7 @@ priv fn posters() needs { nds.Game, nds.Device, nds.Space, Tally } {
     }
 }
 
+@inline(never)
 priv fn solid() needs { nds.Game, nds.Space, nds.Clock } {
     let slowest = 0u64
     for i in 0u32..60u32 {
@@ -347,6 +353,7 @@ priv fn heard(name: str, quiet: f32, loud: f32) needs { nds.Log, nds.Machine, Ta
     if nds.Machine.is_dsi() { check("$name is heard", loud > quiet * 4.0f32) }
 }
 
+@inline(never)
 priv fn noise() needs { nds.Game, nds.Device, Tally } {
     let on = nds.Mic.start(8000u32)
     if nds.Machine.is_dsi() { check("microphone", on) }
@@ -413,6 +420,7 @@ priv fn stack() needs { nds.Machine, nds.Log, Tally } {
     check("a deep stack", before > 0u32 && after >= 16384u32 && after < 27648u32)
 }
 
+@inline(never)
 priv fn storage() needs { nds.Game, nds.Device, Tally } {
     let t = nds.Clock.now()
     nds.Log.line("time ${t.year}-${t.month}-${t.day} ${t.hour}:${t.minute} weekday ${t.weekday}")
@@ -481,6 +489,7 @@ priv fn pieces_of_folders() needs { nds.Game, nds.Device, Tally } {
 }
 
 /// The picture is not kept: only whether the camera gave one.
+@inline(never)
 priv fn cameras() needs { nds.Game, nds.Canvas, nds.Camera, Tally } {
     nds.Canvas.open()
     check("outer camera", nds.Camera.open(.Outside) && nds.Camera.shoot())
@@ -534,6 +543,7 @@ priv fn secure() needs { nds.Game, nds.Device, Tally } {
     }
 }
 
+@inline(never)
 priv fn network() needs { nds.Game, nds.Device, Tally } {
     let start = nds.Clock.micros()
     let on = nds.Net.connect(50u32)
@@ -573,6 +583,7 @@ priv fn network() needs { nds.Game, nds.Device, Tally } {
     }
 }
 
+/// Its big parts stay out of its frame, or `stack` has no room to go deep.
 pub fn main() -> u8 {
     provide { nds.Console, Misses, Mix } {
         let mixed: [u16; 3] = [0u16; 3]
