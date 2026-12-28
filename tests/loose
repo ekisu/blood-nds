@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+# tests/loose: what the lab and a program do when an access point takes the console and lets it go. The code
+# is that of DSWifi with nix/dswifi.patch, runtime/net.c and runtime/lab.c. The card, the access points and
+# the time are made up, in tests/loose-sim.c. BLOOD_NDS_LWIP is the lwip folder of DSWifi's source.
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+wifi=$tmp/wifi
+mkdir -p "$wifi" "$tmp/stub/nds/arm9" "$tmp/stub/netinet"
+cp -r "$BLOOD_NDS_LWIP"/../{source,include} "$wifi/"
+chmod -R u+w "$wifi"
+# The part of the patch for lwIP, a submodule, is for tests/tcp.
+awk '/^diff /{ours = $0 !~ / a\/lwip\//} ours' "$root/nix/dswifi.patch" > "$tmp/wifi.patch"
+patch -s -d "$wifi" -p1 < "$tmp/wifi.patch"
+cp "$root/runtime/wpa_keys.h" "$wifi/source/arm7/twl/ath/"
+
+# As much of libnds as these files need
+cat > "$tmp/stub/nds.h" <<'END'
+#pragma once
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+typedef uint8_t u8; typedef uint16_t u16; typedef uint32_t u32; typedef uint64_t u64;
+typedef int8_t s8; typedef int16_t s16; typedef int32_t s32; typedef int64_t s64;
+typedef volatile u32 vu32; typedef volatile u16 vu16; typedef volatile u8 vu8;
+#define BIT(n) (1u << (n))
+#define ALIGN(n) __attribute__((aligned(n)))
+#define CACHE_LINE_SIZE 32
+#define TWL_CODE
+#define TWL_BSS
+#define TWL_DATA
+extern u32 REG_IME;
+static inline int enterCriticalSection(void) { return 0; }
+static inline void leaveCriticalSection(int x) { (void)x; }
+static inline void libndsCrash(const char *s) { puts(s); __builtin_trap(); }
+END
+echo '#include <nds.h>' > "$tmp/stub/nds/ndstypes.h"
+: > "$tmp/stub/nds/arm9/cp15_asm.h"
+printf '#pragma once\nstruct in6_addr { int x; };\n' > "$tmp/stub/netinet/in.h"
+
+# The parts of the lab and of the runtime that join, and that notice the end
+{
+    sed -n '/^static bool join(void) {/,/^static int open_listener/p' "$root/runtime/lab.c" | head -n -2
+    printf 'static int listener;\nstatic void lab_turn(void) {\n    frame();\n'
+    sed -n '/^        if (dropped || wifi_lost(&watch)) {/,/^        int fd = next_client(listener);/p' "$root/runtime/lab.c" | sed '$d'
+    echo '}'
+} > "$tmp/lab_part.h"
+sed -n '/^static bool online(void)/,/^\/\/ The same while the program goes on/p' "$root/runtime/net.c" > "$tmp/net_part.h"
+# DSWifi's choice, by the made-up clock
+cat > "$tmp/choice.c" <<'END'
+#include <time.h>
+unsigned sim_time(void);
+#define time(x) sim_time()
+#include "arm9/access_point.c"
+void forget_all(void) {
+    wifi_connect_state = WIFI_CONNECT_ERROR;
+    memset(wifi_bad, 0, sizeof(wifi_bad));
+    wifi_trying = false;
+    wifi_last_ssid_len = 0;
+}
+END
+
+objects=()
+compile() { # FILE FLAGS...
+    local object=$tmp/${#objects[@]}.o
+    ${CC:-cc} -std=gnu2x -O1 -w -I"$tmp/stub" -I"$tmp" -I"$wifi/source" -I"$wifi/include" "${@:2}" -c "$1" -o "$object"
+    objects+=("$object")
+}
+for file in arm7/access_point.c arm7/twl/update.twl.c arm7/twl/ath/wmi.twl.c common/mac_addresses.c; do
+    compile "$wifi/source/$file" -DARM7
+done
+compile "$tmp/choice.c" -DARM9 -DDSWIFI_ENABLE_LWIP
+compile "$root/tests/loose-sim.c" -DARM9
+compile "$root/tests/loose-sim.c" -DARM9 -DPROGRAM
+${CC:-cc} "${objects[@]}" -o "$tmp/loose"
+"$tmp/loose"
