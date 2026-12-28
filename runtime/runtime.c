@@ -218,7 +218,7 @@ _Noreturn void stop(const char *why, const char *where) {
     printf("\n BLOOD STOPPED\n\n %s\n\n %s", why, where);
     fflush(stdout);
     for (int i = 0; i < 16; i++) soundKill(i);
-    char line[120];
+    char line[256];
     snprintf(line, sizeof(line), "crash: %s %s", why, where);
     for (char *c = line, *to = line; ; c++) {
         if (*c == '\n') *c = ' ';
@@ -234,10 +234,14 @@ _Noreturn void stop(const char *why, const char *where) {
 
 _Noreturn void nds_trap(const Trap *t) {
     u32 kind = t && t->kind < sizeof(trap_names) / sizeof(trap_names[0]) ? t->kind : 0;
-    char where[96] = "";
+    char where[224] = "";
+    int n = 0;
     // len is 0 when fn holds a function id instead of its name.
     if (t && t->kind)
-        snprintf(where, sizeof(where), "in %s\n (expr %ld)", t->len ? t->fn : function_name((u32)t->fn), (long)(s32)t->expr);
+        n = snprintf(where, 96, "in %s\n (expr %ld)", t->len ? t->fn : function_name((u32)t->fn), (long)(s32)t->expr);
+    if (kind == 7) // out of memory
+        snprintf(where + (n < 95 ? n : 95), sizeof(where) - 95,
+                 "\n\n heap_kb is %d: raise it, or lower\n room in nds_ui.Look", NDS_HEAP_KB);
     stop(trap_names[kind], where);
 }
 

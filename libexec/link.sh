@@ -7,7 +7,7 @@ src=$BLOOD_NDS_RUNTIME
 gcc=$WONDERFUL_TOOLCHAIN/toolchain/gcc-arm-none-eabi/bin/arm-none-eabi-gcc
 sdk=$BLOCKSDS
 arm7=$sdk/sys/arm7/main_core/arm7_dswifi_maxmod.elf wifi=$sdk/libs/dswifi
-runtime="$src/runtime.c $src/video.c $src/space.c $src/audio.c $src/device.c $src/net.c $src/ui.c gen/assets.c"
+runtime="$src/runtime.c $src/video.c $src/space.c $src/audio.c $src/device.c $src/net.c $src/ui.c $src/float.c gen/assets.c"
 case $1 in
   game) inputs="$runtime blood.o" icon=gen/icon.bmp banner=$(cat gen/banner.txt) ;;
   console) inputs="$runtime $src/console.c" icon= banner="blood-nds tests" ;;
@@ -80,7 +80,7 @@ wrap="-Wl,--wrap=wifi_lwip_init,--wrap=sys_mark_tcpip_thread" # see wifi.h
 link() {
   # shellcheck disable=SC2086 # flags and objects are lists
   "$gcc" $flags $objects -L"$sdk/libs/libnds/lib" -L"$wifi/lib" -L"$sdk/libs/maxmod/lib" \
-    -Wl,--gc-sections $wrap -Wl,--defsym=__dtcm_data_size="$1" -Wl,--start-group -ldswifi9 -lmm9 -lnds9 -lc -Wl,--end-group -o "$2.elf" 2> objects/link.said
+    -Wl,--gc-sections $wrap -Wl,--defsym=__dtcm_data_size="$1" -Wl,--start-group -ldswifi9 -lmm9 -lnds9 -lc -Wl,--end-group -Wl,-Map="objects/map" -o "$2.elf" 2> objects/link.said
 }
 for data in 2048 4096 8192; do
   if link $data "$1"; then linked=1; break; fi
@@ -88,5 +88,34 @@ for data in 2048 4096 8192; do
 done
 cat objects/link.said >&2
 [ -n "${linked:-}" ] || exit 1
+# Main memory is slow, and the cache in front of it holds 8 KB of code. What a program runs the most goes to
+# the fast code memory it leaves empty: see libexec/fast.
+# faster NAME
+faster() {
+  perl "$(dirname "$0")/fast" objects/map > objects/fast || return 1
+  [ -s objects/fast ] || return 0 # the game fills it
+  bin=${gcc%gcc}
+  while read -r file section new; do
+    case $file in
+      *\)) # in an archive: take it out
+        member=${file##*\(} member=${member%\)} file=${file%\(*}
+        if [ ! -f "objects/$member" ]; then
+          (cd objects && "${bin}ar" x "$file" "$member") || return 1
+          objects="$objects objects/$member"
+        fi
+        file=$member ;;
+    esac
+    printf '%s\n' "--rename-section $section=$new" >> "objects/$(basename "$file").moves"
+  done < objects/fast
+  moved=
+  for f in $objects; do
+    o=objects/$(basename "$f")
+    if [ -f "$o.moves" ]; then "${bin}objcopy" "@$o.moves" "$f" "$o.fast" || return 1; f=$o.fast; fi
+    moved="$moved $f"
+  done
+  objects=$moved
+  link "$data" objects/fast && mv objects/fast.elf "$1.elf"
+}
+[ "$1" != game ] || faster "$1" || echo "blood-nds: nothing was moved to fast code memory" >&2
 # shellcheck disable=SC2086 # pack is a list
 "$sdk/tools/ndstool/ndstool" -c "$1.nds" -9 "$1.elf" -7 "$arm7" -b "$icon" "$banner" $pack > /dev/null

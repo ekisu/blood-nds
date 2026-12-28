@@ -8,6 +8,7 @@
 #include <unistd.h>
 #include <poll.h> // it uses types from the ones above
 
+#include <mbedtls/entropy.h>
 #include <mbedtls/platform_time.h>
 #include <mbedtls/platform_util.h>
 #include <mbedtls/psa_util.h>
@@ -29,15 +30,20 @@ struct tm *mbedtls_platform_gmtime_r(const mbedtls_time_t *t, struct tm *out) { 
 
 // The DS has no random number generator, and DSWifi's holds only 32 bits, which can be guessed by
 // trying them all. So hash together everything a stranger cannot know: noise from the microphone,
-// when things happened, and a seed on the card that every run replaces.
+// when things happened, and a seed on the card that every run replaces. Only the noise counts: times
+// can be guessed, and a card can be copied, restored, read-only or first used by a run without noise.
+// Without noise there are no random numbers, and so no TLS.
 #define SEED_FILE "/_nds/blood-nds.seed"
-#define NOISE 4096 // samples: a quarter of a second
+#define NOISE 4096 // samples: a quarter of a second at 16 kHz
+#define SURPRISES (NOISE / 8)
+#define FARTHEST 1024 // samples
 
 uint32_t Wifi_Random(void);
 static u8 secret[64];
 static s16 noise_buffer[512] __attribute__((aligned(32)));
 static s16 *volatile noise;
 static vu32 noise_len;
+static const char *no_random = ""; // why there are none
 
 static void noise_heard(void *data, int bytes) {
     const s16 *in = memUncached(data);
@@ -52,36 +58,60 @@ static void stir_moment(mbedtls_sha512_context *h) {
     stir(h, more, sizeof(more));
 }
 
-static void gather(void) {
+// Whether noise has all its samples and they are hard to guess. An absent, silent or stuck microphone and a
+// short loop repeat what came some samples before, or change by as much as it did. Being wrong about one
+// sample in eight is worth some 800 bits at most (0.19 each), and a key needs 256. This finds simple
+// faults; it does not prove that the rest is noise.
+static bool noisy(void) {
+    if (noise_len < NOISE) return false;
+    const s16 *s = noise;
+    for (u32 back = 1; back <= FARTHEST; back++) {
+        u32 values = 0, steps = 0;
+        for (u32 i = back + 1; i < NOISE && (values < SURPRISES || steps < SURPRISES); i++) {
+            values += s[i] != s[i - back];
+            steps += (u16)(s[i] - s[i - 1]) != (u16)(s[i - back] - s[i - back - 1]);
+        }
+        if (values < SURPRISES || steps < SURPRISES) return false;
+    }
+    return true;
+}
+
+// Fill noise, from the game's recording if there is one. A microphone that gives nothing for a second is not there.
+static void hear(mbedtls_sha512_context *h) {
+    bool shared = mic_on;
+    u32 from = mic_written;
+    if (!shared) {
+        DC_FlushRange(noise_buffer, sizeof(noise_buffer));
+        if (!soundMicRecord(noise_buffer, sizeof(noise_buffer), MicFormat_12Bit, 16000, noise_heard)) return;
+    }
+    for (u32 idle = 0, before = 0; idle < 60 && noise_len < NOISE; idle++) {
+        cothread_yield_irq(IRQ_VBLANK);
+        if (shared) noise_len += mic_peek(noise + noise_len, from + noise_len, NOISE - noise_len);
+        if (noise_len != before) idle = 0;
+        before = noise_len;
+        stir_moment(h);
+        alive();
+    }
+    if (shared) return;
+    soundMicOff();
+    for (int i = 0; i < 2; i++) cothread_yield_irq(IRQ_VBLANK); // a last block may be on its way
+}
+
+static bool gather(void) {
+    noise_len = 0;
+    if (!(noise = malloc(NOISE * sizeof(s16)))) { no_random = "out of memory: lower heap_kb"; return false; }
     mbedtls_sha512_context h;
     mbedtls_sha512_init(&h);
     mbedtls_sha512_starts(&h, 0);
     stir(&h, secret, sizeof(secret));
 
-    bool noisy = false, seeded = false;
-    noise = mic_on ? NULL : malloc(NOISE * sizeof(s16));
-    if (noise) {
-        noise_len = 0;
-        DC_FlushRange(noise_buffer, sizeof(noise_buffer));
-        if (soundMicRecord(noise_buffer, sizeof(noise_buffer), MicFormat_12Bit, 16000, noise_heard)) {
-            for (int i = 0; i < 90 && noise_len < NOISE; i++) {
-                cothread_yield_irq(IRQ_VBLANK);
-                stir_moment(&h);
-                alive();
-            }
-            soundMicOff();
-            for (int i = 0; i < 2; i++) cothread_yield_irq(IRQ_VBLANK); // a last block may be on its way
-            // An absent microphone repeats itself; a real one changes most of the time.
-            u32 changes = 0;
-            for (u32 i = 1; i < noise_len; i++) changes += noise[i] != noise[i - 1];
-            noisy = changes > NOISE / 8;
-            stir(&h, noise, noise_len * sizeof(s16));
-        }
-        mbedtls_platform_zeroize(noise, NOISE * sizeof(s16));
-        s16 *old = noise;
-        noise = NULL;
-        free(old);
-    }
+    hear(&h);
+    bool good = noisy();
+    stir(&h, noise, noise_len * sizeof(s16));
+    mbedtls_platform_zeroize(noise, NOISE * sizeof(s16));
+    s16 *old = noise;
+    noise = NULL;
+    free(old);
     time_t now = time(NULL);
     stir(&h, &now, sizeof(now));
     stir(&h, PersonalData, sizeof(*PersonalData));
@@ -90,9 +120,9 @@ static void gather(void) {
     FILE *f = card ? fopen(SEED_FILE, "rb") : NULL;
     if (f) {
         u8 seed[64];
-        seeded = fread(seed, 1, sizeof(seed), f) == sizeof(seed);
+        size_t n = fread(seed, 1, sizeof(seed), f);
         fclose(f);
-        stir(&h, seed, sizeof(seed));
+        stir(&h, seed, n);
         mbedtls_platform_zeroize(seed, sizeof(seed));
     }
     stir_moment(&h);
@@ -109,16 +139,18 @@ static void gather(void) {
         mbedtls_platform_zeroize(next, sizeof(next));
         mbedtls_platform_zeroize(seed, sizeof(seed));
     }
-    if (!noisy && !seeded) nds_log((const u8 *)"https: no microphone noise and no seed, so its keys are weak", 60);
+    no_random = good ? "" : "no noise from the microphone to make keys from";
+    return good;
 }
 
 int mbedtls_hardware_poll(void *data, unsigned char *out, size_t len, size_t *got) {
     (void)data;
     static bool gathered;
     static u32 turn;
-    if (!gathered) gather();
-    gathered = true;
-    for (*got = 0; *got < len;) {
+    *got = 0;
+    // The next call listens again.
+    if (!gathered && !(gathered = gather())) return MBEDTLS_ERR_ENTROPY_SOURCE_FAILED;
+    while (*got < len) {
         mbedtls_sha512_context h;
         u8 block[64];
         mbedtls_sha512_init(&h);
@@ -232,7 +264,7 @@ static const char *refusal(const Tls *t, int result) {
 static Tls *handshake(int fd, const char *host) {
     // Without a date no certificate can be checked, and an unset clock says 2000.
     if (time(NULL) < 1767225600) { problem = "set the console's date and time"; return NULL; }
-    if (!configure()) { problem = "TLS did not start: lower heap_kb"; return NULL; }
+    if (!configure()) { problem = *no_random ? no_random : "TLS did not start: lower heap_kb"; return NULL; }
     Tls *t = calloc(1, sizeof(*t));
     if (!t) { problem = "out of memory: lower heap_kb"; return NULL; }
     t->fd = fd;

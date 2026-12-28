@@ -802,6 +802,9 @@ pub layer FakeSurface: Surface, FakeSurfaceControl {
     })
     fn open() {}
     fn open_low() {}
+    fn close() {
+        state.with_mutex<SurfaceState, ()>(|mut s: SurfaceState| { s.boxes.clear(); s.texts.clear(); s.seen_boxes.clear(); s.seen_texts.clear() })
+    }
     fn clip(x: i32, y: i32, w: i32, h: i32) { let _ = (x, y, w, h) }
     fn box(x: i32, y: i32, w: i32, h: i32, radius: i32, color: Color, alpha: u32) {
         let _ = radius

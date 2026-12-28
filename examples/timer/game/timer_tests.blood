@@ -40,7 +40,8 @@ test "the program runs until the Start key" {
         provide { nds.FakeDevice } {
             let s = State {}
             nds_ui.run<State, Msg>(nds_ui.Look { area: LOOK }, mut s, draw, on, tick)
-            assert nds.FakeSurfaceControl.shows() == 6 && nds.FakeSurfaceControl.texts().contains("running")
+            // The first one, the touch, its end and A. Nothing changes in the other two frames, so they show nothing.
+            assert nds.FakeSurfaceControl.shows() == 4 && nds.FakeSurfaceControl.texts().contains("running")
         }
     }
 }

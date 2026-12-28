@@ -350,6 +350,10 @@ test "the fake surface keeps the last picture shown" {
         assert FakeSurfaceControl.color_at(40i32, 5i32) is .None
         let _ = Surface.show()
         assert FakeSurfaceControl.texts().is_empty()
+        Surface.box(0i32, 0i32, 20i32, 20i32, 0i32, red, 32u32)
+        let _ = Surface.show()
+        Surface.close()
+        assert FakeSurfaceControl.color_at(5i32, 5i32) is .None
     }
 }
 

@@ -29,6 +29,7 @@ pub extern service Shim {
     fn canvas(screen: u32, on: u32) = "nds_canvas";
     fn canvas_scroll(screen: u32, x: i32, y: i32) = "nds_canvas_scroll";
     fn ui_open(low: u32) = "nds_ui_open";
+    fn ui_close() = "nds_ui_close";
     fn ui_clip(x: i32, y: i32, w: i32, h: i32) = "nds_ui_clip";
     fn ui_box(x: i32, y: i32, w: i32, h: i32, radius: i32, rgb15: u32, alpha: u32) = "nds_ui_box";
     fn ui_text(x: i32, y: i32, rgb15: u32, alpha: u32, text: [u8]) = "nds_ui_text";
@@ -193,6 +194,7 @@ pub layer HardwarePixels: Pixels needs { Shim } {
 pub layer HardwareSurface: Surface needs { Shim } {
     fn open() { Shim.ui_open(0u32) }
     fn open_low() { Shim.ui_open(1u32) }
+    fn close() { Shim.ui_close() }
     fn clip(x: i32, y: i32, w: i32, h: i32) { Shim.ui_clip(x, y, w, h) }
     fn box(x: i32, y: i32, w: i32, h: i32, radius: i32, color: Color, alpha: u32) { Shim.ui_box(x, y, w, h, radius, color.bits(), alpha) }
     fn text(x: i32, y: i32, color: Color, alpha: u32, text: str) { Shim.ui_text(x, y, color.bits(), alpha, std.bytes.of_str(text)) }

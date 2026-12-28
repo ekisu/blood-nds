@@ -5,7 +5,7 @@ Make Nintendo DS games in [Blood](https://blood-lang.org). Your game is plain Bl
 ```sh
 nix run github:ekisu/blood-nds -- new mygame
 cd mygame
-nix develop           # Blood 0.0.23, LLVM, blood-nds and an emulator
+nix develop           # Blood 0.0.26, LLVM, blood-nds and an emulator
 blood-nds test
 blood-nds run
 ```
@@ -26,11 +26,11 @@ mygame/
 
 `.nds/` and `build/` are generated. `.nds/nds` is the DS package, copied from the tool on every build so it always matches the C runtime. To try local changes to blood-nds in a game, create it with `--from path:/your/blood-nds`.
 
-To move a game to a newer blood-nds, run `nix flake update blood-nds`. For the move from Blood 0.0.21 or 0.0.22:
+To move a game to a newer blood-nds, run `nix flake update blood-nds`. For the move from an older Blood, up to 0.0.25:
 
-1. Set `toolchain: "0.0.23"` in each `workspace.blood` and enter the new shell.
+1. Set `toolchain: "0.0.26"` in each `workspace.blood` and enter the new shell.
 2. Run `blood-nds sync`, then `blood pkg lock` for dependencies from Blood such as `ui`, and `blood pkg fetch` for locked dependencies. Commit the new pins and locks.
-3. Run `blood-nds check`. Each external package must declare its namespace. List sibling packages you call in `deps` or `test_deps`, and use public accessors for another package's private fields.
+3. Run `blood-nds check`. Each external package must declare its namespace. List sibling packages you call in `deps` or `test_deps`, and use public accessors for another package's private fields. In a pattern, `{ NAME }` now always makes a local: write `{ NAME: NAME }` to match a constant.
 
 A function asks for the parts of the console it uses, and `main` provides the real ones:
 
@@ -156,7 +156,9 @@ With `https = true`, `nds.Net.get` and `post` take `https://` addresses and `nds
 - The console's date must be right, because certificates have dates. With the clock unset, every HTTPS call fails and says so.
 - A request keeps the game waiting: 1 to 2.5 seconds on a DSi, 2 to 5 in an emulated DS. Show a message first.
 - Hosts are checked against Mozilla's trusted roots, as they were when you last updated blood-nds. There is no way to skip the check.
-- The console has no random number generator. The runtime makes keys from microphone noise, timing and a seed it keeps in `/_nds/blood-nds.seed`. That is fine for scores and public data. Do not trust it with payments or important passwords.
+- The console has no random number generator. The runtime makes keys from microphone noise, and stirs in timing and a seed it keeps in `/_nds/blood-nds.seed`. The first HTTPS call of each run listens for a quarter of a second. If the game is recording, it uses the game's samples instead: don't send that recording to anyone.
+- Without that noise there is no HTTPS: `get`, `post` and `open_secure` fail, and `nds.Net.problem` says `no noise from the microphone to make keys from`. The next call listens again. The seed on the card is not enough, because cards are copied and restored. `http://`, `nds.Net.open` and the Wi-Fi do not need noise.
+- The runtime refuses a microphone that is absent, silent or stuck, or that repeats a short loop. It cannot prove that the rest is good noise. That is fine for scores and public data. Do not trust it with payments or important passwords.
 
 ## Interfaces with `ui`
 
@@ -179,7 +181,9 @@ nds_ui.run<State, Msg>(nds_ui.Look { area: .Both, fonts: [assets.FONT_BODY_12, a
 
 `draw` describes the interface, `on` answers its messages, and `tick` reads the buttons on every frame. `area` is the bottom screen, which leaves the top one for 3D and sprites, or both screens as one tall one. `nds_ui.font(1u8)` in a `ui.Style` picks the second font. A game with its own loop uses `nds_ui.open` and `Screen.frame`, and draws over the interface with `nds.Surface`. `examples/timer` is a whole program with tests.
 
-- `ui` works only when something changed. That costs a DSi 15 to 50 ms, so one to three frames, and a DS more. Do not change its state on every frame: draw what moves with `nds.Surface`.
+- `ui` works only when something changed. On a small page of the bottom screen, a DSi should take about 18 ms for a tap, 21 ms for a new page and 21 ms for a list that scrolls: two frames, and a DS takes more. These times are estimates, not yet measured on a console. The same page drawn straight on `nds.Surface` took a DSi 5, 8 and 7 ms. Do not change the state on every frame: draw what moves with `nds.Surface`.
+- Animations of `ui` run, at an estimated 7 ms a frame on a DSi, after a first one of 19 ms. They count frames, so a late frame slows them down.
+- `room` in `nds_ui.Look` is how many boxes, texts and buttons have memory from the start. The default, 128, takes about 1270 KB of the heap, and 32 take 380. An interface with more than `room` still works, and asks for more memory while it runs.
 - Sizes are in pixels. Text is ASCII. Boxes, borders, round corners, see-through colors and wrapped text are drawn; images, shadows, gradients and blur are not.
 - The program gets a stack of 64 KB, unless `stack_kb` says more, and the log says how much of it was used.
 ## Your own C
@@ -210,6 +214,8 @@ pub fn main() -> u8 {
 `game/package.blood` lists the names: `ffi: Ffi { symbols: ["mygame_sum"] }`. Start them with your game's, so they do not clash with the console's. Blood does not check C: a wrong pointer can corrupt anything, and code that sets up video, sound or interrupts by itself can get in the way of `nds`.
 
 Data marked `DTCM_DATA` or `DTCM_BSS` goes to the fast memory that the stack also uses. There are about 500 bytes for a game. With more, the fast part of the stack is 2 KB smaller, or 6 KB, and up to about 6,600 bytes fit.
+
+Code marked `ITCM_CODE` goes to 32 KB of fast memory, where it does not wait for the cache. Yours comes first: what you leave free gets the parts of Blood, of `nds.Surface` and of `ui` that a program runs the most, if yours uses them. `libexec/fast` has the list.
 
 ## On an emulated DS
 
@@ -280,7 +286,7 @@ The console finds an open network already in its settings, and this computer pas
 
 ### Tests that passed before
 
-Blood remembers the tests that passed and does not run them again until code they reach changes. `blood-nds` does the same for those on `nds.Console.Emulated` and in the ROM. It counts the test tools, runtime, emulator, compiler, settings, `assets/` and `c/`, and says how many it kept. Another checkout can reuse those results and their pictures. Blood can give the same code a different digest when one checkout has seen earlier versions of it. Then those tests run again. Blood keeps its own results per checkout, so the other tests still run the first time there. With `-k`, blood-nds runs the selected ROM and emulated tests again. Blood can still reuse a plain test. `BLOOD_NO_VERDICT_CACHE=1` forces all selected tests to run: do that before a release. On this computer, tests that read files, the environment or the network run every time, and so do those that use `dbg` or `nds.Fake`. Keep them short: `--slowest 10` shows which are not.
+Blood remembers the tests that passed and does not run them again until code they reach changes. `blood-nds` keeps those on `nds.Console.Emulated` and in the ROM too, but any edit of the game's packages runs them all again. It also counts the test tools, runtime, emulator, compiler, settings, `assets/` and `c/`, and says how many it kept. Another checkout can reuse those results and their pictures. Blood keeps its own results per checkout, so the other tests still run the first time there. With `-k`, blood-nds runs the selected ROM and emulated tests again. Blood can still reuse a plain test. `BLOOD_NO_VERDICT_CACHE=1` forces all selected tests to run: do that before a release. On this computer, tests that read files, the environment or the network run every time, and so do those that use `dbg` or `nds.Fake`. Keep them short: `--slowest 10` shows which are not.
 
 ### What it cannot tell
 
@@ -288,7 +294,7 @@ The emulator is [melonDS DS](https://github.com/JesseTG/melonds-ds). Its picture
 
 - **Speed.** It has no data cache, so a frame that fits here may not fit there. In `tests/suite`, 3D takes a third to a half less time than on a DSi, and canvas lines a quarter to a third more. Under `nds.Console.Emulated`, times mean nothing.
 - **Your own C.** Forgetting `DC_FlushRange` before a DMA works here and fails on a DS.
-- **What comes from outside.** The microphone hears nothing and the cameras see a made-up picture. The Wi-Fi is an open network that goes through your computer, which programs find at `10.64.0.1`: a server that listens on `127.0.0.1` is enough to test a client. WPA2, the radio and its speed are not there. Except in `emu live`, the console's time runs faster than the network's, so a wait of 18 seconds may be over in two: `NDS_EMU_PACE=1` holds `emu run` to the pace of a console, for tests against real servers.
+- **What comes from outside.** The microphone hears nothing, except in `emu live` and `emu replay`, where it hears the noise that HTTPS needs. The cameras see a made-up picture. The Wi-Fi is an open network that goes through your computer, which programs find at `10.64.0.1`: a server that listens on `127.0.0.1` is enough to test a client. WPA2, the radio and its speed are not there. Except in `emu live`, the console's time runs faster than the network's, so a wait of 18 seconds may be over in two: `NDS_EMU_PACE=1` holds `emu run` to the pace of a console, for tests against real servers.
 
 ## On a real DS
 
@@ -353,7 +359,7 @@ Blood has no 32-bit ARM target. It does have wasm32, whose LLVM IR already has 3
 
 All your games share `$XDG_CACHE_HOME/blood-nds` (by default `~/.cache/blood-nds`). Compiled C is removed after 30 days without use. Compiled ARM parts (in `arm/`) and test results are removed after 7 days without use. Deleting the folder is safe.
 
-Blood 0.0.23 keeps each workspace in `$BLOOD_CACHE_DIR/v1/ws/<key>/f36/`. The cache defaults to `$XDG_CACHE_HOME/blood` or `~/.cache/blood`. Locked packages live in `v1/pkgs/`. Removing a worktree leaves its stores behind. With Blood stopped, check the `physical_path` in each `v1/ws/<key>/origin` and delete only the key directories for that worktree, including its ROM test workspaces under `build/`. For a temporary checkout you can set `BLOOD_CACHE_DIR` to a fresh absolute directory and delete that directory afterwards. Old project-local `.blood/` stores can be removed once you stop using the old compiler.
+Blood 0.0.26 keeps each workspace in `$BLOOD_CACHE_DIR/v1/ws/<key>/f43/`. The cache defaults to `$XDG_CACHE_HOME/blood` or `~/.cache/blood`. Locked packages live in `v1/pkgs/`. Removing a worktree leaves its stores behind. With Blood stopped, check the `physical_path` in each `v1/ws/<key>/origin` and delete only the key directories for that worktree, including its ROM test workspaces under `build/`. For a temporary checkout you can set `BLOOD_CACHE_DIR` to a fresh absolute directory and delete that directory afterwards. Old project-local `.blood/` stores can be removed once you stop using the old compiler.
 
 The rewrite edits text the compiler prints, so blood-nds accepts one Blood version. To move to a new one, change it in `bin/blood-nds`, `flake.nix` and every `workspace.blood`, refresh `examples/timer/package.lock` with `blood pkg lock` after `blood-nds sync`, check the rewrites and function names against `build/ir/`, then run `tests/run`.
 

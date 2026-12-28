@@ -60,6 +60,8 @@ void canvas_frame(void);
 void video_vblank(void);
 bool layer_2_flat(void);
 extern bool space_on, canvas_on[2], mic_on, lines_on;
+extern vu32 mic_written; // samples of the game's recording so far
+u32 mic_peek(s16 *out, u32 from, u32 room);
 void nds_log(const u8 *text, u32 len);
 #define UNTOUCHED 0xB100D5AF // marks what a stack has not used
 extern void (*space_frame)(void), (*tone_frame)(void), (*ui_frame)(void), (*net_frame)(void);
