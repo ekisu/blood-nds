@@ -85,7 +85,8 @@ for name in "a new test" "another name"; do
 done
 rm game/new_tests.blood
 says "executed=1" "$tool" test -k "an emulated DS" # asked for by name, it runs
-says "2 passed, 0 failed, in a ROM: 1 before" "$tool" test --rom
+# Blood does not say what a test reaches before it runs, so any edit runs them all again.
+says "2 passed, 0 failed, in a ROM$" "$tool" test --rom
 says "2 passed, 0 failed, in a ROM: all before" "$tool" test --rom
 echo "== a ROM with just the tests asked for"
 touch build/rom/shots/untouched
@@ -110,9 +111,9 @@ silent "did not run" "$tool" test
 silent "before" "$tool" test --rom
 # A mistake in what they use is found, each time, and the way back is still known.
 sed -i 's/n \* 2u32/n * 3u32/' game/more.blood
-for _ in 1 2; do
+for before in '$' ': 1 before'; do # the one that passed is kept the second time
   if "$tool" test > "$tmp/said" 2>&1 || ! grep -q "failed=2" "$tmp/said"; then cat "$tmp/said" >&2; exit 1; fi
-  if "$tool" test --rom > "$tmp/said" 2>&1 || ! grep -q "1 passed, 1 failed, in a ROM: 1 before" "$tmp/said"; then cat "$tmp/said" >&2; exit 1; fi
+  if "$tool" test --rom > "$tmp/said" 2>&1 || ! grep -q "1 passed, 1 failed, in a ROM$before" "$tmp/said"; then cat "$tmp/said" >&2; exit 1; fi
 done
 sed -i 's/n \* 3u32/n * 2u32/' game/more.blood
 says "did not run" "$tool" test
