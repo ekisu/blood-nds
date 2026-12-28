@@ -6,8 +6,8 @@
   outputs = { self, nixpkgs }:
     let
       systems = {
-        x86_64-linux = { asset = "linux-x86_64"; sha256 = "22bc7b4896607dfc0d69dab91db54416b94367b81646e77d12054f682866ec9a"; };
-        aarch64-linux = { asset = "linux-arm64"; sha256 = "d91624e00ac7560d213b17b6e0e44bd147710971a15a4fbd6985bf6efb506d7e"; };
+        x86_64-linux = { asset = "linux-x86_64"; sha256 = "48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6"; };
+        aarch64-linux = { asset = "linux-arm64"; sha256 = "5dfb7513c951b806aa32caf6c2bfedefd07e509571634624f5f27062ad219870"; };
       };
       each = f: builtins.mapAttrs (system: release: f nixpkgs.legacyPackages.${system} system release) systems;
     in
@@ -16,7 +16,7 @@
         # Must match BLOOD_VERSION in bin/blood-nds: libexec/lower depends on this compiler's output.
         blood = pkgs.stdenvNoCC.mkDerivation rec {
           pname = "blood";
-          version = "0.0.23";
+          version = "0.0.26";
           src = pkgs.fetchurl {
             url = "https://github.com/anomalyco/blood/releases/download/v${version}/blood-${version}-${release.asset}.tar.gz";
             inherit (release) sha256;

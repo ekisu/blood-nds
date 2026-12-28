@@ -2,7 +2,7 @@
 # blood-nds: build Nintendo DS games written in Blood.
 set -euo pipefail
 
-BLOOD_VERSION=0.0.23
+BLOOD_VERSION=0.0.26
 home=${BLOOD_NDS_HOME:-$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)}
 
 die() { echo "blood-nds: $*" >&2; exit 1; }
