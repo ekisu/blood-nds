@@ -15,7 +15,7 @@ index ea95ffe..23b81ac 100644
  static const u8_t tcp_persist_backoff[7] = { 3, 6, 12, 24, 48, 96, 120 };
  
 diff --git a/source/arm7/twl/ath/wmi.twl.c b/source/arm7/twl/ath/wmi.twl.c
-index b6b8abf..112ca40 100644
+index b6b8abf..18e86d8 100644
 --- a/source/arm7/twl/ath/wmi.twl.c
 +++ b/source/arm7/twl/ath/wmi.twl.c
 @@ -15,6 +15,7 @@
@@ -26,7 +26,15 @@ index b6b8abf..112ca40 100644
  #include "arm7/twl/ath/mbox.h"
  #include "arm7/twl/ieee/wpa.h"
  #include "arm7/twl/card.h"
-@@ -48,10 +49,11 @@ static u8 device_nonce[32];
+@@ -36,6 +37,7 @@ static bool wmi_bIsReady;
+ 
+ // Set to true between WMI_START_SCAN_CMD and WMI_SCAN_COMPLETE_EVENT
+ static bool wmi_is_scanning;
++static bool scan_begun; // the search asked for its first channel
+ 
+ static bool ap_connected;
+ static bool ap_connecting;
+@@ -48,10 +50,11 @@ static u8 device_nonce[32];
  static u8 device_ap_mic[16];
  static gtk_keyinfo device_gtk_keyinfo;
  static ptk_keyinfo device_ptk;
@@ -39,7 +47,7 @@ index b6b8abf..112ca40 100644
  static void wmi_set_scan_params(u8 flags, u16 maxact_chdwell_time,
                                  u16 pas_chdwell_time, u16 minact_chdwell_time);
  
-@@ -382,11 +384,12 @@ void wmi_handle_pkt(u16 pkt_cmd, u8* pkt_data, u32 len, u32 ack_len)
+@@ -382,11 +385,12 @@ void wmi_handle_pkt(u16 pkt_cmd, u8* pkt_data, u32 len, u32 ack_len)
  
              ap_connected = true;
              ap_connecting = false;
@@ -53,12 +61,16 @@ index b6b8abf..112ca40 100644
              }
  
              break;
-@@ -399,10 +402,14 @@ void wmi_handle_pkt(u16 pkt_cmd, u8* pkt_data, u32 len, u32 ack_len)
+@@ -399,10 +403,18 @@ void wmi_handle_pkt(u16 pkt_cmd, u8* pkt_data, u32 len, u32 ack_len)
                          pkt_data[4], pkt_data[5], pkt_data[6], pkt_data[7]);
              WLOG_FLUSH();
  
 +            WifiData->stats[WSTAT_HW_1B1]++; // how often the router let go, and the last reason
 +            WifiData->stats[WSTAT_HW_1B2] = pkt_data[8];
++            // Why a connection that was up ended: the card's reason, the router's and the channel. An answer
++            // to our own request, which comes after it, does not take its place.
++            if (ap_connected)
++                WifiData->stats[WSTAT_HW_1B3] = pkt_data[8] | pkt_data[0] << 8 | WifiData->curAp.channel << 16;
 +
              // TODO: Do different things depending on the disconnect reason?
  
@@ -68,7 +80,36 @@ index b6b8abf..112ca40 100644
  
              break;
          }
-@@ -914,6 +921,7 @@ void wmi_connect(void)
+@@ -423,6 +435,7 @@ void wmi_handle_pkt(u16 pkt_cmd, u8* pkt_data, u32 len, u32 ack_len)
+ 
+             if (err_id == 0x8) // ???
+             {
++                WifiData->stats[WSTAT_HW_1B4]++; // how often this made us let go
+                 wmi_disconnect_cmd();
+             }
+ 
+@@ -804,6 +817,8 @@ void wmi_scan_mode_start(void)
+     WLOG_FLUSH();
+ 
+     device_cur_channel_idx = 0;
++    scan_begun = false;
++    WifiData->stats[WSTAT_HW_1B5] = 0;
+ 
+     int lock = enterCriticalSection();
+ 
+@@ -845,6 +860,11 @@ void wmi_scan_mode_tick(void)
+     {
+         Wifi_AccessPointTick();
+ 
++        // Back at the first channel: times this search went through them all
++        if (device_cur_channel_idx == 0 && scan_begun)
++            WifiData->stats[WSTAT_HW_1B5]++;
++        scan_begun = true;
++
+         u16 mhz = channel_freqs[device_cur_channel_idx];
+ 
+         // WLOG_PRINTF("Scanning channel %u (%u)\n", device_cur_channel_idx, mhz);
+@@ -914,6 +934,7 @@ void wmi_connect(void)
          // Reset WPA handshake state
          has_sent_hs2 = false;
          has_sent_hs4 = false;
@@ -76,7 +117,7 @@ index b6b8abf..112ca40 100644
      }
  
      wmi_set_bss_filter(4, 0); // current beacon
-@@ -957,7 +965,8 @@ bool wmi_is_ready(void)
+@@ -957,7 +978,8 @@ bool wmi_is_ready(void)
      return wmi_bIsReady;
  }
  
@@ -86,7 +127,7 @@ index b6b8abf..112ca40 100644
  {
      u8 tmp8 = 1;
      wmi_send_pkt(WMI_SYNCHRONIZE_CMD, MBOXPKT_REQACK, &tmp8, sizeof(tmp8)); // 0x0?
-@@ -968,11 +977,15 @@ static void wmi_post_handshake(const u8 *tk, const gtk_keyinfo *gtk_info, const
+@@ -968,11 +990,15 @@ static void wmi_post_handshake(const u8 *tk, const gtk_keyinfo *gtk_info, const
  
      if (WifiData->curAp.security_type == AP_SECURITY_WPA2)
      {
@@ -106,7 +147,7 @@ index b6b8abf..112ca40 100644
      }
  
      tmp8 = 1;
-@@ -1176,6 +1189,29 @@ void data_send_link(void *ip_data, u32 ip_data_len)
+@@ -1176,6 +1202,29 @@ void data_send_link(void *ip_data, u32 ip_data_len)
      data_send_pkt_idk(ip_data, ip_data_len);
  }
  
@@ -136,7 +177,7 @@ index b6b8abf..112ca40 100644
  void data_handle_auth(u8 *pkt_data, u32 len, const u8* dev_bssid, const u8 *ap_bssid_)
  {
      (void)len;
-@@ -1230,9 +1266,7 @@ void data_handle_auth(u8 *pkt_data, u32 len, const u8* dev_bssid, const u8 *ap_b
+@@ -1230,9 +1279,7 @@ void data_handle_auth(u8 *pkt_data, u32 len, const u8* dev_bssid, const u8 *ap_b
          // Send our OK before we actually load keys
          data_send_wpa_handshake4(ap_bssid_, dev_bssid, replay);
  
@@ -147,7 +188,7 @@ index b6b8abf..112ca40 100644
      }
      else if (keyinfo == 0x1382)
      {
-@@ -1242,9 +1276,7 @@ void data_handle_auth(u8 *pkt_data, u32 len, const u8* dev_bssid, const u8 *ap_b
+@@ -1242,9 +1289,7 @@ void data_handle_auth(u8 *pkt_data, u32 len, const u8* dev_bssid, const u8 *ap_b
          // Send our OK before we actually load keys
          data_send_wpa_gtkrenew(ap_bssid_, dev_bssid, replay);
  
@@ -462,6 +503,258 @@ index ca720cf..7a7c4e6 100644
  
      // Check if we need to transfer anything
      Wifi_TWL_TxArm9QueueFlush();
+diff --git a/source/arm9/access_point.c b/source/arm9/access_point.c
+index 3c3b134..cc620c8 100644
+--- a/source/arm9/access_point.c
++++ b/source/arm9/access_point.c
+@@ -5,6 +5,9 @@
+ 
+ #include <netinet/in.h>
+ 
++#include <string.h>
++#include <time.h>
++
+ #include <nds.h>
+ #include <dswifi9.h>
+ 
+@@ -178,6 +181,169 @@ static int Wifi_FindMatchingAPFromWFC(Wifi_AccessPoint *match_dest)
+     return -1;
+ }
+ 
++// Which access point to take of a saved network, on a DSi
++// -------------------------------------------------------
++//
++// One that lets the console go soon after taking it, again and again, is left alone for a while when the
++// same network has another. When it is the only one it is tried all the same, each time a little later.
++// Times are seconds.
++
++#define WIFI_HELD       60 // a connection this long was a good one
++#define WIFI_TAKE_TIME  10 // to associate, before it counts as refused
++#define WIFI_DHCP_TIME  30 // to associate and give an address
++
++typedef struct {
++    u8 bssid[6];
++    u8 strikes; // connections in a row that did not hold
++    u32 at;     // when the last one ended
++} Wifi_BadAp;
++
++static Wifi_BadAp wifi_bad[8];
++static bool wifi_trying, wifi_was_up;
++static u32 wifi_tried_at, wifi_up_at;
++static char wifi_last_ssid[33];
++static u8 wifi_last_ssid_len;
++
++static u32 wifi_clock(void)
++{
++    return time(NULL);
++}
++
++static Wifi_BadAp *wifi_find_bad(const volatile void *bssid)
++{
++    for (int i = 0; i < 8; i++)
++    {
++        if (wifi_bad[i].strikes && Wifi_CmpMacAddr(wifi_bad[i].bssid, bssid))
++            return &wifi_bad[i];
++    }
++    return NULL;
++}
++
++// Look at how the last connection went. It must be called before asking the ARM7 for anything else.
++static void wifi_judge(void)
++{
++    if (!wifi_trying)
++        return;
++    wifi_trying = false;
++
++    u32 now = wifi_clock();
++    u32 held = wifi_was_up ? now - wifi_up_at : 0;
++    bool address = true;
++#ifdef DSWIFI_ENABLE_LWIP
++    address = wifi_get_ip() != 0;
++#endif
++
++    Wifi_BadAp *bad = wifi_find_bad(WifiData->curAp.bssid);
++
++    if (held >= WIFI_HELD)
++    {
++        if (bad)
++            bad->strikes = 0;
++        return;
++    }
++
++    // The program left a connection that worked, or changed its mind
++    if (wifi_was_up ? (WifiData->curMode == WIFIMODE_CONNECTED && address)
++                    : (WifiData->curMode != WIFIMODE_CANNOTCONNECT && now - wifi_tried_at < 5))
++        return;
++
++    if (!bad)
++    {
++        // A free place, or that of the one that failed the longest ago
++        bad = &wifi_bad[0];
++        for (int i = 0; i < 8 && bad->strikes; i++)
++        {
++            if (!wifi_bad[i].strikes || now - wifi_bad[i].at > now - bad->at)
++                bad = &wifi_bad[i];
++        }
++        Wifi_CopyMacAddr(bad->bssid, WifiData->curAp.bssid);
++        bad->strikes = 0;
++    }
++    // One that did not even let the console in took long to say so: go to another at once
++    bad->strikes += wifi_was_up ? 1 : 2;
++    if (bad->strikes > 5)
++        bad->strikes = 5;
++    bad->at = now;
++}
++
++static void wifi_try(int config)
++{
++    wifi_trying = true;
++    wifi_was_up = false;
++    wifi_tried_at = wifi_clock();
++    wifi_last_ssid_len = WifiData->wfc[config].ssid_len;
++    memcpy(wifi_last_ssid, (const char *)WifiData->wfc[config].ssid, sizeof(wifi_last_ssid));
++}
++
++static void wifi_up(void)
++{
++    wifi_was_up = true;
++    wifi_up_at = wifi_clock();
++}
++
++// Like Wifi_FindMatchingAPFromWFC(), but it waits until a new search went through all the channels, and
++// takes the strongest access point of those that hold.
++static int Wifi_ChooseAPFromWFC(Wifi_AccessPoint *match_dest)
++{
++    if ((WifiData->reqFlags & WFLAG_REQ_DSI_MODE) == 0)
++        return Wifi_FindMatchingAPFromWFC(match_dest);
++
++    // Until the ARM7 is in scan mode the list is still that of the last search
++    if (WifiData->curMode != WIFIMODE_SCAN || WifiData->stats[WSTAT_HW_1B5] == 0)
++        return -1;
++
++    static const u16 leave_alone[6] = { 0, 0, 30, 60, 120, 300 }; // when there is another
++    static const u16 wait[6] = { 0, 0, 2, 4, 8, 15 };             // when there is not
++
++    u32 now = wifi_clock();
++    int num_ap = Wifi_GetNumAP();
++    int found = -1, found_strikes = 0;
++    bool found_same = false, found_wait = false;
++
++    for (int i = 0; i < num_ap; i++)
++    {
++        Wifi_AccessPoint ap = { 0 };
++        if (Wifi_GetAPData(i, &ap) != WIFI_RETURN_OK || ap.ssid_len == 0)
++            continue;
++
++        int config = -1;
++        for (int j = 0; j < WifiData->wfc_number_of_configs && config == -1; j++)
++        {
++            if (ap.ssid_len == WifiData->wfc[j].ssid_len &&
++                memcmp(ap.ssid, (const char *)WifiData->wfc[j].ssid, ap.ssid_len) == 0)
++                config = j;
++        }
++        if (config == -1)
++            continue;
++
++        // Stay in the network that was tried before while it can be heard
++        bool same = ap.ssid_len == wifi_last_ssid_len && memcmp(ap.ssid, wifi_last_ssid, ap.ssid_len) == 0;
++
++        const Wifi_BadAp *bad = wifi_find_bad(ap.bssid);
++        u32 since = bad ? now - bad->at : 0;
++        int strikes = bad && since < leave_alone[bad->strikes] ? bad->strikes : 0;
++
++        bool better;
++        if (found == -1 || same != found_same)
++            better = found == -1 || same;
++        else if (strikes != found_strikes)
++            better = strikes < found_strikes;
++        else
++            better = ap.rssi > match_dest->rssi;
++
++        if (better)
++        {
++            found = config;
++            found_same = same;
++            found_strikes = strikes;
++            found_wait = strikes && since < wait[strikes];
++            *match_dest = ap;
++        }
++    }
++
++    return found_wait ? -1 : found;
++}
++
+ int Wifi_ConnectSecureAP(Wifi_AccessPoint *apdata, const void *key, size_t key_len)
+ {
+     wifi_connect_state = WIFI_CONNECT_ERROR;
+@@ -262,6 +428,7 @@ int Wifi_ConnectOpenAP(Wifi_AccessPoint *apdata)
+ 
+ int Wifi_DisconnectAP(void)
+ {
++    wifi_judge();
+     WifiData->reqMode = WIFIMODE_NORMAL;
+     wifi_connect_state = WIFI_CONNECT_ERROR;
+     return 0;
+@@ -269,6 +436,7 @@ int Wifi_DisconnectAP(void)
+ 
+ void Wifi_AutoConnect(void)
+ {
++    wifi_judge();
+     Wifi_InternetMode();
+ 
+     // If there are no saved configs we can't autoconnect
+@@ -311,6 +479,12 @@ int Wifi_AssocStatus(void)
+         }
+         case WIFI_CONNECT_ASSOCIATING:
+         {
++            // An access point that says nothing would keep the ARM7 waiting for good
++            if (wifi_trying && WifiData->curMode != WIFIMODE_CONNECTED && wifi_clock() - wifi_tried_at > WIFI_TAKE_TIME)
++            {
++                wifi_connect_state = WIFI_CONNECT_ERROR;
++                return ASSOCSTATUS_CANNOTCONNECT;
++            }
+             switch (WifiData->curMode)
+             {
+                 case WIFIMODE_DISABLED:
+@@ -343,6 +517,7 @@ int Wifi_AssocStatus(void)
+                     }
+ #endif
+                     wifi_connect_state = WIFI_CONNECT_DONE;
++                    wifi_up();
+                     return ASSOCSTATUS_ASSOCIATED;
+                 case WIFIMODE_CANNOTCONNECT:
+                     wifi_connect_state = WIFI_CONNECT_ERROR;
+@@ -361,9 +536,18 @@ int Wifi_AssocStatus(void)
+                 if (ipv4_ready || ipv6_ready)
+                 {
+                     wifi_connect_state = WIFI_CONNECT_DONE;
++                    wifi_up();
+                     return ASSOCSTATUS_ASSOCIATED;
+                 }
+ 
++                // It let go before giving an address, or gives none
++                if (wifi_trying && (WifiData->curMode == WIFIMODE_CANNOTCONNECT ||
++                                    wifi_clock() - wifi_tried_at > WIFI_DHCP_TIME))
++                {
++                    wifi_connect_state = WIFI_CONNECT_ERROR;
++                    return ASSOCSTATUS_CANNOTCONNECT;
++                }
++
+                 // TODO: If it times out or it fails:
+                 //{
+                 //    Wifi_DisconnectAP();
+@@ -391,9 +575,10 @@ int Wifi_AssocStatus(void)
+             // Check if we have found any AP stored in the WFC settings. The
+             // security settings can be obtained from the WFC settings.
+             Wifi_AccessPoint found;
+-            int n = Wifi_FindMatchingAPFromWFC(&found);
++            int n = Wifi_ChooseAPFromWFC(&found);
+             if (n != -1)
+             {
++                wifi_try(n);
+ #ifdef DSWIFI_ENABLE_LWIP
+                 if (wifi_lwip_enabled)
+                 {
 diff --git a/source/arm9/lwip/chksum.c b/source/arm9/lwip/chksum.c
 new file mode 100644
 index 0000000..5e6be0d
