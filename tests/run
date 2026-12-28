@@ -9,6 +9,7 @@ echo "== nds package"; (cd "$root/nds" && blood test)
 echo "== the computer's side of the lab"; "$root/tests/lab"; "$root/tests/lab-old"
 echo "== the lab on an emulated DSi"; "$root/tests/lab-emu"
 echo "== joining a network"; "$root/tests/join"
+echo "== an access point that lets go"; "$root/tests/loose"
 echo "== calling a host that says nothing"; "$root/tests/call"
 echo "== the keys of the Wi-Fi"; "$root/tests/keys"
 echo "== random numbers for HTTPS"; "$root/tests/random"

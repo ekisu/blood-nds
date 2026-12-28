@@ -510,6 +510,29 @@ static bool join(void) {
     return false;
 }
 
+static u32 up_at, bad_keys, ends; // at the last connection
+
+// What the card said of the end, for lab.log. No name, password or address of the network.
+static void remember_loss(void) {
+    char text[90];
+    u32 why = Wifi_GetStats(WSTAT_HW_1B3), bad = Wifi_GetStats(WSTAT_HW_1B4), s = (frames - up_at) / 60;
+    if (Wifi_GetStats(WSTAT_HW_1B1) == ends) snprintf(text, sizeof(text), "Wi-Fi lost after %lu s: only the address, the radio is on", s);
+    else snprintf(text, sizeof(text), "Wi-Fi lost after %lu s: card %lu, router %lu, channel %lu, bad keys %lu",
+                  s, why & 255, why >> 8 & 255, why >> 16 & 255, bad - bad_keys);
+    remember(text);
+}
+
+// DSWifi tries another access point by itself, and waits longer each time. When nothing holds for five
+// minutes, what is left is to start the card and both processors again, as with no Wi-Fi at all.
+static u32 loose, loose_since; // connections in a row that did not hold
+static void restart_if_nothing_holds(void) {
+    if (frames - up_at >= 60 * 60) loose = 0;
+    if (!loose++) loose_since = frames;
+    if (loose < 8 || frames - loose_since < 60 * 300) return;
+    remember("Wi-Fi does not hold for 5 minutes: restarting the lab");
+    restart("sdmc:/lab/lab.nds");
+}
+
 static void connect_wifi(u32 start) {
     static bool before;
     char text[60];
@@ -535,6 +558,9 @@ static void connect_wifi(u32 start) {
         snprintf(text, sizeof(text), "Wi-Fi back after %lu s at %s", took, inet_ntoa(ip));
     }
     remember(text);
+    up_at = frames;
+    bad_keys = Wifi_GetStats(WSTAT_HW_1B4);
+    ends = Wifi_GetStats(WSTAT_HW_1B1);
     before = true;
 }
 
@@ -599,7 +625,9 @@ int main(void) {
         frame();
         if (dropped || wifi_lost(&watch)) {
             losses++;
-            remember(dropped ? "Wi-Fi dropped on request" : Wifi_GetIP() ? "Wi-Fi stopped answering" : "Wi-Fi lost");
+            if (dropped || Wifi_GetIP()) remember(dropped ? "Wi-Fi dropped on request" : "Wi-Fi stopped answering");
+            else remember_loss();
+            if (!dropped) restart_if_nothing_holds();
             wifi_watch_end(&watch);
             if (listener >= 0) close(listener);
             dropped = false;
