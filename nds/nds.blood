@@ -243,6 +243,9 @@ pub service Surface {
     /// The bottom screen only, 256x192. What the other services draw on the bottom screen moves to
     /// the top one, and their top screen is gone.
     fn open_low();
+    /// Give its memory back and leave its screens black, before the program draws them in another
+    /// way. It can be opened again.
+    fn close();
     /// Keep what follows inside this box.
     fn clip(x: i32, y: i32, w: i32, h: i32);
     /// A filled box with round corners; `alpha` goes from 0 to 32.

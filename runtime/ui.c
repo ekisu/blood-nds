@@ -106,6 +106,19 @@ void nds_ui_open(u32 low) {
     ui_frame = flush;
 }
 
+// Give the memory back, 139 KB or 235 KB, and leave the screens black: for a program that goes on to draw
+// them by itself. nds_ui_open starts again from nothing.
+void nds_ui_close(void) {
+    if (!back) return;
+    ui_frame = NULL;
+    dirty_count = 0;
+    REG_DISPCNT_SUB &= ~DISPLAY_BG3_ACTIVE;
+    if (height == H) nds_canvas(BOTTOM, 0);
+    free(back); free(now); free(old);
+    back = NULL; now = old = NULL;
+    height = H;
+}
+
 static s32 near(s64 v) { return v < -4096 ? -4096 : v > 4096 ? 4096 : v; } // a Box holds 16 bits
 void nds_ui_clip(s32 x, s32 y, s32 w, s32 h) {
     bounds = cut((Box){0, 0, W, height}, (Box){near(x), near(y), near((s64)x + w), near((s64)y + h)});

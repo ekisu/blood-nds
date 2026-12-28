@@ -179,7 +179,8 @@ nds_ui.run<State, Msg>(nds_ui.Look { area: .Both, fonts: [assets.FONT_BODY_12, a
 
 `draw` describes the interface, `on` answers its messages, and `tick` reads the buttons on every frame. `area` is the bottom screen, which leaves the top one for 3D and sprites, or both screens as one tall one. `nds_ui.font(1u8)` in a `ui.Style` picks the second font. A game with its own loop uses `nds_ui.open` and `Screen.frame`, and draws over the interface with `nds.Surface`. `examples/timer` is a whole program with tests.
 
-- `ui` works only when something changed. That costs a DSi 15 to 50 ms, so one to three frames, and a DS more. Do not change its state on every frame: draw what moves with `nds.Surface`.
+- `ui` works only when something changed. On a small page of the bottom screen, a DSi took 24 ms for a tap, 27 ms for a new page and 27 ms for a list that scrolls: two frames, and a DS takes more. The same page drawn straight on `nds.Surface` took 5, 8 and 7 ms. Do not change the state on every frame: draw what moves with `nds.Surface`.
+- Animations of `ui` run, at about 10 ms a frame on a DSi, after a first one of 25 ms. They count frames, so a late frame slows them down.
 - Sizes are in pixels. Text is ASCII. Boxes, borders, round corners, see-through colors and wrapped text are drawn; images, shadows, gradients and blur are not.
 - The program gets a stack of 64 KB, unless `stack_kb` says more, and the log says how much of it was used.
 ## Your own C

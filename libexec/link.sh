@@ -7,7 +7,7 @@ src=$BLOOD_NDS_RUNTIME
 gcc=$WONDERFUL_TOOLCHAIN/toolchain/gcc-arm-none-eabi/bin/arm-none-eabi-gcc
 sdk=$BLOCKSDS
 arm7=$sdk/sys/arm7/main_core/arm7_dswifi_maxmod.elf wifi=$sdk/libs/dswifi
-runtime="$src/runtime.c $src/video.c $src/space.c $src/audio.c $src/device.c $src/net.c $src/ui.c gen/assets.c"
+runtime="$src/runtime.c $src/video.c $src/space.c $src/audio.c $src/device.c $src/net.c $src/ui.c $src/float.c gen/assets.c"
 case $1 in
   game) inputs="$runtime blood.o" icon=gen/icon.bmp banner=$(cat gen/banner.txt) ;;
   console) inputs="$runtime $src/console.c" icon= banner="blood-nds tests" ;;

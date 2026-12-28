@@ -3,8 +3,10 @@
 /// [[nds_ui.run]] is a whole program. A game with its own loop opens a [[nds_ui.Screen]] and calls
 /// [[nds_ui.Screen.frame]] once for each frame, then draws what moves over it with `nds.Surface`.
 ///
-/// `ui` works only when something changed, and that takes a DSi 15 to 50 ms. Do not change its
-/// state on every frame: draw a clock or a meter yourself.
+/// `ui` works only when something changed. On a small page of the bottom screen, that took a DSi 24 ms
+/// for a tap, 27 ms for a new page and 20 ms for one box that moved: more than the 16.7 ms of a frame.
+/// A `motion` animation took 10 ms a frame, after a first one of 25 ms. Do not change the state on
+/// every frame: draw a clock or a meter yourself.
 namespace nds_ui
 
 /// Which part of the console the interface covers.
@@ -54,55 +56,45 @@ fn Faces.metrics(t: Faces, face: Option<u64>, w: i32, lines: u64) -> ui.engine.G
     ui.engine.GlyphMetrics { w: w.to_f32(), h: (tall * lines.to_i32()).to_f32(), base: base.to_f32(), cap: base.to_f32() }
 }
 
-/// Cuts `bytes[from..to]` into lines no wider than `width`, between words where it can. Answers
-/// where each line starts and ends, and how wide the widest is.
-fn Faces.lines(t: Faces, face: Option<u64>, bytes: Vec<u8>, from: u64, to: u64, width: i32) -> (Vec<(u64, u64)>, i32) {
-    let out: Vec<(u64, u64)> = []
-    let (start, w, widest) = (from, 0i32, 0i32)
-    // The last space of this line, and how wide the line was before and after it.
-    let (gap, before, after) = (from, 0i32, 0i32)
+/// Where one line ends, where the next one starts, and how wide this one is.
+@derive(Copy)
+struct Line { end: u64, next: u64, w: i32, more: bool }
+
+/// The line of `bytes[start..to]` that starts at `start`, no wider than `width`, cut between words
+/// where it can. It asks for no memory: `ui` measures text where none may be asked for.
+fn Faces.line_at(t: Faces, face: Option<u64>, bytes: Vec<u8>, start: u64, to: u64, width: i32) -> Line {
+    let w = 0i32
+    // The last space of this line, and how wide the line was before it.
+    let (gap, before) = (start, 0i32)
     let has_gap = false
-    for i in from..to {
+    for i in start..to {
         let b = bytes[i]
-        if b == '\n' {
-            out.push((start, i))
-            widest = std.num.max<i32>(widest, w)
-            start = i + 1
-            w = 0i32
-            has_gap = false
-            continue
-        }
+        if b == '\n' { return Line { end: i, next: i + 1, w, more: true } }
         let step = t.letter(face, b)
         if w + step > width && i > start {
-            if b == ' ' {
-                // The space itself is what does not fit: it becomes the break.
-                out.push((start, i))
-                widest = std.num.max<i32>(widest, w)
-                start = i + 1
-                w = 0i32
-                has_gap = false
-                continue
-            }
-            if has_gap {
-                out.push((start, gap))
-                widest = std.num.max<i32>(widest, before)
-                start = gap + 1
-                w -= after
-            } else {
-                out.push((start, i))
-                widest = std.num.max<i32>(widest, w)
-                start = i
-                w = 0i32
-            }
-            has_gap = false
+            // A space that does not fit becomes the break.
+            if b == ' ' { return Line { end: i, next: i + 1, w, more: true } }
+            if has_gap { return Line { end: gap, next: gap + 1, w: before, more: true } }
+            return Line { end: i, next: i, w, more: true }
         }
-        if b == ' ' { gap = i; before = w; after = w + step; has_gap = true }
+        if b == ' ' { gap = i; before = w; has_gap = true }
         w += step
     }
-    out.push((start, to))
-    (out, std.num.max<i32>(widest, w))
+    Line { end: to, next: to, w, more: false }
 }
 
+/// How many lines `bytes[from..to]` takes, and how wide the widest is.
+fn Faces.count(t: Faces, face: Option<u64>, bytes: Vec<u8>, from: u64, to: u64, width: i32) -> (u64, i32) {
+    let (n, widest, at) = (0u64, 0i32, from)
+    while true {
+        let line = t.line_at(face, bytes, at, to, width)
+        n += 1
+        widest = std.num.max<i32>(widest, line.w)
+        if !line.more { break }
+        at = line.next
+    }
+    (n, widest)
+}
 const ENDLESS: i32 = 1000000
 fn span(bytes: Vec<u8>, at: u32, len: u32) -> (u64, u64) {
     let from = std.num.min<u64>(at.to_u64(), bytes.len())
@@ -120,8 +112,8 @@ impl ui.engine.TextSystem for Faces {
     fn wrap(t: Faces, font: ui.Font, bytes: Vec<u8>, at: u32, len: u32, width: f32) -> ui.engine.GlyphMetrics {
         let face = t.pick(font)
         let (from, to) = span(bytes, at, len)
-        let (lines, w) = t.lines(face, bytes, from, to, if width < 4096.0 { (width + 0.01).to_i32() } else { ENDLESS })
-        t.metrics(face, w, lines.len())
+        let (lines, w) = t.count(face, bytes, from, to, if width < 4096.0 { (width + 0.01).to_i32() } else { ENDLESS })
+        t.metrics(face, w, lines)
     }
     fn empty(t: Faces, font: ui.Font) -> ui.engine.GlyphMetrics { t.metrics(t.pick(font), 0i32, 1) }
 }
@@ -181,21 +173,23 @@ impl ui.engine.Backend for Shell {
                 let face = sh.faces.pick(st.font)
                 let (left, room) = (whole(run.at.x + st.pad.left), whole(run.at.w - st.pad.left - st.pad.right))
                 let (from, to) = span(decl.bytes, run.text_at, run.text_len)
-                let (lines, _) = sh.faces.lines(face, decl.bytes, from, to, std.num.max<i32>(room, 1i32))
+                let wide = std.num.max<i32>(room, 1i32)
+                let (lines, _) = sh.faces.count(face, decl.bytes, from, to, wide)
                 let tall = match face { .Some(n) => sh.faces.fonts[n].tall, .None => PLAIN + 2i32 }
-                let top = whole(run.at.y + st.pad.top + (run.at.h - st.pad.top - st.pad.bottom - (tall * lines.len().to_i32()).to_f32()) / 2.0)
+                let top = whole(run.at.y + st.pad.top + (run.at.h - st.pad.top - st.pad.bottom - (tall * lines.to_i32()).to_f32()) / 2.0)
                 let middle = decl.kind[i] == .Button
                 let align = if st.text_align is .Some(a) { a } else if middle { ui.TextAlign.Center } else { st.font.align }
-                for n in 0..lines.len() {
-                    let (a, b) = lines[n]
+                let start = from
+                for n in 0..lines {
+                    let line = sh.faces.line_at(face, decl.bytes, start, to, wide)
                     let words = ""
-                    let w = 0i32
-                    for k in a..b { words.push_byte(decl.bytes[k]); w += sh.faces.letter(face, decl.bytes[k]) }
+                    for k in start..line.end { words.push_byte(decl.bytes[k]) }
+                    start = line.next
                     if words.len() == 0 { continue }
-                    let slack = std.num.max<i32>(room - w, 0i32)
+                    let slack = std.num.max<i32>(room - line.w, 0i32)
                     let shift = match align { .Center => slack / 2i32, .Right => slack, _ => 0i32 }
                     sh.shapes.push(Shape {
-                        x: left + shift, y: top + n.to_i32() * tall, w, h: tall, clip: run.clip, color: color(ink)
+                        x: left + shift, y: top + n.to_i32() * tall, w: line.w, h: tall, clip: run.clip, color: color(ink)
                         alpha: (run.alpha * ink.a * 32.0 + 0.5).to_u32(), face, words
                     })
                 }
@@ -232,7 +226,11 @@ pub struct Screen<Msg> {
     tall: i32
     eager: bool
     last: Option<nds.Point> = Option.None
+    frames: u64 = 0
 }
+
+/// How long the console shows a frame.
+const FRAME_NS: u64 = 16715000
 
 /// Takes over the screens of `look.area`. Once per program.
 pub fn open<Msg>(look: Look) -> Screen<Msg> needs { nds.Surface } {
@@ -250,16 +248,18 @@ pub fn open<Msg>(look: Look) -> Screen<Msg> needs { nds.Surface } {
 /// [[nds_ui.Screen.frame]] draws it again.
 pub fn Screen.changed<Msg>(mut s: Screen<Msg>) { s.scene.invalidate() }
 
-/// Hands the stylus to the interface, updates it if something changed, and adds it to the picture.
-/// Draw over it if you like, then call `nds.Surface.show()`.
-pub fn Screen.frame<A, Msg: std.Clone + std.Storable>(
+/// Hands the stylus to the interface and updates it. Answers whether anything may look different.
+fn Screen.advance<A, Msg: std.Clone + std.Storable>(
     mut s: Screen<Msg>,
     mut app: A,
     input: nds.Input,
     draw: |A, mut ui.View<Msg>| -> () from { draw },
     on: |mut A, move Msg, move ui.Cmds<Msg>| -> ui.Cmds<Msg> from { s, on },
-) needs { nds.Surface } {
+) -> bool {
     let low = (s.tall - nds.SCREEN_H).to_f32()
+    // The clock moves only when there is work, and before it: what starts to move now starts from now.
+    s.frames += 1
+    if s.scene.wants_frame() || input.touch != s.last { s.scene.input_with(mut app, .Tick { now_ns: s.frames * FRAME_NS }, draw, on) }
     if s.eager {
         if input.touch is .Some(p) && s.last is .None {
             let (x, y) = (p.x.to_f32(), p.y.to_f32() + low)
@@ -272,8 +272,36 @@ pub fn Screen.frame<A, Msg: std.Clone + std.Storable>(
         else { s.scene.input_with(mut app, .Down { x, y }, draw, on) }
     } else if s.last is .Some(q) { s.scene.input_with(mut app, .Up { x: q.x.to_f32(), y: q.y.to_f32() + low }, draw, on) }
     s.last = input.touch
-    let _ = s.scene.step_with(app, mut s.shell, s.faces, draw)
+    let kind = s.scene.step_with(app, mut s.shell, s.faces, draw)
+    !(kind is ui.engine.FrameKind.Idle)
+}
+
+/// Hands the stylus to the interface, updates it if something changed, and adds it to the picture.
+/// Draw over it if you like, then call `nds.Surface.show()`.
+pub fn Screen.frame<A, Msg: std.Clone + std.Storable>(
+    mut s: Screen<Msg>,
+    mut app: A,
+    input: nds.Input,
+    draw: |A, mut ui.View<Msg>| -> () from { draw },
+    on: |mut A, move Msg, move ui.Cmds<Msg>| -> ui.Cmds<Msg> from { s, on },
+) needs { nds.Surface } {
+    let _ = s.advance(mut app, input, draw, on)
     put(s.shell, s.tall)
+}
+
+/// Like [[nds_ui.Screen.frame]] and `nds.Surface.show()` together, for a program that draws nothing
+/// over the interface: a frame in which nothing changed costs almost nothing. Answers how many
+/// pixels changed.
+pub fn Screen.show<A, Msg: std.Clone + std.Storable>(
+    mut s: Screen<Msg>,
+    mut app: A,
+    input: nds.Input,
+    draw: |A, mut ui.View<Msg>| -> () from { draw },
+    on: |mut A, move Msg, move ui.Cmds<Msg>| -> ui.Cmds<Msg> from { s, on },
+) -> u32 needs { nds.Surface } {
+    if !s.advance(mut app, input, draw, on) { return 0u32 }
+    put(s.shell, s.tall)
+    nds.Surface.show()
 }
 
 /// What [[nds_ui.run]] does after a frame.
@@ -299,8 +327,7 @@ pub fn run<A, Msg: std.Clone + std.Storable>(
     let s = open<Msg>(look)
     while true {
         let input = nds.Frame.next()
-        s.frame(mut app, input, draw, on)
-        let _ = nds.Surface.show()
+        let _ = s.show(mut app, input, draw, on)
         match tick(mut app, move input) { .Same => {}, .Redraw => s.changed(), .Stop => return }
     }
 }
