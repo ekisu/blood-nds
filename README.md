@@ -181,8 +181,9 @@ nds_ui.run<State, Msg>(nds_ui.Look { area: .Both, fonts: [assets.FONT_BODY_12, a
 
 `draw` describes the interface, `on` answers its messages, and `tick` reads the buttons on every frame. `area` is the bottom screen, which leaves the top one for 3D and sprites, or both screens as one tall one. `nds_ui.font(1u8)` in a `ui.Style` picks the second font. A game with its own loop uses `nds_ui.open` and `Screen.frame`, and draws over the interface with `nds.Surface`. `examples/timer` is a whole program with tests.
 
-- `ui` works only when something changed. On a small page of the bottom screen, a DSi took 24 ms for a tap, 27 ms for a new page and 27 ms for a list that scrolls: two frames, and a DS takes more. The same page drawn straight on `nds.Surface` took 5, 8 and 7 ms. Do not change the state on every frame: draw what moves with `nds.Surface`.
-- Animations of `ui` run, at about 10 ms a frame on a DSi, after a first one of 25 ms. They count frames, so a late frame slows them down.
+- `ui` works only when something changed. On a small page of the bottom screen, a DSi should take about 18 ms for a tap, 21 ms for a new page and 21 ms for a list that scrolls: two frames, and a DS takes more. These times are estimates, not yet measured on a console. The same page drawn straight on `nds.Surface` took a DSi 5, 8 and 7 ms. Do not change the state on every frame: draw what moves with `nds.Surface`.
+- Animations of `ui` run, at an estimated 7 ms a frame on a DSi, after a first one of 19 ms. They count frames, so a late frame slows them down.
+- `room` in `nds_ui.Look` is how many boxes, texts and buttons have memory from the start. The default, 128, takes about 1270 KB of the heap, and 32 take 380. An interface with more than `room` still works, and asks for more memory while it runs.
 - Sizes are in pixels. Text is ASCII. Boxes, borders, round corners, see-through colors and wrapped text are drawn; images, shadows, gradients and blur are not.
 - The program gets a stack of 64 KB, unless `stack_kb` says more, and the log says how much of it was used.
 ## Your own C
@@ -213,6 +214,8 @@ pub fn main() -> u8 {
 `game/package.blood` lists the names: `ffi: Ffi { symbols: ["mygame_sum"] }`. Start them with your game's, so they do not clash with the console's. Blood does not check C: a wrong pointer can corrupt anything, and code that sets up video, sound or interrupts by itself can get in the way of `nds`.
 
 Data marked `DTCM_DATA` or `DTCM_BSS` goes to the fast memory that the stack also uses. There are about 500 bytes for a game. With more, the fast part of the stack is 2 KB smaller, or 6 KB, and up to about 6,600 bytes fit.
+
+Code marked `ITCM_CODE` goes to 32 KB of fast memory, where it does not wait for the cache. Yours comes first: what you leave free gets the parts of Blood, of `nds.Surface` and of `ui` that a program runs the most, if yours uses them. `libexec/fast` has the list.
 
 ## On an emulated DS
 

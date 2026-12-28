@@ -3,10 +3,10 @@
 /// [[nds_ui.run]] is a whole program. A game with its own loop opens a [[nds_ui.Screen]] and calls
 /// [[nds_ui.Screen.frame]] once for each frame, then draws what moves over it with `nds.Surface`.
 ///
-/// `ui` works only when something changed. On a small page of the bottom screen, that took a DSi 24 ms
-/// for a tap, 27 ms for a new page and 20 ms for one box that moved: more than the 16.7 ms of a frame.
-/// A `motion` animation took 10 ms a frame, after a first one of 25 ms. Do not change the state on
-/// every frame: draw a clock or a meter yourself.
+/// `ui` works only when something changed. On a small page of the bottom screen, that should take a
+/// DSi about 18 ms for a tap, 21 ms for a new page and 14 ms for one box that moved. A frame has 16.7 ms.
+/// A `motion` animation should take 7 ms a frame, after a first one of 19 ms. These are estimates, not
+/// yet measured on a console. Do not change the state on every frame: draw a clock or a meter yourself.
 namespace nds_ui
 
 /// Which part of the console the interface covers.
@@ -28,7 +28,9 @@ pub struct Look {
     /// A button acts when the stylus lands on it, not when it leaves: for games of reflexes. There
     /// is no dragging then, so no sliders or scrolling.
     eager: bool = false
-    /// Room for this many boxes, texts and buttons at once.
+    /// Boxes, texts and buttons to have memory for from the start, about 10 KB for each. An interface with
+    /// more of them gets more while it runs. Of the heap, 128 take about 1270 KB, 64 take 650 and 32 take
+    /// 380. With a heap that is too small for it, the program stops with `out of memory`.
     room: u64 = 128
 }
 
@@ -120,12 +122,38 @@ impl ui.engine.TextSystem for Faces {
 
 // ---- pictures ----
 
-/// A box, or a line of text when `words` is not empty.
+/// A box, or a line of text when `to` is past `from`: part of `Shell.text`.
+@derive(Copy)
 struct Shape {
     x: i32, y: i32, w: i32, h: i32, clip: ui.Rect, radius: i32 = 0, color: nds.Color, alpha: u32
-    face: Option<u64> = Option.None, words: str = ""
+    face: Option<u64> = Option.None, from: u64 = 0, to: u64 = 0
 }
-struct Shell { shapes: Vec<Shape> = [], faces: Faces, ink: ui.Color }
+/// A color of the interface and the screen's color for it.
+@derive(Copy)
+struct Shade { r: u32, g: u32, b: u32, out: nds.Color }
+struct Shell { shapes: Vec<Shape> = [], text: str = "", shades: Vec<Shade> = [], faces: Faces, ink: ui.Color }
+
+fn Shell.shade(mut sh: Shell, c: ui.Color) -> nds.Color {
+    let (r, g, b) = (c.r.to_bits(), c.g.to_bits(), c.b.to_bits())
+    for i in 0..sh.shades.len() { if sh.shades[i].r == r && sh.shades[i].g == g && sh.shades[i].b == b { return sh.shades[i].out } }
+    if sh.shades.len() >= 32 { sh.shades.clear() }
+    let out = color(c)
+    sh.shades.push(Shade { r, g, b, out })
+    out
+}
+
+/// `v` in 256ths, from its bits: the console has no floating point.
+fn fine(v: f32) -> i32 {
+    let bits = v.to_bits()
+    let power = (bits >> 23u32) & 255u32
+    if power < 118u32 { return 0i32 }
+    let m = (bits & 0x7FFFFFu32) | 0x800000u32
+    let n = if power <= 142u32 { m >> (142u32 - power) } else if power < 149u32 { m << (power - 142u32) } else { 0x3FFFFFFFu32 }
+    if bits >> 31u32 != 0u32 { 0i32 - n.to_i32() } else { n.to_i32() }
+}
+fn near(n: i32) -> i32 { if n < 0i32 { 0i32 - ((128i32 - n) >> 8i32) } else { (n + 128i32) >> 8i32 } }
+const ONE: u32 = 0x3F800000
+fn cover(a: f32, b: f32) -> u32 { if a.to_bits() == ONE && b.to_bits() == ONE { 32u32 } else { (a * b * 32.0 + 0.5).to_u32() } }
 
 /// Linear light to the 0 to 31 steps of the screen.
 fn five(v: f32) -> u32 {
@@ -141,77 +169,89 @@ fn whole(v: f32) -> i32 { if v < 0.0 { 0i32 - (0.5 - v).to_i32() } else { (v + 0
 impl ui.engine.Backend for Shell {
     fn present(mut sh: Shell, decl: ui.engine.Decl, shown: ui.engine.Shown, out: ui.engine.Projected, kind: ui.engine.FrameKind) {
         sh.shapes.clear()
-        let next = 0u64
+        sh.text.clear()
         for i in 0..decl.id.len() {
-            let r = shown.presented[i]
-            let st = shown.style[i]
-            let clip = shown.clip[i]
             let pressed = shown.state[i] & ui.engine.PRESS != 0u8
-            let (x, y, x1, y1) = (whole(r.x), whole(r.y), whole(r.x + r.w), whole(r.y + r.h))
-            let fill = if pressed && !(st.pressed_bg is .None) { st.pressed_bg } else { st.bg }
+            let fill = if pressed && !(shown.style[i].pressed_bg is .None) { shown.style[i].pressed_bg } else { shown.style[i].bg }
+            let words = decl.text_len[i] > 0u32
+            if fill is .None && !words { continue }
+            let r = shown.presented[i]
+            let clip = shown.clip[i]
+            let (fx, fy, fw, fh) = (fine(r.x), fine(r.y), fine(r.w), fine(r.h))
             if fill is .Some(c) {
-                let alpha = (c.a * shown.alpha[i] * 32.0 + 0.5).to_u32()
-                let radius = match st.corners { .Sharp => 0i32, .Capsule | .Circle => 999i32, _ => whole(st.radius) }
+                let (x, y, x1, y1) = (near(fx), near(fy), near(fx + fw), near(fy + fh))
+                let alpha = cover(c.a, shown.alpha[i])
+                let radius = match shown.style[i].corners { .Sharp => 0i32, .Capsule | .Circle => 999i32, _ => near(fine(shown.style[i].radius)) }
                 // A border is a box behind a smaller one, so it needs a solid middle.
-                let edge = if st.border_w > 0.0 && alpha >= 32u32 { std.num.max<i32>(whole(st.border_w), 1i32) } else { 0i32 }
-                if edge > 0i32 && st.border is .Some(b) {
-                    sh.shapes.push(Shape { x, y, w: x1 - x, h: y1 - y, clip, radius, color: color(b), alpha })
+                let wide = near(fine(shown.style[i].border_w))
+                let edge = if fine(shown.style[i].border_w) > 0i32 && alpha >= 32u32 { std.num.max<i32>(wide, 1i32) } else { 0i32 }
+                if edge > 0i32 && shown.style[i].border is .Some(b) {
+                    let shade = sh.shade(b)
+                    sh.shapes.push(Shape { x, y, w: x1 - x, h: y1 - y, clip, radius, color: shade, alpha })
                 } else { edge = 0i32 }
+                let shade = sh.shade(c)
                 sh.shapes.push(Shape {
                     x: x + edge, y: y + edge, w: x1 - x - 2i32 * edge, h: y1 - y - 2i32 * edge, clip
-                    radius: std.num.max<i32>(radius - edge, 0i32), color: color(c), alpha
+                    radius: std.num.max<i32>(radius - edge, 0i32), color: shade, alpha
                 })
             }
-            // Empty labels come as runs too.
-            while next < out.runs.len() && out.runs[next].text_len == 0u32 { next += 1 }
-            if next < out.runs.len() && out.runs[next].text_at == decl.text_at[i] && decl.text_len[i] > 0u32 {
-                let run = out.runs[next]
-                next += 1
-                // Size 0 is how the kit hides a label that only a screen reader needs.
-                if st.font.effective_pt() < 1.0 { continue }
-                let ink = if pressed && st.pressed_color is .Some(c) { c } else if st.color is .Some(c) { c } else { sh.ink }
-                let face = sh.faces.pick(st.font)
-                let (left, room) = (whole(run.at.x + st.pad.left), whole(run.at.w - st.pad.left - st.pad.right))
-                let (from, to) = span(decl.bytes, run.text_at, run.text_len)
-                let wide = std.num.max<i32>(room, 1i32)
-                let (lines, _) = sh.faces.count(face, decl.bytes, from, to, wide)
-                let tall = match face { .Some(n) => sh.faces.fonts[n].tall, .None => PLAIN + 2i32 }
-                let top = whole(run.at.y + st.pad.top + (run.at.h - st.pad.top - st.pad.bottom - (tall * lines.to_i32()).to_f32()) / 2.0)
-                let middle = decl.kind[i] == .Button
-                let align = if st.text_align is .Some(a) { a } else if middle { ui.TextAlign.Center } else { st.font.align }
-                let start = from
-                for n in 0..lines {
-                    let line = sh.faces.line_at(face, decl.bytes, start, to, wide)
-                    let words = ""
-                    for k in start..line.end { words.push_byte(decl.bytes[k]) }
-                    start = line.next
-                    if words.len() == 0 { continue }
-                    let slack = std.num.max<i32>(room - line.w, 0i32)
-                    let shift = match align { .Center => slack / 2i32, .Right => slack, _ => 0i32 }
-                    sh.shapes.push(Shape {
-                        x: left + shift, y: top + n.to_i32() * tall, w: line.w, h: tall, clip: run.clip, color: color(ink)
-                        alpha: (run.alpha * ink.a * 32.0 + 0.5).to_u32(), face, words
-                    })
-                }
+            if !words { continue }
+            // Size 0 is how the kit hides a label that only a screen reader needs.
+            let font = shown.style[i].font
+            if font.effective_pt() < 1.0 { continue }
+            let ink = if pressed && shown.style[i].pressed_color is .Some(c) { c } else if shown.style[i].color is .Some(c) { c } else { sh.ink }
+            let face = sh.faces.pick(font)
+            let pad = shown.style[i].pad
+            let (pl, pr, pt, pb) = (fine(pad.left), fine(pad.right), fine(pad.top), fine(pad.bottom))
+            let (left, room) = (near(fx + pl), near(fw - pl - pr))
+            let (from, to) = span(decl.bytes, decl.text_at[i], decl.text_len[i])
+            let wide = std.num.max<i32>(room, 1i32)
+            // Most text is one line: find that out with the walk that finds its width.
+            let line = sh.faces.line_at(face, decl.bytes, from, to, wide)
+            let lines = if line.more { let (n, _) = sh.faces.count(face, decl.bytes, from, to, wide); n } else { 1u64 }
+            let tall = match face { .Some(n) => sh.faces.fonts[n].tall, .None => PLAIN + 2i32 }
+            let top = near(fy + pt + (fh - pt - pb - ((tall * lines.to_i32()) << 8i32)) / 2i32)
+            let align = if shown.style[i].text_align is .Some(a) { a } else if decl.kind[i] == .Button { ui.TextAlign.Center } else { font.align }
+            let (shade, alpha) = (sh.shade(ink), cover(shown.alpha[i], ink.a))
+            let start = from
+            for n in 0..lines {
+                if n > 0 { line = sh.faces.line_at(face, decl.bytes, start, to, wide) }
+                let first = start
+                start = line.next
+                if line.end <= first { continue }
+                let slack = std.num.max<i32>(room - line.w, 0i32)
+                let shift = match align { .Center => slack / 2i32, .Right => slack, _ => 0i32 }
+                let at = sh.text.len()
+                sh.text.push(std.bytes.to_str(decl.bytes[first..line.end]) ?? "")
+                sh.shapes.push(Shape {
+                    x: left + shift, y: top + n.to_i32() * tall, w: line.w, h: tall, clip, color: shade
+                    alpha, face, from: at, to: sh.text.len()
+                })
             }
         }
     }
     fn access(mut sh: Shell, a: ui.engine.Access) {}
     fn fullscreen(mut sh: Shell) {}
-    fn projects_paint() -> bool { true }
+    fn projects_paint() -> bool { false }
 }
 
 fn put(sh: Shell, tall: i32) needs { nds.Surface } {
-    for s in sh.shapes {
+    for i in 0..sh.shapes.len() {
+        let s = sh.shapes[i]
         // An all-zero clip means there is none.
-        if ui.engine.is_no_clip(s.clip) { nds.Surface.clip(0i32, 0i32, nds.SCREEN_W, tall) }
+        let (cx, cy, cw, ch) = (fine(s.clip.x), fine(s.clip.y), fine(s.clip.w), fine(s.clip.h))
+        if (cx | cy | cw | ch) == 0i32 { nds.Surface.clip(0i32, 0i32, nds.SCREEN_W, tall) }
         else {
-            let (x, y) = (whole(s.clip.x), whole(s.clip.y))
-            nds.Surface.clip(x, y, whole(s.clip.x + s.clip.w) - x, whole(s.clip.y + s.clip.h) - y)
+            let (x, y) = (near(cx), near(cy))
+            nds.Surface.clip(x, y, near(cx + cw) - x, near(cy + ch) - y)
         }
-        if s.words.len() == 0 { nds.Surface.box(s.x, s.y, s.w, s.h, s.radius, s.color, s.alpha) }
-        else if s.face is .Some(n) { nds.Surface.words(sh.faces.fonts[n], s.x, s.y, s.color, s.alpha, s.words) }
-        else { nds.Surface.text(s.x, s.y + 1i32, s.color, s.alpha, s.words) }
+        if s.to == s.from { nds.Surface.box(s.x, s.y, s.w, s.h, s.radius, s.color, s.alpha) }
+        else {
+            // Its own copy: a stand-in for the console in a test keeps it.
+            let words = sh.text[s.from..s.to].clone()
+            if s.face is .Some(n) { nds.Surface.words(sh.faces.fonts[n], s.x, s.y, s.color, s.alpha, words) }
+            else { nds.Surface.text(s.x, s.y + 1i32, s.color, s.alpha, words) }
+        }
     }
     nds.Surface.clip(0i32, 0i32, nds.SCREEN_W, tall)
 }
@@ -257,6 +297,9 @@ fn Screen.advance<A, Msg: std.Clone + std.Storable>(
     on: |mut A, move Msg, move ui.Cmds<Msg>| -> ui.Cmds<Msg> from { s, on },
 ) -> bool {
     let low = (s.tall - nds.SCREEN_H).to_f32()
+    // Nothing on the console reads the screen aloud, so `ui` need not keep its tree for that. Not in `open`:
+    // a second copy of the scene there takes 17 KB of the stack.
+    if s.frames == 0 { let _ = s.scene.a11y.swap_defer_sync(true) }
     // The clock moves only when there is work, and before it: what starts to move now starts from now.
     s.frames += 1
     if s.scene.wants_frame() || input.touch != s.last { s.scene.input_with(mut app, .Tick { now_ns: s.frames * FRAME_NS }, draw, on) }

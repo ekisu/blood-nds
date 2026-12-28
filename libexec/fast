@@ -1,0 +1,96 @@
+#!/usr/bin/env perl
+# fast MAP : what link.sh moves to the console's 32 KB of fast code memory (ITCM), from the map of a first link.
+# What the program already has there stays. The list below, most useful first for each byte, fills what is left
+# with what this program uses, so a game that fills that memory by itself loses nothing. Prints lines of
+# "object section new-section"; an object inside an archive is archive(member).
+use strict;
+use warnings;
+
+my $SIZE = 32768;
+my $KEEP = 512; # for alignment, and for the jumps the linker adds between the two memories
+
+my ($used, $name, $in, %found) = (undef, '', 0);
+open my $map, '<', $ARGV[0] or die "$ARGV[0]: $!\n";
+while (<$map>) {
+    s/\r?\n//;
+    $in = 1 if /^Linker script and memory map/;
+    next if !$in;
+    $used //= hex $1 if /^\.itcm\s+0x[0-9a-f]+\s+0x([0-9a-f]+)/;
+    # A long name has the rest of its line below it.
+    if (/^ (\.\S+)$/) { $name = $1; next }
+    $name = $1 if s/^ (\.\S+)(?=\s+0x)//;
+    next if !/^\s+0x([0-9a-f]+)\s+0x([0-9a-f]+) (.+)$/ || $name eq '';
+    my ($at, $size, $file, $section) = (hex $1, hex $2, $3, $name);
+    $name = '';
+    next if !$size;
+    if ($at >= 0x02000000 && $section =~ /^\.text/) {
+        # Of the libraries only libgcc: BlocksDS says itself what of its own is in fast memory.
+        my $key = $file =~ /libgcc\.a\((\w+)\.o\)$/ ? "libgcc/$1" : $file !~ /\)$/ && $section =~ /^\.text\.(?:unlikely\.)?(.+)/ ? $1 : next;
+        push @{ $found{$key} }, [$file, $section, $size];
+    }
+}
+close $map;
+die "$ARGV[0] does not say how much fast code memory is in use\n" if !defined $used;
+
+my $left = $SIZE - $KEEP - $used;
+my @names = sort keys %found;
+while (my $want = <DATA>) {
+    chomp $want;
+    next if $want =~ /^(#|$)/;
+    # Blood ends a name with a hash, and cuts a long one short with another.
+    my $like = $want =~ /^blood\$/ ? qr/^\Q$want\E(_[0-9a-f]+)?(\$[0-9a-f]+)?$/ : qr/^\Q$want\E$/;
+    for my $key (grep { $_ =~ $like } @names) {
+        for my $s (@{ delete $found{$key} // [] }) {
+            my ($file, $section, $size) = @$s;
+            my $to = $file eq 'blood.o' ? 64 : 8; # where a function may start
+            $size = ($size + $to - 1) & -$to;
+            next if $size > $left;
+            $left -= $size;
+            (my $new = $key) =~ s/^libgcc\///;
+            print "$file $section .itcm.$new\n";
+        }
+    }
+}
+
+__DATA__
+# Memory, and numbers with a point: every program
+free
+malloc
+libgcc/_arm_addsubsf3
+libgcc/_arm_muldivsf3
+libgcc/_arm_truncdfsf2
+libgcc/_arm_addsubdf3
+libgcc/_arm_cmpdf2
+# Drawing with nds.Surface: runtime/ui.c
+nds_ui_box
+span
+nds_ui_words
+add
+nds_ui_clip
+same
+# Interfaces with ui
+blood$std.rt.buf_regrow_u8_val
+blood$std.rt.buf_regrow_u8_val_slow
+blood$nds_ui_nds_ui.Faces.line_at
+blood$nds_ui_nds_ui.Shell.shade
+blood$ui_ui.View.end
+blood$ui_ui.engine.across_len
+blood$ui_ui.directed_slot
+blood$ui_ui.open_box_id
+blood$ui_ui.put_styled
+blood$ui_ui.View.spacer
+blood$ui_ui.View.style
+blood$ui_ui.engine.line_ink
+blood$ui_ui.engine.measure_ink
+blood$ui_ui.engine.Decl.intern_style
+blood$ui_ui.Hash_for_Style
+blood$ui_ui.put_id_styled
+blood$ui_ui.engine.IdIndex.fill_from
+blood$ui_ui.engine.begin_key_or_defer_clipboard
+blood$ui_ui.engine.clip_to
+blood$ui_ui.engine.finish_input_or_sync
+blood$ui_ui.engine.focus_is_visible
+blood$ui_ui.engine.is_clickable
+blood$ui_ui.engine.Membership.projected
+blood$ui_ui.View.open_row
+change
