@@ -1,0 +1,160 @@
+#!/usr/bin/env bash
+# tests/random: which microphones HTTPS makes its keys from. It runs that part of runtime/tls.c on a
+# console that is made up here, with a card, a clock and counters that are the same in every run. A
+# simple mix of bytes stands for SHA-512, so this says nothing about the hash or about a real microphone.
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+sed -n '/^\/\/ ---- random numbers ----/,/^\/\/ ---- trusted roots ----/p' "$root/runtime/tls.c" > "$tmp/random.h"
+grep -q mbedtls_hardware_poll "$tmp/random.h"
+sed -n '/^\/\/ ---- microphone ----/,$p' "$root/runtime/audio.c" > "$tmp/microphone.h"
+cat > "$tmp/random.c" <<'END_C'
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+typedef uint8_t u8; typedef uint16_t u16; typedef uint32_t u32; typedef uint64_t u64;
+typedef int16_t s16; typedef int32_t s32; typedef volatile uint32_t vu32;
+#define memUncached(p) (p)
+#define DC_FlushRange(p, n) ((void)(p), (void)(n))
+#define MicFormat_12Bit 1
+#define IRQ_VBLANK 1
+
+// ---- the console ----
+static u64 ticks;
+static u32 lines;
+static u64 systemCounterGetTicks(void) { return ticks += 1000; }
+#define REG_VCOUNT (lines++ % 263)
+uint32_t Wifi_Random(void) { return 7; }
+static struct { u8 name[20]; } owner = {"console"};
+#define PersonalData (&owner)
+#define time(p) ((time_t)1800000000)
+typedef long long made_up_time;
+#define time_t made_up_time
+static void alive(void) {}
+static char said[200];
+static void nds_log(const u8 *text, u32 len) { snprintf(said, sizeof(said), "%.*s", (int)len, (const char *)text); }
+
+static bool card = true, on_card;
+static bool card_ready(void) { return card; }
+static u8 on_card_seed[64], coming[64];
+typedef struct { bool writing; } Card;
+static Card *card_open(const char *mode) {
+    static Card f;
+    f.writing = *mode == 'w';
+    return f.writing || on_card ? &f : NULL;
+}
+static size_t card_read(void *to, size_t n) { memcpy(to, on_card_seed, n); return n; }
+static size_t card_write(const void *from, size_t n) { memcpy(coming, from, n); memcpy(on_card_seed, from, n); on_card = true; return n; }
+#define FILE Card
+#define fopen(name, mode) card_open(mode)
+#define fread(to, one, n, f) card_read(to, n)
+#define fwrite(from, one, n, f) card_write(from, n)
+#define fclose(f) ((void)(f))
+#define mkdir(name, mode) ((void)0)
+
+// ---- Mbed TLS ----
+#define MBEDTLS_ERR_ENTROPY_SOURCE_FAILED -0x003C
+typedef struct { u64 a[8]; u32 n; } mbedtls_sha512_context;
+static void mbedtls_sha512_init(mbedtls_sha512_context *h) { memset(h, 0, sizeof(*h)); }
+static void mbedtls_sha512_starts(mbedtls_sha512_context *h, int is384) { (void)is384; for (int i = 0; i < 8; i++) h->a[i] = i + 1; }
+static void mbedtls_sha512_update(mbedtls_sha512_context *h, const void *data, size_t n) {
+    for (const u8 *p = data; n--; p++) for (int i = 0; i < 8; i++) h->a[i] = (h->a[i] ^ (*p + h->a[(i + 1) & 7])) * 0x100000001b3ull + i;
+}
+static void mbedtls_sha512_finish(mbedtls_sha512_context *h, u8 *out) { memcpy(out, h->a, 64); }
+static void mbedtls_sha512_free(mbedtls_sha512_context *h) { (void)h; }
+static void mbedtls_sha512(const void *data, size_t n, u8 *out, int is384) {
+    mbedtls_sha512_context h;
+    mbedtls_sha512_init(&h); mbedtls_sha512_starts(&h, is384); mbedtls_sha512_update(&h, data, n); mbedtls_sha512_finish(&h, out);
+}
+static void mbedtls_platform_zeroize(void *p, size_t n) { memset(p, 0, n); }
+
+// ---- the microphone ----
+enum { ABSENT, SILENT, STUCK, ONE_SPIKE, TWO_VALUES, TONE, RAMP, LOOP, SHORT, GOOD, QUIET };
+static int kind;
+static u32 at, luck;
+static s16 *into;
+static int size;
+static void (*gives)(void *, int);
+static u32 chance(void) { luck ^= luck << 13; luck ^= luck >> 17; luck ^= luck << 5; return luck; }
+static s16 sample(void) {
+    static s16 loop[300];
+    u32 i = at++;
+    switch (kind) {
+    case STUCK: return -2048;
+    case ONE_SPIKE: return i % 1000 == 0 ? 90 : 5;
+    case TWO_VALUES: return i & 1 ? 16 : -16;
+    case TONE: return (s16)(i % 100 < 50 ? i % 100 : 100 - i % 100) * 16;
+    case RAMP: return (s16)(i * 16);
+    case LOOP: if (i < 300) loop[i] = chance(); return loop[i % 300];
+    case GOOD: return (s16)(chance() % 1024 - 512);
+    case QUIET: return (s16)((chance() >> 8) % 3) * 16; // three steps of a 12-bit converter
+    default: return 0;
+    }
+}
+static int soundMicRecord(void *to, u32 bytes, int format, int rate, void (*heard)(void *, int)) {
+    (void)format; (void)rate;
+    if (kind == ABSENT) return 0;
+    into = to; size = bytes / 2; gives = heard; at = 0;
+    return 1;
+}
+static void soundMicOff(void) { gives = NULL; }
+static void cothread_yield_irq(int irq) {
+    (void)irq;
+    if (!gives || (kind == SHORT && at > 1500)) return;
+    for (int i = 0; i < size / 2; i++) into[i] = sample();
+    gives(into, size);
+}
+
+#include "microphone.h"
+#include "random.h"
+
+int main(int argc, char **argv) {
+    (void)argc;
+    kind = atoi(argv[1]);
+    luck = strtoul(argv[2], NULL, 10) * 2654435761u | 1;
+    card = argv[3][0] != 'n'; // no card
+    if (argv[3][0] == 's') { on_card = true; memset(on_card_seed, 0x5a, 64); }
+    if (argv[3][0] == 'g') nds_mic_start(16000); // the game is listening already
+    u8 out[48];
+    size_t got = 99;
+    memset(out, 0, sizeof(out));
+    int bad = mbedtls_hardware_poll(NULL, out, sizeof(out), &got);
+    if (bad) {
+        for (size_t i = 0; i < sizeof(out); i++) if (out[i]) return puts("refused, but gave bytes"), 1;
+        // The microphone works later: asking again must be enough.
+        int next = got;
+        kind = GOOD;
+        if (argv[3][0] == 'g') nds_mic_start(16000);
+        bad = mbedtls_hardware_poll(NULL, out, sizeof(out), &got);
+        printf("refused%s\n", next || bad || got != sizeof(out) ? ", and never recovers" : "");
+        return 0;
+    }
+    if (got != sizeof(out)) return puts("too few bytes"), 1;
+    for (size_t i = 0; i < sizeof(out); i++) printf("%02x", out[i]);
+    puts("");
+}
+END_C
+${CC:-cc} -std=gnu17 -Wall -Wextra -Werror -Wno-unused-function -Wno-unused-variable -I"$tmp" "$tmp/random.c" -o "$tmp/random"
+
+wrong=0
+# Each run is a new process, as each start of the console is. State: no card, a new card, the same seed on it,
+# or a game that is using the microphone.
+for state in no-card new-card seed game; do
+  kind=0
+  for name in absent silent stuck "one spike" "two values" tone ramp loop short; do
+    a=$("$tmp/random" $kind 1 $state) b=$("$tmp/random" $kind 1 $state)
+    if [ "$a" != refused ] || [ "$b" != refused ]; then
+      wrong=1; echo "$name microphone, $state: not refused$([ "$a" != "$b" ] || echo ", and the same bytes twice")" >&2
+    fi
+    kind=$((kind + 1))
+  done
+  for kind in 9 10; do
+    for luck in $(seq 1 40); do "$tmp/random" $kind "$luck" $state; done > "$tmp/given"
+    [ "$(sort -u "$tmp/given" | grep -cE '^[0-9a-f]{96}$')" = 40 ] || { wrong=1; echo "good microphone $kind, $state: refused or repeated" >&2; }
+  done
+done
+[ $wrong = 0 ] || exit 1
+echo "keys only come from a microphone with noise"

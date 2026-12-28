@@ -11,6 +11,7 @@ echo "== the lab on an emulated DSi"; "$root/tests/lab-emu"
 echo "== joining a network"; "$root/tests/join"
 echo "== calling a host that says nothing"; "$root/tests/call"
 echo "== the keys of the Wi-Fi"; "$root/tests/keys"
+echo "== random numbers for HTTPS"; "$root/tests/random"
 echo "== what TCP does on bad networks"; "$root/tests/tcp"
 echo "== breakout"; (cd "$root/examples/breakout" && "$tool" test && "$tool" test --rom && "$tool" build)
 echo "== timer, with ui"; cd "$root/examples/timer"; "$tool" sync; blood pkg fetch; "$tool" test; "$tool" test --rom; "$tool" build; "$tool" emu run 8

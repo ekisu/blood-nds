@@ -156,7 +156,9 @@ With `https = true`, `nds.Net.get` and `post` take `https://` addresses and `nds
 - The console's date must be right, because certificates have dates. With the clock unset, every HTTPS call fails and says so.
 - A request keeps the game waiting: 1 to 2.5 seconds on a DSi, 2 to 5 in an emulated DS. Show a message first.
 - Hosts are checked against Mozilla's trusted roots, as they were when you last updated blood-nds. There is no way to skip the check.
-- The console has no random number generator. The runtime makes keys from microphone noise, timing and a seed it keeps in `/_nds/blood-nds.seed`. That is fine for scores and public data. Do not trust it with payments or important passwords.
+- The console has no random number generator. The runtime makes keys from microphone noise, and stirs in timing and a seed it keeps in `/_nds/blood-nds.seed`. The first HTTPS call of each run listens for a quarter of a second. If the game is recording, it uses the game's samples instead: don't send that recording to anyone.
+- Without that noise there is no HTTPS: `get`, `post` and `open_secure` fail, and `nds.Net.problem` says `no noise from the microphone to make keys from`. The next call listens again. The seed on the card is not enough, because cards are copied and restored. `http://`, `nds.Net.open` and the Wi-Fi do not need noise.
+- The runtime refuses a microphone that is absent, silent or stuck, or that repeats a short loop. It cannot prove that the rest is good noise. That is fine for scores and public data. Do not trust it with payments or important passwords.
 
 ## Interfaces with `ui`
 
@@ -289,7 +291,7 @@ The emulator is [melonDS DS](https://github.com/JesseTG/melonds-ds). Its picture
 
 - **Speed.** It has no data cache, so a frame that fits here may not fit there. In `tests/suite`, 3D takes a third to a half less time than on a DSi, and canvas lines a quarter to a third more. Under `nds.Console.Emulated`, times mean nothing.
 - **Your own C.** Forgetting `DC_FlushRange` before a DMA works here and fails on a DS.
-- **What comes from outside.** The microphone hears nothing and the cameras see a made-up picture. The Wi-Fi is an open network that goes through your computer, which programs find at `10.64.0.1`: a server that listens on `127.0.0.1` is enough to test a client. WPA2, the radio and its speed are not there. Except in `emu live`, the console's time runs faster than the network's, so a wait of 18 seconds may be over in two: `NDS_EMU_PACE=1` holds `emu run` to the pace of a console, for tests against real servers.
+- **What comes from outside.** The microphone hears nothing, except in `emu live` and `emu replay`, where it hears the noise that HTTPS needs. The cameras see a made-up picture. The Wi-Fi is an open network that goes through your computer, which programs find at `10.64.0.1`: a server that listens on `127.0.0.1` is enough to test a client. WPA2, the radio and its speed are not there. Except in `emu live`, the console's time runs faster than the network's, so a wait of 18 seconds may be over in two: `NDS_EMU_PACE=1` holds `emu run` to the pace of a console, for tests against real servers.
 
 ## On a real DS
 

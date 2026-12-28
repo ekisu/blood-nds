@@ -142,7 +142,8 @@ u32 nds_stream_write(const s16 *samples, u32 count) {
 #define MIC_RING 16384 // samples, a power of two
 static s16 mic_ring[MIC_RING];
 static s16 mic_buffer[1024] __attribute__((aligned(32)));
-static vu32 mic_written, mic_peak;
+vu32 mic_written;
+static vu32 mic_peak;
 static u32 mic_taken;
 
 static void mic_heard(void *data, int bytes) {
@@ -164,6 +165,14 @@ u32 nds_mic_start(u32 rate) {
     mic_written = mic_taken = mic_peak = 0;
     DC_FlushRange(mic_buffer, sizeof(mic_buffer));
     return soundMicRecord(mic_buffer, sizeof(mic_buffer), MicFormat_12Bit, rate < 1000 ? 1000 : rate > 16000 ? 16000 : rate, mic_heard) != 0;
+}
+// Copy the game's samples from number `from` on, and leave them for the game. None if they are gone or it started again.
+u32 mic_peek(s16 *out, u32 from, u32 room) {
+    u32 n = mic_written - from;
+    if (n > MIC_RING) return 0;
+    if (n > room) n = room;
+    for (u32 i = 0; i < n; i++) out[i] = mic_ring[(from + i) & (MIC_RING - 1)];
+    return n;
 }
 void nds_mic_stop(void) { soundMicOff(); mic_on = false; }
 u32 nds_mic_level(void) { return mic_peak; }
