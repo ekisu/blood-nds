@@ -35,32 +35,3 @@ jobs:
             tests/*/build/**/*.png
           if-no-files-found: ignore
           retention-days: 7
-
-  # For now: the base with the same time limit, and what comes after the part on kept tests, which stops
-  # the job above. Blood 0.0.26 no longer tells the digest of a test before it runs.
-  compare:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 120
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { name: base, ref: 5cefaff0658ce6065eb6274e507c173abc50e887, skip: "" }
-          - { name: rest, ref: "", skip: kept }
-    name: compare (${{ matrix.name }})
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ matrix.ref }}
-          persist-credentials: false
-      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
-      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-      - name: Leave out the part on kept tests
-        if: matrix.skip == 'kept'
-        run: |
-          sed -i '/^sed -i .*EmulatedControl.hold/,/^rm game\/kept_tests.blood/d' tests/run
-          git diff --stat
-          bash -n tests/run
-      - run: nix develop .#dev --command tests/run
-        env:
-          BLOOD_TEST_TIMEOUT_MS: 180000
