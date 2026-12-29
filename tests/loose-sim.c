@@ -96,7 +96,7 @@ void wpa_decrypt_gtk(const u8 *a, const u8 *b, u32 c, void *gtk) { memset(gtk, 0
 // ---- The card and the access points ----
 
 typedef enum { HOLDS, LETS_GO, BAD_KEYS, LOSES_ADDRESS, NO_ADDRESS, SILENT } Fault;
-typedef struct { u8 mac[6], channel; int signal; bool there; Fault fault; unsigned joins; int unheard; } Point; // unheard: laps of the search until it is heard
+typedef struct { u8 mac[6], channel; int signal; bool there; Fault fault; unsigned joins; int unheard, refuses; } Point; // unheard: laps of the search until it is heard; refuses: joins until it takes the console, and it is slow to say no
 
 static Point points[2];
 static int on; // the one the console is in, or -1
@@ -136,7 +136,7 @@ void wmi_send_pkt(u16 id, u8 ack, const void *data, u16 n) {
     if (id == WMI_DISCONNECT_CMD) asked_to_leave = true;
     if (id == WMI_CONNECT_CMD) for (int i = 0; i < 2; i++) if (!memcmp(p + 8 + 32 + 2, points[i].mac, 6)) {
         points[i].joins++;
-        if (points[i].there && points[i].fault != SILENT) { on = i; step = TAKEN; step_at = now + 4; }
+        if (points[i].there && points[i].fault != SILENT) { on = i; step = TAKEN; step_at = now + (points[i].refuses > 0 ? 105 : 4); }
     }
 }
 static void card(void) {
@@ -149,7 +149,9 @@ static void card(void) {
     if (on < 0 || step == DONE || now < step_at) return;
     step_at = now + 2;
     switch (step) {
-    case TAKEN: event(WMI_CONNECT_EVENT, "", 1); step = FIRST_MESSAGE; break;
+    case TAKEN:
+        if (points[on].refuses > 0) { points[on].refuses--; end_of_link(4); return; }
+        event(WMI_CONNECT_EVENT, "", 1); step = FIRST_MESSAGE; break;
     case FIRST_MESSAGE: handshake(0x008A); step = THIRD_MESSAGE; break;
     case THIRD_MESSAGE: handshake(0x13CA); step = JOINED; step_at = now + 60 + (Wifi_Random() >> 8) % 60; break; // what is wrong shows 1 to 2 s later
     case JOINED: {
@@ -246,6 +248,8 @@ static void scene(const char *name, int seconds, Point a, Point b, void (*what_c
 static void one_loss(void) { if (now == 90 * 60 && on >= 0) end_of_link(1); }
 static void heals(void) { if (now == 60 * 60) points[0].fault = HOLDS; }
 static void second_appears(void) { points[1].there = now > 60 * 60; }
+// It refuses now and then, and the program leaves the network and joins again
+static void refuses_again(void) { if (now % (20 * 60) == 0 && now <= 100 * 60) { points[1].refuses = 1; Wifi_DisconnectAP(); } }
 static void both_go_and_return(void) {
     points[0].there = points[1].there = now < 60 * 60 || now > 120 * 60;
     if (now == 60 * 60) end_of_link(1);
@@ -272,6 +276,13 @@ int main(void) {
     scene("the strong one says nothing", 360, near, good, NULL, 20, SECOND, false);
     near.fault = NO_ADDRESS;
     scene("the strong one gives no address", 360, near, good, NULL, 60, SECOND, false);
+    Point refuses = good;
+    refuses.refuses = 1;
+    scene("the strong one refuses once", 300, weak, refuses, NULL, 0, SECOND, false);
+    scene("the strong one refuses now and then", 300, weak, good, refuses_again, 40, SECOND, false);
+    near.fault = HOLDS;
+    near.refuses = 1000000;
+    scene("the strong one refuses always", 300, near, good, NULL, 0, SECOND, false);
     scene("the only one lets go, always", 360, bad, none, NULL, 330, ANY, true);
     scene("the only one lets go, for 60 s", 360, bad, none, heals, 90, ANY, false);
     scene("another appears after 60 s", 360, bad, none, second_appears, 100, SECOND, false);
