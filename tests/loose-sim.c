@@ -96,7 +96,7 @@ void wpa_decrypt_gtk(const u8 *a, const u8 *b, u32 c, void *gtk) { memset(gtk, 0
 // ---- The card and the access points ----
 
 typedef enum { HOLDS, LETS_GO, BAD_KEYS, LOSES_ADDRESS, NO_ADDRESS, SILENT } Fault;
-typedef struct { u8 mac[6], channel; int signal; bool there; Fault fault; unsigned joins; } Point;
+typedef struct { u8 mac[6], channel; int signal; bool there; Fault fault; unsigned joins; int unheard; } Point; // unheard: laps of the search until it is heard
 
 static Point points[2];
 static int on; // the one the console is in, or -1
@@ -143,7 +143,7 @@ static void card(void) {
     if (asked_to_leave) { asked_to_leave = false; end_of_link(3); }
     if (scan_end && now >= scan_end) {
         scan_end = 0;
-        for (int i = 0; i < 2; i++) if (points[i].there && points[i].channel == scan_channel) beacon(points + i);
+        for (int i = 0; i < 2; i++) if (points[i].there && points[i].channel == scan_channel && points[i].unheard-- <= 0) beacon(points + i);
         event(WMI_SCAN_COMPLETE_EVENT, "\0\0\0", 4);
     }
     if (on < 0 || step == DONE || now < step_at) return;
@@ -253,11 +253,14 @@ static void both_go_and_return(void) {
 
 int main(void) {
     const Point weak = {{2, 0, 0, 0, 0, 1}, 1, -70, true, HOLDS}, good = {{2, 0, 0, 0, 0, 11}, 11, -45, true, HOLDS};
-    Point none = good, bad = weak, near = weak;
+    Point none = good, bad = weak, near = weak, late = good;
     none.there = false;
     bad.fault = LETS_GO;
     near.signal = -20;
+    late.unheard = 1;
     scene("both hold", 300, weak, good, NULL, 0, SECOND, false);
+    scene("the strong one is not heard at first", 300, weak, late, NULL, 0, SECOND, false);
+    scene("only the weak one is there", 300, weak, none, NULL, 0, ANY, false);
     scene("the weak one lets go", 360, bad, good, NULL, 8, SECOND, false);
     near.fault = LETS_GO;
     scene("the strong one lets go", 360, near, good, NULL, 20, SECOND, false);
