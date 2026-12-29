@@ -1,0 +1,5 @@
+limit 30
+wait "screen: Start" 20
+20 touch 60 140 5
+30 LEFT 4
+40 SELECT 3

@@ -262,6 +262,19 @@ A script plays the game: `blood-nds emu run 10 tests/start.txt`. Each line start
 "halfway" offline 600  # the same, from when the game writes this line with nds.Log.line
 ```
 
+A game does not always take the same time, on a network for example. A script can wait for what it says instead:
+
+```
+limit 120              # all of it takes no longer than 120 seconds
+wait "ready" 20        # until the game writes this line, or fail after 20 seconds
+10 A 6                 # from here, frames count from the wait
+30 shot
+wait "over" 60         # begins when the steps before it are over; a line written meanwhile counts too
+reset                  # the last line: leave the game when all is done
+```
+
+With a `wait`, `emu run` also exits with 1 when the game ends, or SECONDS are over, before the script.
+
 ### Playing by frame: `emu replay`
 
 `blood-nds emu replay CARD [SECONDS] [EXTRA]` runs a game from a folder like the console's SD card. It starts at the fixed date of `emu run`. A controller reads the game's log and a line `.frame N` before each frame, starting at 0. Send any number of steps for that frame, then `.go N` on a line of its own. The steps are the ones of `emu live`: for example, `A 6` holds A for six frames and `shot` saves both screens after this frame. A local server can send its replies before the same `.go N`.
@@ -318,6 +331,16 @@ blood-nds lab run
 
 Without a host, `lab run`, `lab send` and `lab update` look for the lab at its last address and then on the rest of your network. With one, as in `lab run 192.168.0.7`, they call only that address, and fail if no lab answers there. `lab build` makes the ROM that `lab run` sends, in `build/`, and calls nobody. The lab pings the router to notice when Wi-Fi goes away and joins again, and keeps the times in `/lab/lab.log`. They are those of the console's clock, as are the dates of files: a DSi whose battery ran out says it is the year 2000 until you set the date in its settings. After you update blood-nds, `blood-nds lab update` replaces the open lab app over Wi-Fi.
 
+### Play on a DSi from your computer: `lab play`
+
+`blood-nds lab play [HOST] SCRIPT` is `lab run` with nobody at the console: the game gets the keys and the stylus from the same script as `emu run`, and each `shot`, as each `nds.Log.shot`, brings a picture of both screens to `build/lab/shot-N.png`. It exits with 1 when the script did not get to its end, a `wait` ran out, or `limit` did, which is 300 seconds unless the script says. After the limit the DSi goes back to the lab even if the game hangs while it draws, but not if it hangs with interrupts off.
+
+Frames count from when `main` starts, a little later than in `emu run`: begin with a `wait` for a script that runs in both. `offline` is only for the emulator. Whoever holds the console wins over the script, and the log says so. A picture stops the game for 0.37 to 0.48 seconds on a DSi, which the script does not count and `limit` does: take none where time matters, as with a live stream. It needs 128 KB of free memory. It has all that `nds` and `ui` draw; for what your own C shows in other ways on the engine without a capture, `lab play` says what the picture lacks.
+
+On the card it keeps to `/lab/play/` and `/lab/play-run.nds`, which it empties at the end. If a name it needs is taken, it stops before it sends anything.
+
+Only this command puts any of this in a ROM. `lab build --play` makes it without sending it. It has the words `blood-nds play build` in it, so that a tool that measures can refuse it: it is slower.
+
 To put any other file on the card, name its place there in full:
 
 ```sh
@@ -365,7 +388,7 @@ The rewrite edits text the compiler prints, so blood-nds accepts one Blood versi
 
 ## Tests
 
-`nix develop .#dev --command tests/run` tests the `nds` package, the examples and a new game, on this computer and in ROMs. `tests/selftest` does the same text, 64-bit, float and heap work on both and compares the results. `tests/lab` tests the computer's side of the lab against a made-up one, in a network namespace where no console can be reached. `tests/tcp` runs the console's TCP over made-up networks that lose, delay or hold packets; `tests/tcp all` compares its clock with lwIP's own. `tests/lab-emu` runs the lab app on an emulated DSi and sends it files, also with the card full and as power cuts leave it; `tests/lab-emu 50` does it with one of 50 MB. `tests/suite` then uses every service, checks that `nds.Fake` and `nds.Console.Emulated` keep the same rules, and `tests/suite/against-dsi` compares its pictures and times with those a real DSi left in `tests/suite/dsi`. For what an emulator lacks, such as WPA2, cameras and the microphone, run it on a DSi: `cd tests/suite && ../../bin/blood-nds lab run HOST`. It plays sounds and listens for them, so leave the volume up.
+`nix develop .#dev --command tests/run` tests the `nds` package, the examples and a new game, on this computer and in ROMs. `tests/selftest` does the same text, 64-bit, float and heap work on both and compares the results. `tests/script` tests the scripts of `emu run` and `lab play`, and `tests/play` is a program for them to play. `tests/lab` tests the computer's side of the lab against a made-up one, in a network namespace where no console can be reached. `tests/tcp` runs the console's TCP over made-up networks that lose, delay or hold packets; `tests/tcp all` compares its clock with lwIP's own. `tests/lab-emu` runs the lab app on an emulated DSi and sends it files, also with the card full and as power cuts leave it; `tests/lab-emu 50` does it with one of 50 MB. `tests/suite` then uses every service, checks that `nds.Fake` and `nds.Console.Emulated` keep the same rules, and `tests/suite/against-dsi` compares its pictures and times with those a real DSi left in `tests/suite/dsi`. For what an emulator lacks, such as WPA2, cameras and the microphone, run it on a DSi: `cd tests/suite && ../../bin/blood-nds lab run HOST`. It plays sounds and listens for them, so leave the volume up.
 
 ## License
 

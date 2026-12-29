@@ -56,9 +56,9 @@ static unsigned seconds(const char *name, unsigned fallback) {
 }
 static unsigned card_queue;
 
-static void begin_steps(const char *line);
+static void hear_line(const char *line);
 static void game_said(const char *line) {
-    begin_steps(line);
+    hear_line(line);
     if (dprintf(said, "%s\n", line) < 0 && errno == EPIPE) stopped = SIGPIPE; // nobody reads any more
     if (log_file) fprintf(log_file, "%s\n", line);
 }
@@ -72,72 +72,33 @@ static void keep_shot(int number) { save_as("shot", number); }
 
 // ---- scripts ----
 
-static const char *const key_names[12] = {"A", "B", "SELECT", "START", "RIGHT", "LEFT", "UP", "DOWN", "R", "L", "X", "Y"};
-typedef struct { int from, to, length, x, y; uint32_t keys; bool shot, offline; char after[64]; } Step;
-static Step steps[1024];
-static int step_count;
+#include "play.h"
+static PlayStep steps[1024];
+static Play play = {.steps = steps, .room = 1024};
 static bool net_off; // `net off`, until `net on`
 
-// Read `KEY FRAMES`, `touch X Y FRAMES`, `offline FRAMES`, when nothing on the network answers, or `shot`.
-static bool read_step(const char *line, Step *s) {
-    char what[16];
-    int at = 0;
-    s->length = 0;
-    bool good = sscanf(line, "%15s %n", what, &at) == 1;
-    if (good && !strcasecmp(what, "shot")) s->shot = true;
-    else if (good && !strcasecmp(what, "touch"))
-        good = sscanf(line + at, "%d %d %d", &s->x, &s->y, &s->length) == 3 && s->x >= 0 && s->x < 256 && s->y >= 0 && s->y < 192;
-    else if (good) {
-        good = sscanf(line + at, "%d", &s->length) == 1;
-        for (int i = 0; i < 12; i++) if (!strcasecmp(what, key_names[i])) s->keys = 1u << i;
-        s->offline = !strcasecmp(what, "offline");
-        good = good && (s->keys || s->offline);
-    }
-    s->to = s->from + s->length;
-    return good;
-}
-
-// A script has one step per line, after the frame it starts in. Instead of the frame, `"WORDS"` waits
-// for the game to write that line in its log, each time it does.
 static bool read_script(const char *path) {
     FILE *f = fopen(path, "r");
     if (!f) { fprintf(stderr, "nds-emu: cannot read %s\n", path); return false; }
     char line[256];
-    for (int n = 1; fgets(line, sizeof line, f); n++) {
-        line[strcspn(line, "#\n")] = 0;
-        Step s = {.x = -1};
-        int at = 0;
-        if (line[strspn(line, " \t\r")] == 0) continue;
-        bool good = true;
-        if (sscanf(line, " \"%63[^\"]\" %n", s.after, &at) == 1 && at) s.from = -1;
-        else good = sscanf(line, "%d %n", &s.from, &at) == 1;
-        if (!good || step_count == 1024 || !read_step(line + at, &s)) { fprintf(stderr, "nds-emu: %s:%d: want FRAME KEY FRAMES, FRAME touch X Y FRAMES, FRAME offline FRAMES or FRAME shot\n", path, n); fclose(f); return false; }
-        if (s.after[0]) s.to = s.from; // it has not begun
-        steps[step_count++] = s;
-    }
+    const char *wrong = NULL;
+    for (int n = 1; !wrong && fgets(line, sizeof line, f); n++)
+        if ((wrong = play_read(&play, line))) fprintf(stderr, "nds-emu: %s:%d: %s\n", path, n, wrong);
     fclose(f);
-    return true;
+    return !wrong;
 }
 
-static void begin_steps(const char *line) {
-    for (int i = 0; i < step_count; i++) {
-        Step *s = &steps[i];
-        if (s->after[0] && !strcmp(s->after, line)) s->to = (s->from = frame + 1) + s->length;
-    }
-}
+static void hear_line(const char *line) { play_said(&play, line, frame); }
 
-static void play_script(void) {
-    held = 0;
-    touching = false;
-    bool off = net_off;
-    for (int i = 0; i < step_count; i++) {
-        const Step *s = &steps[i];
-        if (frame < s->from || frame >= s->to) continue;
-        held |= s->keys;
-        off |= s->offline;
-        if (s->x >= 0) { touching = true; touch_x = s->x; touch_y = s->y; }
-    }
+static PlayNow now;
+static int play_script(void) {
+    int what = play_now(&play, frame, &now);
+    held = now.keys;
+    touching = now.x >= 0;
+    if (touching) { touch_x = now.x; touch_y = now.y; }
+    bool off = net_off || now.offline;
     if (off != cut) { cut = off; news = true; }
+    return what;
 }
 
 // ---- live and replay ----
@@ -179,10 +140,10 @@ static bool hear_steps(void) {
         if (replay && !strcmp(line, go)) return true;
         if (!strcmp(line, "net off") || !strcmp(line, "net on")) { net_off = line[5] == 'f'; continue; }
         int kept = 0;
-        for (int i = 0; i < step_count; i++) if (steps[i].to >= frame) steps[kept++] = steps[i];
-        step_count = kept;
-        Step s = {.x = -1, .from = frame};
-        if (step_count < 1024 && read_step(line, &s)) steps[step_count++] = s;
+        for (int i = 0; i < play.count; i++) if (steps[i].to >= frame) steps[kept++] = steps[i];
+        play.count = kept;
+        PlayStep s = {.x = -1, .from = frame};
+        if (play.count < play.room && play_read_step(line, &s)) steps[play.count++] = s;
         else if (replay) return false;
         else fprintf(stderr, "nds-emu: want KEY FRAMES, touch X Y FRAMES, offline FRAMES, shot, net off or net on, not: %s\n", line);
     }
@@ -308,7 +269,7 @@ int main(int argc, char **argv) {
 
     starting = 0;
     uint32_t shown = 0;
-    int last = 0;
+    int last = 0, what = PLAY_ON;
     bool lost = false, disconnected = false;
     while (!stopped && frame < limit && box->state == EMU_RUNNING) {
         alarm(progress);
@@ -318,16 +279,15 @@ int main(int argc, char **argv) {
             if (!hear_steps()) { disconnected = true; break; }
             waiting_for_input = 0;
         }
-        if (step_count || controlled) play_script();
+        if ((what = play_script()) != PLAY_ON) break;
         run_frame();
         if ((lost = box_lost())) break;
         answer();
         if (box->frames != shown) { shown = box->frames; last = frame; }
-        for (int i = 0; i < step_count; i++)
-            if (steps[i].shot && steps[i].from == frame) {
-                save_as("frame", frame);
-                if (controlled) dprintf(said, "saved frame-%d.png\n", frame);
-            }
+        if (now.shot) {
+            save_as("frame", frame);
+            if (controlled) dprintf(said, "saved frame-%d.png\n", frame);
+        }
         frame++;
     }
     int state = box->state, code = box->code;
@@ -342,8 +302,13 @@ int main(int argc, char **argv) {
     if (disconnected) { fprintf(stderr, "nds-emu: expected input and .go %d from the replay controller\n", frame); return 1; }
     fprintf(stderr, "%.1f s on the DS, %u frames shown in %d\n", frame / RATE, shown, frame);
     if (lost) { fprintf(stderr, "crashed: the game wrote over the runtime's memory, as endless recursion does\n"); return 1; }
-    if (state == EMU_ENDED) return code ? 1 : 0;
-    if (state == EMU_CRASHED) return 1;
+    if (state == EMU_CRASHED || (state == EMU_ENDED && code)) return 1;
+    if (what == PLAY_RESET) return 0;
+    if (what == PLAY_LIMIT) { fprintf(stderr, "over the script's limit of %d s\n", play.limit); return 1; }
+    if (what == PLAY_LATE) { fprintf(stderr, "%d s without \"%s\"\n", play.wait[play.part].seconds, play.wait[play.part].line); return 1; }
+    // Without a wait, a script may have more than SECONDS or the game let it play
+    if (play.waits && !play_all_given(&play)) { fprintf(stderr, "ended before the script\n"); return 1; }
+    if (state == EMU_ENDED) return 0;
     if (testing) { fprintf(stderr, "ran out of time\n"); return 3; }
     if (frame - last > HUNG) { fprintf(stderr, "hung: no frame since second %.1f\n", last / RATE); return 1; }
     return 0;

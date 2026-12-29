@@ -13,6 +13,8 @@ case $1 in
   console) inputs="$runtime $src/console.c" icon= banner="blood-nds tests" ;;
   lab) inputs=$src/lab.c icon= banner="blood-nds lab" ;;
 esac
+# Only in the ROM of lab play: one more object, even empty, moves code in the others.
+if [ "$1" = game ] && grep -q NDS_PLAY gen/config.h; then inputs="$inputs $src/play.c"; fi
 if [ "$1" = game ]; then for f in ../c/*.c; do [ ! -f "$f" ] || inputs="$inputs $f"; done; fi # the game's own
 https=
 if [ "$1" != lab ] && [ -n "${BLOOD_NDS_TLS:-}" ]; then

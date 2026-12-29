@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# tests/script: what a script of emu run and lab play holds in each frame (runtime/play.h), on this computer.
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+cat > "$tmp/script.c" <<'END'
+#include "play.h"
+
+static PlayStep steps[8];
+static Play p;
+static PlayNow now;
+static int wrong;
+static void is(const char *what, int got, int want) {
+    if (got != want) { printf("%s: got %d, not %d\n", what, got, want); wrong = 1; }
+}
+static const char *add(const char *text) { char line[256]; snprintf(line, sizeof line, "%s", text); return play_read(&p, line); }
+static void script(const char *const *lines) {
+    p = (Play){.steps = steps, .room = 8};
+    for (; *lines; lines++) if (add(*lines)) { printf("refused: %s\n", *lines); wrong = 1; }
+}
+#define SCRIPT(...) script((const char *const[]){__VA_ARGS__, NULL})
+static int at(int frame) { return play_now(&p, frame, &now); }
+
+int main(void) {
+    SCRIPT("# nothing", "", "  2 A 3 # held", "3 touch 60 140 2\r\n", "4 shot");
+    at(1); is("nothing before its frame", now.keys, 0); is("nor the stylus", now.x, -1);
+    at(2); is("A", now.keys, 1);
+    at(3); is("A still", now.keys, 1); is("the stylus", now.x * 1000 + now.y, 60140);
+    at(4); is("a shot", now.shot, 1);
+    at(4); is("a shot is taken once", now.shot, 0); is("in the same frame A stays", now.keys, 1);
+    at(5); is("A is over", now.keys, 0); is("the stylus is up", now.x, -1);
+    is("and the script goes on without reset", at(6), PLAY_ON); is("done", p.done, 1);
+
+    SCRIPT("2 A 3", "2 shot");
+    at(0); at(9); is("a program that misses the frames gets the key", now.keys, 1); is("and the shot", now.shot, 1);
+    at(10); is("once", now.keys, 0); is("done after them", p.done, 1);
+
+    SCRIPT("wait \"one\" 2", "0 A 2", "wait \"two\" 2", "1 B 1", "reset");
+    at(0); play_said(&p, "one more", 5); at(6); is("another line is not the one", now.keys, 0);
+    play_said(&p, "one", 10); at(11); is("its frames count from the wait", now.keys, 1);
+    play_said(&p, "two", 11); at(12); is("a wait does not cut the steps before it", now.keys, 1);
+    at(13); is("and takes a line written meanwhile", p.part, 2); is("frame 0", now.keys, 0);
+    is("not all given", play_all_given(&p), 0);
+    is("frame 1", at(14), PLAY_ON); is("B", now.keys, 2); is("all given", play_all_given(&p), 1);
+    is("reset", at(15), PLAY_RESET);
+
+    SCRIPT("5 A 1", "wait \"one\" 2", "0 B 1");
+    at(5); at(6); is("a wait counts from the end of the steps before it", at(6 + 120), PLAY_ON); is("too late", at(6 + 121), PLAY_LATE);
+    SCRIPT("limit 1", "wait \"one\" 9"); is("in time", at(59), PLAY_ON); is("over the limit", at(60), PLAY_LIMIT);
+
+    SCRIPT("\"again\" A 2", "0 offline 1");
+    at(0); is("offline", now.offline, 1); is("not before the line", now.keys, 0);
+    play_said(&p, "again", 3); at(3); is("from the next frame", now.keys, 0); at(4); is("A", now.keys, 1); at(5); at(6); is("over", now.keys, 0);
+    play_said(&p, "again", 8); at(9); is("each time", now.keys, 1);
+
+    static const char *const bad[] = {"A 3", "1 A", "1 Z 3", "-1 A 3", "1 touch 256 0 3", "1 touch 0 192 3", "wait one 3", "wait \"one\"", "wait \"one\" 0",
+        "limit", "limit 0", "resets", "\"one\"", "1"};
+    for (unsigned i = 0; i < sizeof bad / sizeof *bad; i++) { SCRIPT("0 A 1"); if (!add(bad[i])) { printf("took: %s\n", bad[i]); wrong = 1; } }
+    SCRIPT("reset"); is("nothing after reset", add("1 A 1") != NULL, 1);
+    SCRIPT("0 A 1"); for (int i = 0; i < 7; i++) add("0 A 1"); is("too many steps", add("0 A 1") != NULL, 1);
+    if (!wrong) puts("a script holds what it says, when it says");
+    return wrong;
+}
+END
+${CC:-cc} -Wall -Wextra -Werror -I"$root/runtime" "$tmp/script.c" -o "$tmp/script"
+"$tmp/script"

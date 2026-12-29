@@ -1,0 +1,19 @@
+limit 60
+wait "screen: Start" 20
+60 A 6
+wait "scene 1" 5
+20 shot
+40 A 6
+wait "scene 2" 5
+20 shot
+40 A 6
+wait "scene 3" 5
+20 shot
+40 A 6
+wait "scene 4" 5
+20 shot
+40 A 6
+wait "scene 5" 5
+20 shot
+40 A 6
+reset
