@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# tests/mic: which messages of a WPA2 handshake the console takes: right routers in all the ways they send them, and
+# messages that are false, repeated or cut short. DSWifi's own code with nix/dswifi.patch, on a computer. An emulated
+# DSi has no WPA2, so the card itself is only tried on a console.
+#   tests/mic [DIR]    DIR has a DSWifi to try instead, already patched
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+wifi=${1:-}
+if [ -z "$wifi" ]; then
+  wifi=$tmp/dswifi
+  mkdir "$wifi"
+  cp -r "$BLOOD_NDS_LWIP/../source" "$BLOOD_NDS_LWIP/../include" "$BLOOD_NDS_LWIP/../mbedtls" "$BLOOD_NDS_LWIP/../lwip" "$wifi/"
+  chmod -R u+w "$wifi"
+  (cd "$wifi" && patch -s -p1 < "$root/nix/dswifi.patch")
+fi
+# What of libnds these files need.
+mkdir -p "$tmp/nds/arm9" "$tmp/mbedtls"
+: > "$tmp/nds/arm9/cp15_asm.h"
+cat > "$tmp/nds/ndstypes.h" <<'END2'
+#pragma once
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+typedef uint8_t u8; typedef uint16_t u16; typedef uint32_t u32; typedef uint64_t u64;
+typedef int8_t s8; typedef int16_t s16; typedef int32_t s32;
+typedef volatile u8 vu8; typedef volatile u16 vu16; typedef volatile u32 vu32;
+#define BIT(n) (1u << (n))
+#define ALIGN(n) __attribute__((aligned(n)))
+#define TWL_CODE
+#define TWL_BSS
+#define TWL_DATA
+#define CACHE_LINE_SIZE 32
+END2
+cat > "$tmp/nds.h" <<'END2'
+#pragma once
+#include <nds/ndstypes.h>
+static u32 no_ime;
+#define REG_IME no_ime
+static inline int enterCriticalSection(void) { return 0; }
+static inline void leaveCriticalSection(int x) { (void)x; }
+END2
+# The same parts of Mbed TLS, but its own SHA-1 for that of the DSi and malloc for the small heap: here a pointer is
+# larger.
+cat > "$tmp/mbedtls/mbedtls_config.h" <<'END2'
+#define MBEDTLS_AES_C
+#define MBEDTLS_CIPHER_C
+#define MBEDTLS_MD_C
+#define MBEDTLS_NIST_KW_C
+#define MBEDTLS_PKCS5_C
+#define MBEDTLS_SHA1_C
+#define MBEDTLS_PLATFORM_C
+END2
+cp "$root/runtime/wpa_keys.h" "$wifi/source/arm7/twl/ath/" # as nix/dswifi.nix does
+# shellcheck disable=SC2086
+${BLOOD_CC:-clang} -std=gnu2x -O1 -g ${MIC_FLAGS:--fsanitize=address,undefined -fno-sanitize=alignment} -w -DARM7 -D__NDS__ \
+  -I"$tmp" -I"$root/tests" -I"$wifi/source" -I"$wifi/include" -I"$wifi/mbedtls/include" -I"$wifi/mbedtls/library" \
+  "$root/tests/mic-sim.c" "$wifi/source/arm7/twl/ath/wmi.twl.c" "$wifi/source/arm7/twl/ieee/wpa.twl.c" "$wifi"/mbedtls/library/*.c -o "$tmp/mic"
+"$tmp/mic" ${1:+all}

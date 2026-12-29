@@ -15,7 +15,7 @@ index ea95ffe..23b81ac 100644
  static const u8_t tcp_persist_backoff[7] = { 3, 6, 12, 24, 48, 96, 120 };
  
 diff --git a/source/arm7/twl/ath/wmi.twl.c b/source/arm7/twl/ath/wmi.twl.c
-index b6b8abf..18e86d8 100644
+index b6b8abf..40b3c3b 100644
 --- a/source/arm7/twl/ath/wmi.twl.c
 +++ b/source/arm7/twl/ath/wmi.twl.c
 @@ -15,6 +15,7 @@
@@ -34,12 +34,29 @@ index b6b8abf..18e86d8 100644
  
  static bool ap_connected;
  static bool ap_connecting;
-@@ -48,10 +50,11 @@ static u8 device_nonce[32];
- static u8 device_ap_mic[16];
+@@ -45,13 +47,27 @@ static bool has_sent_hs4;
+ 
+ static u8 device_ap_nonce[32];
+ static u8 device_nonce[32];
+-static u8 device_ap_mic[16];
  static gtk_keyinfo device_gtk_keyinfo;
  static ptk_keyinfo device_ptk;
-+static WpaKeys keys_in; // what the card has
  
++// As in wpa_supplicant, the keys of a message 1, which anybody can send, wait here until a message 3 with the
++// right MIC shows that the router has them too.
++static ptk_keyinfo device_new_ptk;
++static bool has_ptk, has_new_ptk;
++static bool has_nonce; // ours stays the same while the router repeats message 1
++static bool has_replay;
++static u64 last_replay; // the count of the last message with the right MIC
++
++static void wpa_forget_handshake(void)
++{
++    has_ptk = has_new_ptk = has_nonce = has_replay = false;
++}
++
++static WpaKeys keys_in; // what the card has
++
  static void wmi_set_bss_filter(u8 filter, u32 ieMask);
  static void wmi_add_cipher_key(u8 idx, u8 usage, const u8 *key, const u8 *rsc);
 -static void wmi_post_handshake(const u8 *tk, const gtk_keyinfo *gtk_info, const u8 *rsc);
@@ -47,11 +64,12 @@ index b6b8abf..18e86d8 100644
  static void wmi_set_scan_params(u8 flags, u16 maxact_chdwell_time,
                                  u16 pas_chdwell_time, u16 minact_chdwell_time);
  
-@@ -382,11 +385,12 @@ void wmi_handle_pkt(u16 pkt_cmd, u8* pkt_data, u32 len, u32 ack_len)
+@@ -382,11 +398,13 @@ void wmi_handle_pkt(u16 pkt_cmd, u8* pkt_data, u32 len, u32 ack_len)
  
              ap_connected = true;
              ap_connecting = false;
 +            wpa_keys_forget(&keys_in);
++            has_ptk = has_replay = false; // a message 1 may have come before this
  
              if ((WifiData->curAp.security_type == AP_SECURITY_OPEN) ||
                  (WifiData->curAp.security_type == AP_SECURITY_WEP))
@@ -61,7 +79,7 @@ index b6b8abf..18e86d8 100644
              }
  
              break;
-@@ -399,10 +403,18 @@ void wmi_handle_pkt(u16 pkt_cmd, u8* pkt_data, u32 len, u32 ack_len)
+@@ -399,10 +417,19 @@ void wmi_handle_pkt(u16 pkt_cmd, u8* pkt_data, u32 len, u32 ack_len)
                          pkt_data[4], pkt_data[5], pkt_data[6], pkt_data[7]);
              WLOG_FLUSH();
  
@@ -77,10 +95,11 @@ index b6b8abf..18e86d8 100644
              ap_connected = false;
              ap_connecting = false;
 +            wpa_keys_forget(&keys_in);
++            wpa_forget_handshake();
  
              break;
          }
-@@ -423,6 +435,7 @@ void wmi_handle_pkt(u16 pkt_cmd, u8* pkt_data, u32 len, u32 ack_len)
+@@ -423,6 +450,7 @@ void wmi_handle_pkt(u16 pkt_cmd, u8* pkt_data, u32 len, u32 ack_len)
  
              if (err_id == 0x8) // ???
              {
@@ -88,7 +107,7 @@ index b6b8abf..18e86d8 100644
                  wmi_disconnect_cmd();
              }
  
-@@ -804,6 +817,8 @@ void wmi_scan_mode_start(void)
+@@ -804,6 +832,8 @@ void wmi_scan_mode_start(void)
      WLOG_FLUSH();
  
      device_cur_channel_idx = 0;
@@ -97,7 +116,7 @@ index b6b8abf..18e86d8 100644
  
      int lock = enterCriticalSection();
  
-@@ -845,6 +860,11 @@ void wmi_scan_mode_tick(void)
+@@ -845,6 +875,11 @@ void wmi_scan_mode_tick(void)
      {
          Wifi_AccessPointTick();
  
@@ -109,15 +128,16 @@ index b6b8abf..18e86d8 100644
          u16 mhz = channel_freqs[device_cur_channel_idx];
  
          // WLOG_PRINTF("Scanning channel %u (%u)\n", device_cur_channel_idx, mhz);
-@@ -914,6 +934,7 @@ void wmi_connect(void)
+@@ -914,6 +949,8 @@ void wmi_connect(void)
          // Reset WPA handshake state
          has_sent_hs2 = false;
          has_sent_hs4 = false;
 +        wpa_keys_forget(&keys_in);
++        wpa_forget_handshake();
      }
  
      wmi_set_bss_filter(4, 0); // current beacon
-@@ -957,7 +978,8 @@ bool wmi_is_ready(void)
+@@ -957,7 +994,8 @@ bool wmi_is_ready(void)
      return wmi_bIsReady;
  }
  
@@ -127,7 +147,7 @@ index b6b8abf..18e86d8 100644
  {
      u8 tmp8 = 1;
      wmi_send_pkt(WMI_SYNCHRONIZE_CMD, MBOXPKT_REQACK, &tmp8, sizeof(tmp8)); // 0x0?
-@@ -968,11 +990,15 @@ static void wmi_post_handshake(const u8 *tk, const gtk_keyinfo *gtk_info, const
+@@ -968,11 +1006,15 @@ static void wmi_post_handshake(const u8 *tk, const gtk_keyinfo *gtk_info, const
  
      if (WifiData->curAp.security_type == AP_SECURITY_WPA2)
      {
@@ -147,13 +167,45 @@ index b6b8abf..18e86d8 100644
      }
  
      tmp8 = 1;
-@@ -1176,6 +1202,29 @@ void data_send_link(void *ip_data, u32 ip_data_len)
+@@ -1038,19 +1080,21 @@ static void data_send_wpa_handshake2(const u8 *dst_bssid, const u8 *src_bssid, u
+     putbe16(data_hdr.keylen_be, 0);
+     putbe64(data_hdr.replay_counter_be, replay_cnt);
+ 
+-    u8 test_nonce[32];
+-    for (size_t i = 0; i < sizeof(test_nonce); i++)
+-        test_nonce[i] = Wifi_Random();
++    if (!has_nonce)
++    {
++        for (size_t i = 0; i < sizeof(device_nonce); i++)
++            device_nonce[i] = Wifi_Random();
++        has_nonce = true;
++    }
+ 
+-    memcpy(data_hdr.wpa_nonce, test_nonce, 32);
++    memcpy(data_hdr.wpa_nonce, device_nonce, 32);
+     putbe16(data_hdr.wpa_keydata_len_be, 0x16);
+ 
+-    memcpy(device_nonce, data_hdr.wpa_nonce, 32);
+-
+     wpa_calc_ptk(src_bssid, dst_bssid, device_nonce, device_ap_nonce,
+-                 (const void *)WifiData->curApSecurity.pmk, &device_ptk);
++                 (const void *)WifiData->curApSecurity.pmk, &device_new_ptk);
++    has_new_ptk = true;
+ 
+-    wpa_calc_mic(device_ptk.kck, (u8*)&data_hdr.version, auth_len + 4, mic_out);
++    wpa_calc_mic(device_new_ptk.kck, (u8*)&data_hdr.version, auth_len + 4, mic_out);
+     memcpy(data_hdr.wpa_key_mic, mic_out, 16);
+ 
+     data_send_pkt((u8*)&data_hdr, total_len);
+@@ -1176,10 +1220,39 @@ void data_send_link(void *ip_data, u32 ip_data_len)
      data_send_pkt_idk(ip_data, ip_data_len);
  }
  
+-void data_handle_auth(u8 *pkt_data, u32 len, const u8* dev_bssid, const u8 *ap_bssid_)
 +// Decrypt the group key of a message and send AR6014 the keys it does not have yet.
 +static void data_take_keys(u16 message, const u8 *body, u32 len, const u8 *rsc)
-+{
+ {
+-    (void)len;
 +    wpa_decrypt_gtk(device_ptk.kek, body, len, &device_gtk_keyinfo);
 +    bool found = device_gtk_keyinfo.keytype[3] != 0;
 +    int put = wpa_keys_take(&keys_in, message, device_ptk.tk, found ? device_gtk_keyinfo.key : NULL,
@@ -173,11 +225,77 @@ index b6b8abf..18e86d8 100644
 +    if (put)
 +        wmi_post_handshake(put, device_ptk.tk, &device_gtk_keyinfo, rsc);
 +}
+ 
++// Messages that were refused, a byte each: cut short, repeated, with a wrong MIC.
++static void data_refuse(int why)
++{
++    WifiData->stats[WSTAT_HW_1B6] += 1 << (why * 8);
++    WLOG_PRINTF("T: Auth Pkt refused: %d\n", why);
++    WLOG_FLUSH();
++}
 +
- void data_handle_auth(u8 *pkt_data, u32 len, const u8* dev_bssid, const u8 *ap_bssid_)
- {
-     (void)len;
-@@ -1230,9 +1279,7 @@ void data_handle_auth(u8 *pkt_data, u32 len, const u8* dev_bssid, const u8 *ap_b
++void data_handle_auth(u8 *pkt_data, u32 len, const u8* dev_bssid, const u8 *ap_bssid_)
++{
+     struct __attribute__((packed))
+     {
+         u8 version;
+@@ -1199,10 +1272,49 @@ void data_handle_auth(u8 *pkt_data, u32 len, const u8* dev_bssid, const u8 *ap_b
+     }
+     *auth_hdr = (void*)pkt_data;
+ 
++    if ((s32)len < (s32)sizeof(*auth_hdr))
++    {
++        data_refuse(0);
++        return;
++    }
++
++    // What comes after the length the message gives is only padding.
++    u32 size = 4 + getbe16(auth_hdr->len_be);
+     u16 keyinfo = getbe16(auth_hdr->keyinfo_be);
+     u16 keydata_len = getbe16(auth_hdr->wpa_keydata_len_be);
+     u64 replay = getbe64(auth_hdr->replay_counter_be);
+ 
++    if (size > len || size < sizeof(*auth_hdr) || keydata_len > size - sizeof(*auth_hdr))
++    {
++        data_refuse(0);
++        return;
++    }
++
++    // A router counts up also when it sends a message again.
++    if (has_replay && replay <= last_replay)
++    {
++        data_refuse(1);
++        return;
++    }
++
++    if (keyinfo == 0x13CA || keyinfo == 0x1382)
++    {
++        if (keyinfo == 0x13CA && has_new_ptk
++            && wpa_check_mic(device_new_ptk.kck, pkt_data, size, auth_hdr->wpa_key_mic))
++        {
++            device_ptk = device_new_ptk;
++            has_ptk = true;
++            has_new_ptk = has_nonce = false;
++        }
++        else if (!has_ptk || !wpa_check_mic(device_ptk.kck, pkt_data, size, auth_hdr->wpa_key_mic))
++        {
++            data_refuse(2);
++            return;
++        }
++        last_replay = replay;
++        has_replay = true;
++    }
++
+     // TODO: Use bitmasks instead of constants
+     // TODO: 0x1382, Group Message (1/2)
+     // TODO: WPA?
+@@ -1224,15 +1336,10 @@ void data_handle_auth(u8 *pkt_data, u32 len, const u8* dev_bssid, const u8 *ap_b
+         WLOG_PUTS("T: WPA2 Handshake 3/4\n");
+         WLOG_FLUSH();
+ 
+-        // TODO verify MIC
+-        memcpy(device_ap_mic, auth_hdr->wpa_key_mic, 16);
+-
          // Send our OK before we actually load keys
          data_send_wpa_handshake4(ap_bssid_, dev_bssid, replay);
  
@@ -188,7 +306,7 @@ index b6b8abf..18e86d8 100644
      }
      else if (keyinfo == 0x1382)
      {
-@@ -1242,9 +1289,7 @@ void data_handle_auth(u8 *pkt_data, u32 len, const u8* dev_bssid, const u8 *ap_b
+@@ -1242,9 +1349,7 @@ void data_handle_auth(u8 *pkt_data, u32 len, const u8* dev_bssid, const u8 *ap_b
          // Send our OK before we actually load keys
          data_send_wpa_gtkrenew(ap_bssid_, dev_bssid, replay);
  
@@ -373,6 +491,50 @@ index c38bedc..72c4432 100644
  }
  
  static void wifi_card_irq(void)
+diff --git a/source/arm7/twl/ieee/wpa.h b/source/arm7/twl/ieee/wpa.h
+index 4d01e48..ad73e9d 100644
+--- a/source/arm7/twl/ieee/wpa.h
++++ b/source/arm7/twl/ieee/wpa.h
+@@ -35,6 +35,7 @@ void wpa_mbedtls_init(void);
+ void wpa_calc_pmk(const char *ssid, const char *pass, u8 *pmk);
+ void wpa_decrypt_gtk(const u8 *kek, const u8 *data, u32 data_len, gtk_keyinfo *out);
+ void wpa_calc_mic(const u8 *kck, const u8 *pkt_data, u32 pkt_len, u8 *mic_out);
++bool wpa_check_mic(const u8 *kck, u8 *pkt_data, u32 pkt_len, u8 *mic);
+ void wpa_calc_ptk(const u8 *dev_mac, const u8 *ap_mac, const u8 *dev_nonce,
+                   const u8 *ap_nonce, const u8 *pmk, ptk_keyinfo *ptk);
+ 
+diff --git a/source/arm7/twl/ieee/wpa.twl.c b/source/arm7/twl/ieee/wpa.twl.c
+index e9e5ddb..399112c 100644
+--- a/source/arm7/twl/ieee/wpa.twl.c
++++ b/source/arm7/twl/ieee/wpa.twl.c
+@@ -7,6 +7,7 @@
+ 
+ #include "arm7/twl/ieee/wpa.h"
+ 
++#include "mbedtls/constant_time.h"
+ #include "mbedtls/md.h"
+ #include "mbedtls/memory_buffer_alloc.h"
+ #include "mbedtls/nist_kw.h"
+@@ -152,6 +153,19 @@ void wpa_calc_mic(const u8 *kck, const u8 *pkt_data, u32 pkt_len, u8 *mic_out)
+     memcpy(mic_out, out, 16);
+ }
+ 
++// Whether the MIC inside a message is right. It is calculated with zeros in its place.
++bool wpa_check_mic(const u8 *kck, u8 *pkt_data, u32 pkt_len, u8 *mic)
++{
++    u8 came[16], right[16];
++
++    memcpy(came, mic, sizeof(came));
++    memset(mic, 0, sizeof(came));
++    wpa_calc_mic(kck, pkt_data, pkt_len, right);
++    memcpy(mic, came, sizeof(came));
++
++    return mbedtls_ct_memcmp(came, right, sizeof(came)) == 0;
++}
++
+ void wpa_calc_ptk(const u8 *dev_mac, const u8 *ap_mac, const u8 *dev_nonce, const u8 *ap_nonce,
+                   const u8 *pmk, ptk_keyinfo *ptk)
+ {
 diff --git a/source/arm7/twl/rx_queue.h b/source/arm7/twl/rx_queue.h
 index 57aa8db..1c8e0a4 100644
 --- a/source/arm7/twl/rx_queue.h
