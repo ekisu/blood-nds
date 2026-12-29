@@ -1,0 +1,7 @@
+name = "play-test"
+title = "play-test"
+author = "blood-nds"
+entry = "game.main"
+dsi = true
+heap_kb = 1024
+stack_kb = 64

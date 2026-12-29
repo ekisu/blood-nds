@@ -2,6 +2,9 @@
 # The computer's side of the lab app (runtime/lab.c) on a DSi.
 #   lab run HOST ROM OUTDIR SECONDS   run ROM; print its log and leave it in OUTDIR, with its screens.
 #                                     Exits 1 on a crash or no answer.
+#   lab play HOST ROM OUTDIR SECONDS SCRIPT
+#                                     the same with a ROM that plays SCRIPT (runtime/play.h). Exits 1 when it
+#                                     did not get to the end of it, too.
 #   lab update HOST ROM               replace the lab app with ROM
 #   lab send HOST FILE PATH [--replace] [--mkdir] [--check]
 #                                     put FILE at PATH, anywhere on the card, and read back what was
@@ -477,27 +480,63 @@ if ($what eq 'update') {
 
 if ($what eq 'send') { send_file(); exit 0 }
 
-my ($rom, $out, $seconds) = @rest;
+my ($rom, $out, $seconds, $script) = @rest;
 my $bytes = slurp($rom);
+my $steps = defined $script ? slurp($script) : '';
+my ($there, $log_there) = ('/lab/run.nds', '/lab/out.log');
+if (defined $script) {
+    # All in names of its own, and none that is taken: the card is somebody's
+    fail("the lab on the DSi is an old one: blood-nds lab update brings the new one") if $version < 3;
+    ($there, $log_there) = ('/lab/play-run.nds', '/lab/play/out.log');
+    for my $name ($there, "$there.part", $log_there, map { "/lab/play/$_" } 'play.txt', 'play.txt.part', map { "shot-$_.raw" } 1 .. 40) {
+        my $is = ask($s, "STAT $name");
+        fail("there is already a file $name on the card, perhaps of a lab play that broke off: take it away first. Nothing changed") if $is =~ /^OK/;
+        fail("$name: $is") unless $is eq 'NO no such file';
+    }
+    want($s, 'FOLDER /lab/play');
+}
 my $start = time;
-want($s, "DEL /lab/out.log");
-want($s, "PUT /lab/run.nds " . length $bytes, $bytes);
-want($s, "RUN /lab/run.nds");
+want($s, "DEL /lab/out.log") unless defined $script;
+want($s, 'PUT /lab/play/play.txt ' . length $steps, $steps) if defined $script;
+want($s, "PUT $there " . length $bytes, $bytes);
+want($s, "RUN $there");
 close $s;
 my $took = time - $start;
 printf "sent   %d KB in %.1f s, %s, running\n", length($bytes) / 1024, $took, speed_of(length $bytes, $took);
 
 $start = time;
-my ($back) = again($seconds + 600) or fail("the lab did not come back; restart the DSi and open lab.nds");
+my ($limit) = $steps =~ /^\s*limit\s+(\d+)/m;
+my ($back) = again($seconds + 600 + (defined $script ? $limit // 300 : 0)) or fail("the lab did not come back; restart the DSi and open lab.nds");
 keep();
 printf "back   after %d s\n", time - $start;
-my $log = fetch($back, '/lab/out.log');
+my $log = fetch($back, $log_there);
+if (defined $script) { want($back, "DEL $_") for $there, '/lab/play/play.txt' }
 fail("the program left no log: it hung before its first line") unless defined $log;
 mkdir $out;
 open my $l, '>:raw', "$out/out.log" or fail("$out: $!");
 print $l $log;
 close $l;
 print $log;
+
+if (defined $script) {
+    want($back, "DEL $log_there");
+    unlink glob "\"$out\"/shot-*.{png,raw}";
+    my $drawn = 1;
+    for my $n ($log =~ /^shot (\d+)$/mg) {
+        my ($there, $here) = ("/lab/play/shot-$n.raw", "$out/shot-$n");
+        my $raw = fetch($back, $there) // fail("$there is not on the card");
+        open my $f, '>:raw', "$here.raw" or fail("$here.raw: $!");
+        print $f $raw;
+        close $f or fail("$here.raw: $!");
+        if (system $^X, dirname($0) . '/screens', "$here.raw", "$here.png") { $drawn = 0; next }
+        unlink "$here.raw";
+        want($back, "DEL $there");
+        print "saved  $here.png\n";
+    }
+    my $done = $log =~ /^play: done$/m && $log =~ /^(?:play: reset|end: 0)$/m;
+    print STDERR "blood-nds: the program did not get to the end of the script\n" unless $done;
+    exit($done && $drawn ? 0 : 1);
+}
 
 # nds.Log.shot leaves 256x192 pixels of 15-bit color; make each a PNG.
 unlink glob "\"$out\"/shot-*.png";

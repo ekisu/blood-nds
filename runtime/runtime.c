@@ -90,8 +90,12 @@ void nds_log(const u8 *text, u32 len) {
 #ifdef NDS_LAB
     if (!card_ready()) return;
     // Closed after every line, so a hang loses nothing.
-    FILE *f = fopen("sd:/lab/out.log", "ab");
+    FILE *f = fopen(LAB_LOG, "ab");
     if (f) { fwrite(line, 1, len + 1, f); fclose(f); }
+#endif
+#ifdef NDS_PLAY
+    line[len] = 0;
+    play_heard(line);
 #endif
 }
 
@@ -100,14 +104,21 @@ static void lab_leave(void) {
     unlaunch_boot("sdmc:/lab/lab.nds");
     while (1) swiWaitForVBlank();
 }
+#ifdef NDS_PLAY
+_Noreturn void play_leave(void) { lab_leave(); __builtin_unreachable(); }
+#endif
 static void lab_vblank(void) {
     video_vblank();
+#ifdef NDS_PLAY
+    if (play_too_long()) lab_leave();
+#endif
     if (++quiet > 60 * NDS_LAB_SECONDS) lab_leave();
 }
 #endif
 
 // Keep a picture of the bottom screen, which only the main engine can capture, for the computer.
-// Its bank is lent by the top screen's sprites for a frame.
+// Its bank is lent by the top screen's sprites for a frame. With lab play, play.c keeps both screens.
+#ifndef NDS_PLAY
 void nds_shot(void) {
 #ifdef NDS_EMU
     char said[24];
@@ -140,9 +151,13 @@ void nds_shot(void) {
     nds_log((const u8 *)name, strlen(name));
 #endif
 }
+#endif
 
 static void finish(const char *how, bool crashed, int code) {
     nds_log((const u8 *)how, strlen(how));
+#ifdef NDS_PLAY
+    play_end();
+#endif
 #ifdef NDS_EMU
     box->code = code;
     box->state = crashed ? EMU_CRASHED : EMU_ENDED;
@@ -352,6 +367,12 @@ u32 nds_frame(void) {
         touchRead(&t);
         touch_word = TOUCHING | (t.px & 0xFF) | (t.py & 0xFF) << 8;
     }
+#ifdef NDS_PLAY
+    static u32 before;
+    held = play_frame(held & 0xFFF, &touch_word);
+    pressed = held & ~before;
+    before = held;
+#endif
     return held & 0xFFF;
 }
 u32 nds_pressed(void) { return pressed; }
@@ -410,6 +431,9 @@ int main(int argc, char **argv) {
 #endif
     if (!stack_ours) stop("out of memory", "no room for the stack: use less\n before the program starts");
     mark_stack();
+#ifdef NDS_PLAY
+    play_start();
+#endif
     int code = run_program(argc, argv);
     check_stack();
     char how[32];

@@ -1,0 +1,5 @@
+limit 8
+wait "screen: Start" 20
+20 B 5
+wait "never" 60
+reset

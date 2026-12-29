@@ -63,5 +63,26 @@ extern bool space_on, canvas_on[2], mic_on, lines_on;
 extern vu32 mic_written; // samples of the game's recording so far
 u32 mic_peek(s16 *out, u32 from, u32 room);
 void nds_log(const u8 *text, u32 len);
+#ifndef NDS_PLAY
+#define LAB_LOG "sd:/lab/out.log"
+#else // play.c, with a folder of its own: nothing that was on the card is written over
+#define LAB_LOG "sd:/lab/play/out.log"
+// Where the parts of the engine that cannot capture are, which its registers do not tell back. backdrops says
+// that backdrop holds something.
+typedef struct {
+    s32 affine[2][6]; // of layers 2 and 3
+    u16 window[4], backdrops;
+    bg_scroll row[192][4];
+    u16 backdrop[192];
+} SubPlace;
+void nds_shot(void);
+void video_place(SubPlace *out);
+void play_start(void);
+u32 play_frame(u32 held, u32 *touch);
+void play_heard(const char *line);
+void play_end(void);
+bool play_too_long(void);
+_Noreturn void play_leave(void);
+#endif
 #define UNTOUCHED 0xB100D5AF // marks what a stack has not used
 extern void (*space_frame)(void), (*tone_frame)(void), (*ui_frame)(void), (*net_frame)(void);

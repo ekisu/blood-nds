@@ -1,0 +1,110 @@
+/// For `tests/play`: says what the player holds, and shows what the engine without a capture can do.
+namespace game
+
+priv fn rgb(r: u32, g: u32, b: u32) -> nds.Color { nds.Color { r, g, b } }
+
+/// The next frame, and a line in the log when the controls changed.
+priv fn turn(mut last: str) -> nds.Input needs { nds.Frame, nds.Log } {
+    let input = nds.Frame.next()
+    let at = match input.touch { .Some(p) => "${p.x},${p.y}", .None => "none" }
+    let said = "held ${input.held} touch $at"
+    if input.pressed != 0u32 { nds.Log.line("pressed ${input.pressed}") }
+    if said != last { nds.Log.line(said); last = said }
+    input
+}
+
+priv fn until_a() needs { nds.Frame, nds.Log } {
+    let last = ""
+    while !turn(mut last).presses(.A) {}
+}
+
+@inline(never)
+priv fn layers() needs { nds.Game } {
+    nds.Video.backdrop_on(.Top, rgb(8u32, 2u32, 8u32))
+    nds.Layer.show(.Top, 0u32, assets.BACKGROUND_WORLD)
+    nds.Layer.show(.Top, 1u32, assets.BACKGROUND_WORLD)
+    nds.Layer.scroll(.Top, 0u32, 300i32, 12i32)
+    nds.Layer.scroll(.Top, 1u32, -37i32, 101i32)
+    let shifts: Vec<i32> = Vec.new()
+    for y in 0i32..192i32 { let w = y % 32i32; shifts.push(if w < 16i32 { w - 8i32 } else { 24i32 - w }) }
+    nds.Layer.bend(.Top, 1u32, shifts)
+    nds.Text.print(3u32, 2u32, "layers and sprites")
+    nds.Video.sprite(0u32, nds.Sprite { image: assets.ARROW, x: 30i32, y: 60i32, screen: .Top, angle: 30i32, scale: 400u32 })
+    nds.Video.sprite(1u32, nds.Sprite { image: assets.PHOTO, x: 70i32, y: 60i32, screen: .Top, ghost: true })
+    nds.Video.sprite(2u32, nds.Sprite { image: assets.ARROW, x: 78i32, y: 66i32, screen: .Top, ghost: true })
+    nds.Video.sprite(3u32, nds.Sprite { image: assets.PHOTO, x: 120i32, y: 60i32, screen: .Top, behind: 2u32, flip_x: true })
+    nds.Video.sprite(4u32, nds.Sprite { image: assets.ARROW, x: 246i32, y: 184i32, screen: .Top, flip_y: true })
+    nds.Video.sprite(5u32, nds.Sprite { image: assets.ARROW, x: -8i32, y: -6i32, screen: .Top })
+    nds.Video.sprite(6u32, nds.Sprite { image: assets.PHOTO, x: 160i32, y: 60i32, screen: .Top, angle: 45i32, flip_x: true, ghost: true })
+    nds.Video.fade(.Top, -5i32)
+}
+
+@inline(never)
+priv fn turned() needs { nds.Game } {
+    nds.Layer.bend(.Top, 1u32, [])
+    nds.Layer.remove(.Top, 1u32)
+    nds.Layer.show(.Top, 2u32, assets.BACKGROUND_SUNSET)
+    nds.Layer.turn(.Top, 25i32, 180u32)
+    let sky: Vec<u16> = Vec.new()
+    for y in 0u32..192u32 { sky.push(rgb(y / 8u32, 4u32 + y / 12u32, 31u32 - y / 16u32).bits().to_u16()) }
+    nds.Video.backdrop_rows(.Top, sky)
+    nds.Video.fade(.Top, 0i32)
+    nds.Video.fade(.Bottom, 6i32)
+    nds.Text.print_on(.Bottom, 4u32, 2u32, "a lighter screen")
+}
+
+@inline(never)
+priv fn canvas() needs { nds.Game, nds.Canvas } {
+    nds.Video.backdrop_on(.Top, rgb(8u32, 2u32, 8u32))
+    nds.Canvas.open_on(.Top)
+    nds.Canvas.fill_on(.Top, 0i32, 0i32, 256i32, 96i32, rgb(28u32, 28u32, 24u32))
+    nds.Canvas.fill_on(.Top, 200i32, 80i32, 40i32, 90i32, rgb(0u32, 16u32, 8u32))
+    nds.Canvas.line_on(.Top, nds.Point { x: 0i32, y: 191i32 }, nds.Point { x: 255i32, y: 0i32 }, rgb(0u32, 0u32, 31u32))
+    nds.Canvas.scroll_on(.Top, 30i32, 50i32)
+    nds.Video.fade(.Bottom, 0i32)
+}
+
+priv fn boxes(high: i32) needs { nds.Surface } {
+    nds.Surface.box(0i32, 0i32, 256i32, high, 0i32, rgb(3u32, 6u32, 10u32), 32u32)
+    nds.Surface.box(20i32, 30i32, 180i32, 60i32, 9i32, rgb(25u32, 28u32, 31u32), 32u32)
+    nds.Surface.box(60i32, 60i32, 180i32, high - 90i32, 12i32, rgb(31u32, 10u32, 4u32), 18u32)
+    nds.Surface.text(30i32, 40i32, rgb(0u32, 0u32, 12u32), 32u32, "a surface of $high rows")
+    let _ = nds.Surface.show()
+}
+
+priv fn pictures() needs { nds.Game, nds.Canvas, nds.Surface } {
+    for scene in 1u32..6u32 {
+        match scene {
+            1u32 => layers(),
+            2u32 => turned(),
+            3u32 => canvas(),
+            4u32 => {
+                nds.Canvas.close_on(.Top)
+                for i in 0u32..7u32 { nds.Video.hide_on(.Top, i) }
+                nds.Surface.open()
+                boxes(384i32)
+            }
+            _ => { nds.Surface.close(); nds.Surface.open_low(); boxes(192i32) }
+        }
+        nds.Log.line("scene $scene")
+        until_a()
+    }
+}
+
+pub fn main() -> u8 {
+    provide { nds.Console } {
+        nds.Text.print(2u32, 2u32, "blood-nds play test")
+        nds.Text.print(4u32, 2u32, "A: pictures  B: draw forever")
+        nds.Text.print(5u32, 2u32, "X: hang      SELECT: end")
+        nds.Log.line("screen: Start")
+        let last = ""
+        while true {
+            let input = turn(mut last)
+            if input.presses(.A) { nds.Log.line("screen: Pictures"); pictures(); return 0u8 }
+            if input.presses(.B) { nds.Log.line("screen: Forever"); while true { let _ = turn(mut last) } }
+            if input.presses(.X) { nds.Log.line("screen: Stuck"); while nds.Clock.micros() > 0u64 {} }
+            if input.presses(.Select) { nds.Log.line("screen: End"); return 0u8 }
+        }
+    }
+    0u8
+}

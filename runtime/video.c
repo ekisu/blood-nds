@@ -800,6 +800,35 @@ void nds_canvas_paste(u32 s, const u16 *from, u32 count, s32 wide, s32 cx, s32 c
     nds_paste(from, count, wide, cx, cy, w, h, canvas_part(s, x, w > 256 - x ? 256 : x + w, y < 0 ? 0 : y, end), 256 * 192, 256, x, y);
 }
 
+#ifdef NDS_PLAY
+// Where the top screen's layers were put last: these registers can only be written.
+static SubPlace place_now;
+static void keep_place(void) {
+    SubPlace *p = &place_now;
+    const Layer *l = &layers[TOP][2];
+    bool canvas_or_surface = canvas_on[TOP] || !l->flat;
+    s32 straight[6] = {256, 0, 0, 256, canvas_on[TOP] ? scroll_x[TOP] * 256 : 0, canvas_on[TOP] ? scroll_y[TOP] * 256 : 0};
+    if (canvas_or_surface) memcpy(p->affine[1], straight, sizeof(straight));
+    else {
+        s32 angle = degreesToAngle(l->angle), c = cosLerp(angle) * 16 / l->scale, d = sinLerp(angle) * 16 / l->scale;
+        s32 turned[6] = {c, d, -d, c, (wrap(l->x, l->bg->w * 8) + 128) * 256 - c * 128 - d * 96, (wrap(l->y, l->bg->h * 8) + 96) * 256 + d * 128 - c * 96};
+        memcpy(p->affine[1], turned, sizeof(turned));
+    }
+    straight[5] -= 192 * 256; // the canvas's second layer
+    memcpy(p->affine[0], straight, sizeof(straight));
+    s32 y = 192 - scroll_y[TOP];
+    p->window[0] = 128; p->window[1] = 128 << 8; p->window[2] = p->window[3] = y; // as move_canvas has them
+    for (int row = 0; row < 192; row++) {
+        if (showing[TOP]) { memcpy(p->row[row], showing[TOP][row].layer, sizeof(p->row[row])); continue; }
+        memset(p->row[row], 0, sizeof(p->row[row]));
+        for (int i = 0; i < LAYERS; i++) if (layers[TOP][i].bg) p->row[row][i + 1] = (bg_scroll){layers[TOP][i].x & 511, layers[TOP][i].y & 255};
+    }
+    p->backdrops = backdrop_rows[TOP];
+    memcpy(p->backdrop, backdrops[TOP], sizeof(p->backdrop));
+}
+void video_place(SubPlace *out) { *out = place_now; }
+#endif
+
 void video_frame(void) {
     oamUpdate(&oamMain);
     oamUpdate(&oamSub);
@@ -811,4 +840,7 @@ void video_frame(void) {
         for (int i = 0; i < LAYERS; i++) layer_frame(s, i);
     rows_frame(TOP);
     rows_frame(BOTTOM);
+#ifdef NDS_PLAY
+    keep_place();
+#endif
 }

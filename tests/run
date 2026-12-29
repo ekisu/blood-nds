@@ -12,6 +12,7 @@ echo "== joining a network"; "$root/tests/join"
 echo "== an access point that lets go"; "$root/tests/loose"
 echo "== calling a host that says nothing"; "$root/tests/call"
 echo "== the keys of the Wi-Fi"; "$root/tests/keys"
+echo "== scripts that play"; "$root/tests/script"
 echo "== random numbers for HTTPS"; "$root/tests/random"
 echo "== what TCP does on bad networks"; "$root/tests/tcp"
 echo "== breakout"; (cd "$root/examples/breakout" && "$tool" test && "$tool" test --rom && "$tool" build)
@@ -339,6 +340,11 @@ echo "== self-test on the DS"; cd "$root/tests/selftest"; "$tool" test; "$tool" 
 size=$((16#$(llvm-nm -S build/rom/build/blood.o | awk '/std\.validate_utf8_slow\$/ { print $2 }')))
 ((size > 0 && size < 1024)) || { echo "the check of UTF-8 takes $size bytes" >&2; exit 1; }
 echo "== a ROM in many parts on the card"; cd "$root/tests/parts"; "$tool" emu run 600
+echo "== a program played by scripts"; cd "$root/tests/play"
+"$tool" emu run 60 scenes.txt; [ "$(ls build/emu/frame-*.png | wc -l)" = 5 ]
+"$tool" emu run 60 touch.txt; grep -qx 'held 0 touch 60,140' build/emu/out.log
+if "$tool" emu run 60 limit.txt 2> "$tmp/said"; then exit 1; fi; grep -qF "over the script's limit of 8 s" "$tmp/said"
+if "$tool" emu run 60 late.txt 2> "$tmp/said"; then exit 1; fi; grep -qF '2 s without "never"' "$tmp/said"
 echo "== all of malloc in use"; cd "$root/tests/memory"; "$tool" emu run 20
 echo "== self-test on a DSi"
 cp -r "$root/tests/selftest" "$tmp/selftest"; cd "$tmp/selftest"; rm -rf build .nds; echo 'dsi = true' >> nds.toml

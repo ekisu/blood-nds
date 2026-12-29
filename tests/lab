@@ -35,9 +35,11 @@ if (!$server) {
     while (my $s = $door->accept) {
         while (my $line = <$s>) {
             open my $f, '>>', "$tmp/asked"; print $f $line; close $f;
-            if ($line =~ /^INFO/) { print $s "OK lab 1\n" }
+            if ($line =~ /^INFO/) { print $s "OK lab 3\n" }
+            elsif ($line =~ /^STAT (.+)/) { print $s index(get("$tmp/old"), "$1\n") < 0 ? "NO no such file\n" : "OK 5 1\n" }
             elsif ($line =~ /^PUT \S+ (\d+)/) { read $s, my $data, $1; print $s "OK\n" }
-            elsif ($line =~ m{^GET /lab/out.log}) { print $s "OK 7\nend: 0\n" }
+            elsif ($line =~ m{^GET /lab/(?:play/)?out.log}) { my $log = get("$tmp/log") || "end: 0\n"; print $s "OK " . length($log) . "\n$log" }
+            elsif ($line =~ m{^GET /lab/play/shot-1.raw}) { print $s "OK 366052\n", 'NDSSHOT1' . "\0" x 366044 }
             else { print $s "OK\n" }
         }
     }
@@ -65,4 +67,25 @@ check(get($memory) eq '127.0.0.1', 'and remembers it');
 fresh('127.0.0.1');
 ($code, $said, $asked) = ask("run '' $tmp/game.nds $tmp/out 1");
 check($code == 0 && $asked =~ m{RUN /lab/run\.nds}, 'run without HOST goes to the last address');
+put("$tmp/steps.txt", "limit 9\nreset\n");
+my $play = "play 127.0.0.1 $tmp/game.nds $tmp/out 1 $tmp/steps.txt";
+put("$tmp/log", "shot 1\nplay: done\nplay: reset\n");
+fresh('127.0.0.1');
+($code, $said, $asked) = ask($play);
+check(scalar($asked =~ m{PUT /lab/play/play\.txt 14\n.*RUN /lab/play-run\.nds}s) && $code == 0, 'play sends the script before it runs');
+check(scalar($asked =~ m{DEL /lab/play/shot-1\.raw}) && get("$tmp/out/shot-1.png") =~ /^.PNG/, 'and brings the picture of both screens, which leaves the card');
+check($asked !~ m{^(?!STAT|INFO|FOLDER)\S+ /lab/(?!play/|play-run\.nds)}m, 'and touches no other file');
+for my $old ('/lab/play/shot-3.raw', '/lab/play/out.log', '/lab/play-run.nds') {
+    put("$tmp/old", "$old\n");
+    fresh('127.0.0.1');
+    ($code, $said, $asked) = ask($play);
+    check($code == 1 && $asked !~ /^(?:PUT|DEL|RUN|FOLDER)/m, "play stops before anything when $old is there");
+}
+unlink "$tmp/old";
+for my $log ("play: over the limit of 9 s\n", "end: 0\nplay: the program ended before the script\n", "crash: out of memory\n", "end: 1\nplay: done\n") {
+    put("$tmp/log", $log);
+    fresh('127.0.0.1');
+    ($code) = ask($play);
+    check($code == 1, "play fails after $log" =~ s/\n.*//sr);
+}
 exit $bad;
