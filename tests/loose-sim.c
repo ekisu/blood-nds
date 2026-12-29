@@ -89,6 +89,7 @@ void data_send_pkt(u8 *p, u32 n) {}
 void data_send_pkt_idk(u8 *p, u32 n) {}
 void wpa_calc_pmk(const char *a, const char *b, u8 *pmk) { pmk[0] = 1; }
 void wpa_calc_mic(const u8 *a, const u8 *b, u32 c, u8 *mic) { memset(mic, 0, 16); }
+bool wpa_check_mic(const u8 *a, u8 *b, u32 c, u8 *mic) { return true; } // tests/mic is for that
 void wpa_calc_ptk(const u8 *a, const u8 *b, const u8 *nonce, const u8 *d, const u8 *e, void *ptk) { memset(ptk, 0, 64); memcpy(ptk, nonce, 16); }
 void wpa_decrypt_gtk(const u8 *a, const u8 *b, u32 c, void *gtk) { memset(gtk, 0, 38); ((u8 *)gtk)[3] = 1; ((u8 *)gtk)[6] = 9; }
 
@@ -119,7 +120,13 @@ static void beacon(const Point *p) {
     memcpy(b.mac, p->mac, 6);
     event(WMI_BSS_INFO_EVENT, &b, sizeof(b));
 }
-static void handshake(u16 info) { u8 b[95] = {0}; b[5] = info >> 8; b[6] = info; data_handle_auth(b, sizeof(b), points[on].mac, points[on].mac); }
+static void handshake(u16 info) {
+    static u32 count; // each message has a higher one
+    u8 b[99] = {0, 3, 0, 95, 2, info >> 8, info};
+    count++;
+    for (int i = 0; i < 4; i++) b[16 - i] = count >> 8 * i;
+    data_handle_auth(b, sizeof(b), points[on].mac, points[on].mac);
+}
 
 // What the ARM7 asks of the card
 void wmi_send_pkt(u16 id, u8 ack, const void *data, u16 n) {
