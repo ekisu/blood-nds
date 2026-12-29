@@ -685,7 +685,7 @@ index 72a692c..0865dc5 100644
  
          if (ap_data.wep_mode > 7) // Invalid WEP mode
 diff --git a/source/arm9/access_point.c b/source/arm9/access_point.c
-index 3c3b134..cc620c8 100644
+index 3c3b134..7cbb9ba 100644
 --- a/source/arm9/access_point.c
 +++ b/source/arm9/access_point.c
 @@ -5,6 +5,9 @@
@@ -698,7 +698,7 @@ index 3c3b134..cc620c8 100644
  #include <nds.h>
  #include <dswifi9.h>
  
-@@ -178,6 +181,169 @@ static int Wifi_FindMatchingAPFromWFC(Wifi_AccessPoint *match_dest)
+@@ -178,6 +181,175 @@ static int Wifi_FindMatchingAPFromWFC(Wifi_AccessPoint *match_dest)
      return -1;
  }
  
@@ -712,6 +712,8 @@ index 3c3b134..cc620c8 100644
 +#define WIFI_HELD       60 // a connection this long was a good one
 +#define WIFI_TAKE_TIME  10 // to associate, before it counts as refused
 +#define WIFI_DHCP_TIME  30 // to associate and give an address
++#define WIFI_STRONG    -60 // heard like this, there is no need to look for a better one
++#define WIFI_LAPS        4 // through all the channels before taking a weaker one: 3 s. One lap misses a third
 +
 +typedef struct {
 +    u8 bssid[6];
@@ -862,13 +864,17 @@ index 3c3b134..cc620c8 100644
 +        }
 +    }
 +
++    // The strong one may just not have been heard yet
++    if (found != -1 && match_dest->rssi < WIFI_STRONG && WifiData->stats[WSTAT_HW_1B5] < WIFI_LAPS)
++        return -1;
++
 +    return found_wait ? -1 : found;
 +}
 +
  int Wifi_ConnectSecureAP(Wifi_AccessPoint *apdata, const void *key, size_t key_len)
  {
      wifi_connect_state = WIFI_CONNECT_ERROR;
-@@ -262,6 +428,7 @@ int Wifi_ConnectOpenAP(Wifi_AccessPoint *apdata)
+@@ -262,6 +434,7 @@ int Wifi_ConnectOpenAP(Wifi_AccessPoint *apdata)
  
  int Wifi_DisconnectAP(void)
  {
@@ -876,7 +882,7 @@ index 3c3b134..cc620c8 100644
      WifiData->reqMode = WIFIMODE_NORMAL;
      wifi_connect_state = WIFI_CONNECT_ERROR;
      return 0;
-@@ -269,6 +436,7 @@ int Wifi_DisconnectAP(void)
+@@ -269,6 +442,7 @@ int Wifi_DisconnectAP(void)
  
  void Wifi_AutoConnect(void)
  {
@@ -884,7 +890,7 @@ index 3c3b134..cc620c8 100644
      Wifi_InternetMode();
  
      // If there are no saved configs we can't autoconnect
-@@ -311,6 +479,12 @@ int Wifi_AssocStatus(void)
+@@ -311,6 +485,12 @@ int Wifi_AssocStatus(void)
          }
          case WIFI_CONNECT_ASSOCIATING:
          {
@@ -897,7 +903,7 @@ index 3c3b134..cc620c8 100644
              switch (WifiData->curMode)
              {
                  case WIFIMODE_DISABLED:
-@@ -343,6 +517,7 @@ int Wifi_AssocStatus(void)
+@@ -343,6 +523,7 @@ int Wifi_AssocStatus(void)
                      }
  #endif
                      wifi_connect_state = WIFI_CONNECT_DONE;
@@ -905,7 +911,7 @@ index 3c3b134..cc620c8 100644
                      return ASSOCSTATUS_ASSOCIATED;
                  case WIFIMODE_CANNOTCONNECT:
                      wifi_connect_state = WIFI_CONNECT_ERROR;
-@@ -361,9 +536,18 @@ int Wifi_AssocStatus(void)
+@@ -361,9 +542,18 @@ int Wifi_AssocStatus(void)
                  if (ipv4_ready || ipv6_ready)
                  {
                      wifi_connect_state = WIFI_CONNECT_DONE;
@@ -924,7 +930,7 @@ index 3c3b134..cc620c8 100644
                  // TODO: If it times out or it fails:
                  //{
                  //    Wifi_DisconnectAP();
-@@ -391,9 +575,10 @@ int Wifi_AssocStatus(void)
+@@ -391,9 +581,10 @@ int Wifi_AssocStatus(void)
              // Check if we have found any AP stored in the WFC settings. The
              // security settings can be obtained from the WFC settings.
              Wifi_AccessPoint found;
