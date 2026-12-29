@@ -88,10 +88,13 @@ void nds_log(const u8 *text, u32 len) {
     nocashWrite(line, len + 1);
 #endif
 #ifdef NDS_LAB
-    if (!card_ready()) return;
+    // One thread at a time: while the card works, another one runs, and both would write at the same place of the file.
+    static comutex_t busy;
+    comutex_acquire(&busy);
     // Closed after every line, so a hang loses nothing.
-    FILE *f = fopen(LAB_LOG, "ab");
+    FILE *f = card_ready() ? fopen(LAB_LOG, "ab") : NULL;
     if (f) { fwrite(line, 1, len + 1, f); fclose(f); }
+    comutex_release(&busy);
 #endif
 #ifdef NDS_PLAY
     line[len] = 0;

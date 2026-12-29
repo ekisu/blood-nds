@@ -1,0 +1,8 @@
+/// Two threads write in the log of the lab at the same time: no line may be lost, cut or mixed with another.
+namespace lines
+
+pub extern service Threads { fn run() -> u32 = "lines_run"; }
+
+pub fn main() -> u8 {
+    provide { nds.Console, Threads } { if Threads.run() == 0u32 { 0u8 } else { 1u8 } }
+}

@@ -1,0 +1,10 @@
+Package {
+    name: "lines"
+    entry: "lines.main"
+    caps: []
+    ffi: Ffi { symbols: ["lines_run"] }
+    deps: [
+        Dep { name: "nds", caps: [], allow_ffi: true }
+        Dep { name: "assets", caps: [], allow_ffi: true }
+    ]
+}
