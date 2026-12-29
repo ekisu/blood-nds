@@ -345,6 +345,7 @@ echo "== a program played by scripts"; cd "$root/tests/play"
 "$tool" emu run 60 touch.txt; grep -qx 'held 0 touch 60,140' build/emu/out.log
 if "$tool" emu run 60 limit.txt 2> "$tmp/said"; then exit 1; fi; grep -qF "over the script's limit of 8 s" "$tmp/said"
 if "$tool" emu run 60 late.txt 2> "$tmp/said"; then exit 1; fi; grep -qF '2 s without "never"' "$tmp/said"
+echo "== two threads in the log of the lab"; cd "$root/tests/lines"; lab_seconds=30 "$tool" emu run 60
 echo "== all of malloc in use"; cd "$root/tests/memory"; "$tool" emu run 20
 echo "== self-test on a DSi"
 cp -r "$root/tests/selftest" "$tmp/selftest"; cd "$tmp/selftest"; rm -rf build .nds; echo 'dsi = true' >> nds.toml
