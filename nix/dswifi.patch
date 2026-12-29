@@ -503,6 +503,25 @@ index ca720cf..7a7c4e6 100644
  
      // Check if we need to transfer anything
      Wifi_TWL_TxArm9QueueFlush();
+diff --git a/source/arm7/wfc.c b/source/arm7/wfc.c
+index 72a692c..0865dc5 100644
+--- a/source/arm7/wfc.c
++++ b/source/arm7/wfc.c
+@@ -159,7 +159,13 @@ TWL_CODE void Wifi_TWL_GetWfcSettings(bool allow_wpa)
+         if (wifi_crc16_slow(((u8*)&ap_data) + 256, 256) != 0x0000)
+             continue;
+ 
+-        if (ap_data.slot_idx == 0x00)
++        // Deleted, or without a name
++        if (ap_data.wpa_mode == 0xFF || ap_data.ssid[0] == 0)
++            continue;
++
++        // The DSi leaves slot_idx at zero in connection 6. Then the length of
++        // the name, which is zero in an unused entry, says if it was set up.
++        if (ap_data.slot_idx == 0x00 && ap_data.ssid_len == 0)
+             continue;
+ 
+         if (ap_data.wep_mode > 7) // Invalid WEP mode
 diff --git a/source/arm9/access_point.c b/source/arm9/access_point.c
 index 3c3b134..cc620c8 100644
 --- a/source/arm9/access_point.c

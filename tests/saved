@@ -1,0 +1,154 @@
+#!/usr/bin/env bash
+# tests/saved: which connections of the console's settings the Wi-Fi loads: 1 to 3, which a DS also has, and 4 to 6,
+# which only a DSi has. DSWifi's own wfc.c with nix/dswifi.patch, on a computer, over made up settings.
+#   tests/saved [DIR]    DIR has a DSWifi to try instead, already patched
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+wifi=${1:-}
+if [ -z "$wifi" ]; then
+  wifi=$tmp/wifi
+  mkdir "$wifi"
+  cp -r "$BLOOD_NDS_LWIP"/../{source,include} "$wifi/"
+  chmod -R u+w "$wifi"
+  # The part of the patch for lwIP, a submodule, is for tests/tcp.
+  awk '/^diff /{ours = $0 !~ / a\/lwip\//} ours' "$root/nix/dswifi.patch" > "$tmp/wifi.patch"
+  patch -s -d "$wifi" -p1 < "$tmp/wifi.patch"
+fi
+mkdir -p "$tmp/stub/nds/arm9" "$tmp/stub/netinet"
+cat > "$tmp/stub/nds.h" <<'END'
+#pragma once
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+typedef uint8_t u8; typedef uint16_t u16; typedef uint32_t u32; typedef uint64_t u64;
+typedef int8_t s8; typedef int16_t s16; typedef int32_t s32; typedef int64_t s64;
+typedef volatile u32 vu32; typedef volatile u16 vu16; typedef volatile u8 vu8;
+#define BIT(n) (1u << (n))
+#define ALIGN(n) __attribute__((aligned(n)))
+#define CACHE_LINE_SIZE 32
+#define TWL_CODE
+#define TWL_BSS
+#define TWL_DATA
+int readFirmware(u32 at, void *to, u32 n);
+END
+echo '#include <nds.h>' > "$tmp/stub/nds/ndstypes.h"
+: > "$tmp/stub/nds/arm9/cp15_asm.h"
+cat > "$tmp/saved.c" <<'END'
+#include "arm7/ipc.h"
+#include "arm7/wfc.h"
+_Static_assert(sizeof(nvram_cfg_ntr) == 256 && sizeof(nvram_cfg_twl) == 512, "the settings are as they are on the console");
+static u8 flash[0x20000];
+static Wifi_MainStruct ram;
+volatile Wifi_MainStruct *WifiData = &ram;
+int readFirmware(u32 at, void *to, u32 n) { memcpy(to, flash + at, n); return 0; }
+static nvram_cfg_ntr *old(int n) { return (void *)(flash + 0x1fe00 - 0x400 + 0x100 * (n - 1)); }
+static nvram_cfg_twl *new(int n) { return (void *)(flash + 0x1fe00 - 0xa00 + 0x200 * (n - 4)); }
+static u16 crc(const void *from, int n) {
+    unsigned c = 0;
+    for (const u8 *p = from; n--; p++) {
+        c ^= *p;
+        for (int k = 0; k < 8; k++) c = c >> 1 ^ (c & 1 ? 0xa001 : 0);
+    }
+    return c;
+}
+static void sign(int n) {
+    if (n < 4) { old(n)->crc16_0_to_FD = crc(old(n), 254); return; }
+    new(n)->crc16_0_to_FD = crc(new(n), 254);
+    new(n)->crc16_100_to_1FE = crc((u8 *)new(n) + 256, 254);
+}
+static void empty(void) { memset(flash, 0, sizeof(flash)); *(u16 *)(flash + 0x20) = 0x1fe00 / 8; }
+// A network with WPA2, as a DSi keeps it. slot is the byte that the last connection has at zero.
+static void wpa2(int n, const char *name, int slot) {
+    nvram_cfg_twl *c = new(n);
+    memset(c, 0, sizeof(*c));
+    strcpy(c->ssid, name);
+    c->ssid_len = strlen(name);
+    c->wpa_mode = 0x10; c->wpa_type = 7; c->mtu = 1400; c->slot_idx = slot;
+    memset(c->pmk, 0x50 + n, 32);
+    strcpy(c->pass, "a password");
+    c->ip[0] = 10; c->ip[3] = n; c->subnet_mask = 24;
+    sign(n);
+}
+static void wep(int n, const char *name) {
+    if (n < 4) {
+        nvram_cfg_ntr *c = old(n);
+        memset(c, 0, sizeof(*c));
+        strcpy(c->ssid, name); strcpy((char *)c->wep_key1, "fives"); c->wep_mode = 5; c->slot_idx = n == 3 ? 0 : 7;
+    } else {
+        nvram_cfg_twl *c = new(n);
+        memset(c, 0, sizeof(*c));
+        strcpy(c->ssid, name); strcpy((char *)c->wep_key1, "fives"); c->wep_mode = 5; c->slot_idx = n == 6 ? 0 : 7;
+        c->ssid_len = strlen(name);
+    }
+    sign(n);
+}
+static int checks, wrong;
+// The names that were loaded, in order.
+static void is(const char *what, bool wpa, const char *want) {
+    char got[256] = "";
+    memset(&ram, 0, sizeof(ram));
+    Wifi_NTR_GetWfcSettings();
+    Wifi_TWL_GetWfcSettings(wpa);
+    for (int i = 0; i < ram.wfc_number_of_configs; i++)
+        sprintf(got + strlen(got), "%s%.*s", i ? " " : "", (int)ram.wfc[i].ssid_len, (char *)ram.wfc[i].ssid);
+    checks++;
+    if (strcmp(got, want)) { printf("%s: loaded \"%s\", not \"%s\"\n", what, got, want); wrong = 1; }
+}
+#define CHECK(x) do { checks++; if (!(x)) { printf("line %d: %s\n", __LINE__, #x); wrong = 1; } } while (0)
+
+int main(void) {
+    char what[80];
+    empty(); is("nothing saved", true, "");
+    // As one console had them: 6 is right in every way but that byte.
+    empty(); wpa2(4, "four", 7); wpa2(5, "five", 7); wpa2(6, "six", 0);
+    is("4, 5 and 6, as a DSi leaves them", true, "four five six");
+    CHECK(ram.wfc[2].security.pass_len == 64 && !strcmp((char *)ram.wfc[2].security.pass, "a password"));
+    CHECK(ram.wfc[2].security.pmk[0] == 0x56 && ram.wfc[2].security.pmk[31] == 0x56);
+    CHECK(ram.wfc[2].ip == 0x0600000a && ram.wfc[2].subnet_mask == 0x00ffffff);
+    is("without WPA, as in DS mode", false, "");
+    for (int n = 4; n <= 6; n++) for (int slot = 0; slot < 8; slot++) {
+        empty(); wpa2(n, "alone", slot);
+        sprintf(what, "only %d, with %d in the byte", n, slot); is(what, true, "alone");
+    }
+    for (int n = 4; n <= 6; n++) for (int slot = 0; slot < 8; slot += 7) {
+        nvram_cfg_twl *c = new(n);
+        empty(); wpa2(n, "gone", slot); c->wpa_mode = 0xff; sign(n);
+        sprintf(what, "%d deleted, with %d in the byte", n, slot); is(what, true, "");
+        empty(); c->wpa_mode = 0xff; c->slot_idx = slot; sign(n);
+        sprintf(what, "%d never set up, with %d in the byte", n, slot); is(what, true, "");
+        empty(); wpa2(n, "", slot);
+        sprintf(what, "%d without a name, with %d in the byte", n, slot); is(what, true, "");
+        for (int at = 0; at < 512; at++) {
+            empty(); wpa2(n, "broken", slot); ((u8 *)c)[at] ^= 0x10;
+            sprintf(what, "%d with a wrong bit at %d", n, at); is(what, true, "");
+        }
+        empty(); memset(c, 0xff, 512);
+        sprintf(what, "%d erased", n); is(what, true, "");
+        empty(); wep(n, "wired"); c->wep_mode = 9; sign(n);
+        sprintf(what, "%d with a WEP that does not exist", n); is(what, true, "");
+    }
+    // The byte at zero and no length: nothing says that someone saved it.
+    empty(); wpa2(6, "left", 0); new(6)->ssid_len = 0; sign(6); is("6 with only the rest of a name", true, "");
+    // Loaded before this check changed, so still loaded.
+    empty(); wpa2(5, "kept", 7); new(5)->ssid_len = 0; sign(5); is("5 without a length", true, "kept");
+    empty(); wep(4, "a"); wep(5, "b"); wep(6, "c"); is("4 to 6 with WEP", false, "a b c");
+    CHECK(ram.wfc[2].security.pass_len == 5 && !memcmp((char *)ram.wfc[2].security.pass, "fives", 5));
+    // 1 to 3 have their own way in, which never looked at that byte.
+    empty(); wep(1, "one"); wep(2, "two"); wep(3, "three"); is("1 to 3", true, "one two three");
+    wpa2(4, "four", 7); wpa2(5, "five", 7); wpa2(6, "six", 0); is("all six", true, "one two three four five six");
+    CHECK(ram.wfc[5].security.pmk[0] == 0x56);
+    old(2)->status = 0xff; sign(2); is("2 deleted", true, "one three four five six");
+    old(1)->ssid[0] ^= 1; is("1 broken", true, "three four five six");
+    if (!wrong) printf("the Wi-Fi loads the connections that are saved: %d checks\n", checks);
+    return wrong;
+}
+END
+# A long has 32 bits on the console, and wfc.c counts on that for the mask.
+sed 's/unsigned long/u32/' "$wifi/source/arm7/wfc.c" > "$tmp/wfc.c"
+# shellcheck disable=SC2086
+${CC:-cc} -std=gnu2x -O1 -g ${SAVED_FLAGS:-} -w -DARM7 -D__NDS__ -I"$tmp/stub" -I"$wifi/source" -I"$wifi/include" \
+  "$tmp/saved.c" "$tmp/wfc.c" -o "$tmp/saved"
+"$tmp/saved"
