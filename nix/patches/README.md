@@ -93,6 +93,19 @@ mutex through each copy. Keep aligned reads and writes direct.
 a failed transfer and writes. Repeat the cache test on a DSi before retiring
 the patch. See [#16](https://github.com/ekisu/blood-nds/pull/16).
 
+### [TMIO interrupts](libnds-tmio.patch) · ARM7
+
+In `source/arm7/tmio.twl.c`, a transfer can finish between reading the
+status register and clearing it. Discarding that event can leave the caller
+waiting forever. The SD/eMMC and Wi-Fi SDIO handlers acknowledge only bits
+they saw and check for late events. Rechecking the condition before Halt
+prevents sleeping through a completed transfer. The Halt call also declares
+registers that the emulator's replacement BIOS can overwrite.
+
+[tests/tmio](../../tests/tmio) injects late events and a stuck bit. Check
+Halt and wake-up separately in the emulator and on a DSi. See
+[#17](https://github.com/ekisu/blood-nds/pull/17).
+
 ### Updating the SDK
 
 1. Update the image digest and both host hashes in `blocksds-image.nix`.
