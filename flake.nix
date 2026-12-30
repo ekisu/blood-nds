@@ -49,7 +49,9 @@
               "s|${pkgs.clang}/resource-root|$out/lib/clang/${pkgs.lib.versions.major pkgs.clang.version}|g; s|${pkgs.clang}|$out|g; s|${libc}/include|$out/include|g"
           '';
 
-        blocksds = pkgs.callPackage ./nix/blocksds.nix { };
+        blocksdsImage = pkgs.callPackage ./nix/blocksds-image.nix { };
+        libnds = pkgs.callPackage ./nix/libnds.nix { inherit blocksdsImage; };
+        blocksds = pkgs.callPackage ./nix/blocksds.nix { inherit blocksdsImage libnds; };
         mbedtls = pkgs.callPackage ./nix/mbedtls.nix { inherit blocksds; };
         dswifi = pkgs.callPackage ./nix/dswifi.nix { inherit blocksds; };
 

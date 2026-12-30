@@ -1,0 +1,104 @@
+# Patches and SDK changes
+
+Use this list when updating a dependency. Keep the reason for a change, the
+builds it affects and a way to check whether we still need it.
+
+## Which code goes into a ROM?
+
+[blocksds-image.nix](../blocksds-image.nix) unpacks the pinned BlocksDS
+2.1.0 image and relocates the Wonderful tools for the Nix store.
+[libnds.nix](../libnds.nix) uses those tools to build libnds and FatFs.
+[blocksds.nix](../blocksds.nix) exposes the resulting headers, libraries
+and licenses in the SDK. Maxmod still comes from the image.
+
+```text
+BlocksDS image ──► Wonderful, bin2c, grit ──► libnds + FatFs
+       │                                          │
+       └──────────────► assembled SDK ◄────────────┘
+                              │
+                     ┌────────┴──────────┐
+              ARM9 applications    DSi ARM7 + Wi-Fi
+```
+
+[link.sh](../../libexec/link.sh) selects the Wi-Fi pair:
+
+| Build | ARM9 Wi-Fi library | ARM7 program |
+| --- | --- | --- |
+| Ordinary DS | SDK `libdswifi9.a` | SDK `arm7_dswifi_maxmod.elf` |
+| `dsi = true` and the lab | Rebuilt `libdswifi9.a` | Rebuilt `arm7.elf` |
+
+Both DSi outputs come from [dswifi.nix](../dswifi.nix). The processors share
+queue layouts and sizes. Update the two outputs together. Rebuilding a
+library alone cannot change the code already linked into an SDK ARM7 image.
+
+## DSi Wi-Fi
+
+Keep `nix/dswifi.patch` at its current path: out-of-tree builds also use it.
+[dswifi.patch](../dswifi.patch) applies to [DSWifi 2.1.0](https://github.com/blocksds/dswifi/tree/6fa25cba647588d51a2511c3772609d1b8546ae0)
+and its bundled lwIP. Review each group separately when updating:
+
+| Where | What changes and why | Checks |
+| --- | --- | --- |
+| ARM7 `wfc.c` | Load a saved sixth connection even when its slot index is zero. Ignore empty entries. | `tests/saved` |
+| ARM9 `access_point.c` | Look longer for a stronger access point, retry a quick refusal and back off after repeated drops. Avoid getting stuck on a single bad access point. | `tests/loose`, `tests/join` |
+| ARM7 `wmi.twl.c`, `wpa.twl.c`, [wpa_keys.h](../../runtime/wpa_keys.h) | Check WPA2 message lengths, replay counters and message integrity codes before accepting keys. Avoid reinstalling the same key. | `tests/mic`, `tests/keys`, then association and rekey on a DSi |
+| ARM7 card and queues, `wifi_shared.h`, ARM9 `lwip/` | Buffer bursts, move packets with fewer copies and speed up checksums. The extra memory is budgeted for DSi builds. | Check simultaneous send and receive on a DSi; watch drops, memory use and throughput. |
+| lwIP `tcp.c`, `lwipopts.h`, `sys.c` | Adjust socket and queue limits, the TCP timer and retransmission delays so a short radio outage need not stall a game for seconds. | `tests/tcp all` compares the two clocks under simulated loss and delay. |
+
+[arm7.c](../../runtime/arm7.c) supplies the DSi core. The linker reserves 8 KiB
+for user interrupt handlers ([#15](https://github.com/ekisu/blood-nds/pull/15)).
+A streaming prototype used 2,064 bytes during WPA2 association; the SDK
+default is 2,048. `dswifi.nix` checks the distance between `__sp_irq_user`
+and `__sp_svc` in the linked ELF. This verifies the reservation. Measure
+peak use on hardware before reducing it. The BIOS System stack is a
+[separate investigation](https://github.com/ekisu/blood-nds/issues/14).
+
+## Other changes in the build
+
+- [melondsds.patch](../melondsds.patch) lets melonDS DS start DSi homebrew
+  with built-in BIOS images, generated firmware and no NAND dump. It leaves
+  titles requiring NAND installation on the original path. Check `tests/lab-emu`
+  with built-in system files when updating the libretro core.
+- [wifi.h](../../runtime/wifi.h) wraps `wifi_lwip_init` and
+  `sys_mark_tcpip_thread` so the TCP/IP thread waits for network setup.
+  Revisit when upstream changes initialization order or locking.
+- [device.c](../../runtime/device.c) wraps `fatInitLookupCache` outside the lab
+  program. If NitroFS builds an incomplete lookup table for a fragmented ROM,
+  reopen without the table. Check reads near the end of a fragmented ROM.
+- [mbedtls.nix](../mbedtls.nix) builds the optional ARM9 HTTPS client with
+  [console settings](../mbedtls_nds.h) and [packed trust roots](../roots.pl).
+  This is separate from the ARM7 code DSWifi uses for WPA2. Check
+  `tests/random` and HTTPS on a DSi when updating it.
+
+## libnds
+
+The pins follow [BlocksDS 2.1.0](https://github.com/blocksds/sdk/tree/v2.1.0/libs)
+to [libnds](https://github.com/blocksds/libnds/tree/0a32e336bf76f08b1e8dfd55d7fda7365d031dff)
+and its [FatFs submodule](https://github.com/blocksds/wf-fatfs/tree/2b5c26e2a1eb4cdbbcb57070d49a6ebf7b60c7f9).
+The upstream Makefiles generate assets, rename private FatFs symbols and
+produce ARM7 and ARM9 archives in both release and debug configurations.
+`checkPhase` compares their exported symbols and headers with the SDK image.
+
+### Updating the SDK
+
+1. Update the image digest and both host hashes in `blocksds-image.nix`.
+   Follow the submodule revisions again, update both source hashes in
+   `libnds.nix` and check the DSWifi pin in `dswifi.nix`.
+2. Compare an unpatched build with the new image first. Apply fixes in
+   `patchPhase` using full source paths. Test the patched files directly.
+3. Check the ARM9 and DSi ARM7 link maps. Ordinary DS builds continue to use
+   the prelinked ARM7 from the image. Verify a DS game, a DSi game and the lab.
+4. Remove a patch when unmodified upstream passes its regression and the
+   relevant hardware checks. Keep the regression test.
+
+## Running the checks
+
+```sh
+nix build .#libnds             # rebuild and compare the four archives
+nix build .#dswifi              # includes the ARM7 stack check
+nix develop .#dev --command tests/run
+nix develop .#dev --command tests/tcp all
+```
+
+Run from the repository root. Host tests model the failure; they cannot
+establish hardware timing or cache behavior.
