@@ -2,14 +2,7 @@
 # sockets and fewer copies (dswifi.patch), and the ARM7 side that goes with it. The sizes are fixed
 # when it is compiled, and both processors must agree on them. They take about 500 KB, which only a
 # DSi has to spare, so other games keep the SDK's own build.
-{ stdenvNoCC, fetchFromGitHub, fetchurl, blocksds }:
-let
-  # libnds v2.1.0-blocks
-  tmio = fetchurl {
-    url = "https://raw.githubusercontent.com/blocksds/libnds/0a32e336bf76f08b1e8dfd55d7fda7365d031dff/source/arm7/tmio.twl.c";
-    hash = "sha256-hFthJaK4sKsgkcawa1U+pZZ2SHVNxtOhKRMdvTf0sls=";
-  };
-in
+{ stdenvNoCC, fetchFromGitHub, blocksds }:
 stdenvNoCC.mkDerivation {
   pname = "dswifi-dsi";
   version = "2.1.0"; # the same as in blocksds.nix
@@ -21,7 +14,6 @@ stdenvNoCC.mkDerivation {
     fetchSubmodules = true;
   };
   patches = [ ./dswifi.patch ];
-  passthru.tmio = tmio; # tests/tmio
   dontConfigure = true;
   dontFixup = true; # stripping would break the ARM libraries
   buildPhase = ''
@@ -43,18 +35,32 @@ stdenvNoCC.mkDerivation {
       find "$@" -name '*.[cs]' | while read -r f; do echo "$f $into/$(echo "$f" | tr / _).o"; done |
         xargs -P $NIX_BUILD_CORES -L 1 sh -c "$bin-gcc $flags -x \$(case \$0 in *.s) echo assembler-with-cpp ;; *) echo c ;; esac) -c \$0 -o \$1"
     }
-    # Rebuild just the DSi TMIO driver from this SDK's libnds release. Link
-    # it with the other objects so the old member of libnds7.a stays out.
-    mkdir -p o7
-    patch --fuzz=0 -o tmio.twl.c ${tmio} < ${./libnds-tmio.patch}
-    $bin-gcc $arm7 -Os -DNDEBUG -masm-syntax-unified -c tmio.twl.c -o o7/tmio.twl.c.o
     compile "$arm9" o9 source/arm9 source/common lwip/source
     compile "$arm7" o7 source/arm7 source/common mbedtls/library
     $bin-ar rcs libdswifi9.a o9/*.o
+    # WPA2 key exchange runs inside the card interrupt. A DSi prototype used
+    # 2,064 bytes on the 2,048-byte user handler stack.
     $bin-gcc $arm7 o7/*.o -L$sdk/libs/libnds/lib -L$sdk/libs/maxmod/lib -Wl,--gc-sections \
+      -Wl,--defsym=__irq_user_stack_size=8192 \
       -Wl,--start-group -lmm7 -lnds7 -lc -Wl,--end-group -o arm7.elf
     runHook postBuild
   '';
+
+  doCheck = true;
+  checkPhase = ''
+    runHook preCheck
+    # Check the actual interval reserved by the linker for user IRQ handlers.
+    nm=${blocksds.variables.WONDERFUL_TOOLCHAIN}/toolchain/gcc-arm-none-eabi/bin/arm-none-eabi-nm
+    top() { "$nm" arm7.elf | awk -v symbol="$1" '$3 == symbol { print "0x" $1 }'; }
+    irq=$(top __sp_irq_user)
+    svc=$(top __sp_svc)
+    if [ -z "$irq" ] || [ -z "$svc" ] || [ "$((irq - svc))" -ne 8192 ]; then
+      echo "Expected an 8 KiB ARM7 handler stack: __sp_irq_user=$irq __sp_svc=$svc" >&2
+      exit 1
+    fi
+    runHook postCheck
+  '';
+
   installPhase = ''
     mkdir -p $out/lib
     cp libdswifi9.a $out/lib/

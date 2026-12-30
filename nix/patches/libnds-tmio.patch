@@ -1,5 +1,5 @@
---- a/tmio.twl.c
-+++ b/tmio.twl.c
+--- a/source/arm7/tmio.twl.c
++++ b/source/arm7/tmio.twl.c
 @@ -13,6 +13,20 @@
  #define GET_STATUS(ptr)       atomic_load_explicit((ptr), memory_order_relaxed)
  #define SET_STATUS(ptr, val)  atomic_store_explicit((ptr), (val), memory_order_relaxed)

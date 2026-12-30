@@ -1,0 +1,70 @@
+--- a/source/arm9/storage/sdmmc.c
++++ b/source/arm9/storage/sdmmc.c
+@@ -4,6 +4,7 @@
+ // Copyright (C) 2011-2017 Dave Murphy (WinterMute)
+
+ #include <stdbool.h>
++#include <string.h>
+ #include <nds/arm9/cache.h>
+ #include <nds/arm9/sdmmc.h>
+ #include <nds/disc_io.h>
+@@ -27,7 +28,7 @@
+     return result;
+ }
+
+-static u32 TWL_FUNC(sdmmc_fifo_sectors)(uint32_t cmd, sec_t sector, sec_t numSectors, void *buffer)
++static u32 TWL_FUNC(sdmmc_transfer)(uint32_t cmd, sec_t sector, sec_t numSectors, void *buffer)
+ {
+     FifoMessage msg;
+
+@@ -38,15 +39,44 @@
+     msg.sdParams.numsectors = numSectors;
+     msg.sdParams.buffer = buffer;
+
+-    fifoMutexAcquire(FIFO_STORAGE);
+-
+     fifoSendDatamsg(FIFO_STORAGE, sizeof(msg), (u8 *)&msg);
+     fifoWaitValue32Async(FIFO_STORAGE);
+-    int result = fifoGetValue32(FIFO_STORAGE);
+-
+-    fifoMutexRelease(FIFO_STORAGE);
++    return fifoGetValue32(FIFO_STORAGE);
++}
+
+-    return result;
++// Modified for blood-nds. While ARM7 fills a sector, another task can touch
++// an adjacent byte, bringing a *stale* copy of the shared cache line back
++// into ARM9. Give an unaligned SD read whole cache lines of its own. Protect
++// them through the copy, including for callers outside FatFs.
++static u32 TWL_FUNC(sdmmc_fifo_sectors)(uint32_t cmd, sec_t sector, sec_t numSectors, void *buffer)
++{
++    if (cmd != SDMMC_SD_READ_SECTORS || ((uintptr_t)buffer & 31) == 0 || !numSectors)
++    {
++        fifoMutexAcquire(FIFO_STORAGE);
++        u32 result = sdmmc_transfer(cmd, sector, numSectors, buffer);
++        fifoMutexRelease(FIFO_STORAGE);
++        return result;
++    }
++
++    enum { sectors = 8, bytes = 512 };
++    static TWL_BSS ALIGN(32) u8 aligned[sectors * bytes];
++    u8 *out = buffer;
++    while (numSectors)
++    {
++        sec_t count = numSectors < sectors ? numSectors : sectors;
++        fifoMutexAcquire(FIFO_STORAGE);
++        u32 result = sdmmc_transfer(cmd, sector, count, aligned);
++        if (result == 0)
++            memcpy(out, aligned, count * bytes);
++        fifoMutexRelease(FIFO_STORAGE);
++        if (result != 0)
++            return result;
++
++        out += count * bytes;
++        sector += count;
++        numSectors -= count;
++    }
++    return 0;
+ }
+
+ bool TWL_FUNC(sdmmc_ClearStatus)(void)

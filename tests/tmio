@@ -2,13 +2,13 @@
 # Exercise the libnds ISR's read/acknowledge race on the host. Supply the
 # register's write-zero-to-clear behavior and inject a late completion.
 set -euo pipefail
-root=$(cd "$(dirname "$0")/.." && pwd)
+src=$(realpath "${1:?pass the patched libnds source file}")
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 cd "$tmp"
-patch -s --fuzz=0 -o tmio.c "${1:-$BLOOD_NDS_TMIO}" < "$root/nix/libnds-tmio.patch"
-sed -n '/^static void takeStatus(/,/^}/p' tmio.c |
+sed -n '/^static void takeStatus(/,/^}/p' "$src" |
     sed 's/regs->sd_status = \(.*\);/ack(regs, \1);/' > status.h
 cat > check.c <<'C'
+#undef NDEBUG
 #include <assert.h>
 #include <stdatomic.h>
 #include <stdint.h>
@@ -54,5 +54,5 @@ int main(void)
     assert(writes == 8 && seen == (SD_STATUS_RESP_END | SD_STATUS_DATA_END));
 }
 C
-"${BLOOD_CC:-cc}" -std=c11 -Wall -Wextra -Werror check.c -o check
+"${CC:-cc}" -std=c11 -Wall -Wextra -Werror check.c -o check
 ./check
