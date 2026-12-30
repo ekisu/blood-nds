@@ -38,8 +38,17 @@ stdenvNoCC.mkDerivation {
     compile "$arm9" o9 source/arm9 source/common lwip/source
     compile "$arm7" o7 source/arm7 source/common mbedtls/library
     $bin-ar rcs libdswifi9.a o9/*.o
+    # WPA2 key exchange runs inside the card interrupt. A DSi build used 2,064 bytes
+    # of the default 2,048. This is the user handler stack, not the IRQ dispatcher stack.
     $bin-gcc $arm7 o7/*.o -L$sdk/libs/libnds/lib -L$sdk/libs/maxmod/lib -Wl,--gc-sections \
+      -Wl,--defsym=__irq_user_stack_size=8192 \
       -Wl,--start-group -lmm7 -lnds7 -lc -Wl,--end-group -o arm7.elf
+    # Check the actual space between the handler and supervisor stack tops.
+    top() { $bin-nm arm7.elf | awk -v symbol="$1" '$3 == symbol { print "0x" $1 }'; }
+    irq=$(top __sp_irq_user)
+    svc=$(top __sp_svc)
+    test -n "$irq" && test -n "$svc"
+    test "$((irq - svc))" -eq 8192
     runHook postBuild
   '';
   installPhase = ''
