@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# Build the patched libnds read path on the host. Model an ARM7 transfer,
+# including a failure after a successful chunk. No disk or console required.
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+cd "$tmp"
+patch -s --fuzz=0 -o sdmmc.c "${1:-$BLOOD_NDS_SDMMC}" < "$root/nix/libnds-sd.patch"
+sed -n '/^static u32 TWL_FUNC(sdmmc_fifo_sectors)/,/^}/p' sdmmc.c > read.h
+cat > check.c <<'C'
+#include <assert.h>
+#include <stdint.h>
+#include <string.h>
+
+typedef uint32_t u32, sec_t;
+typedef uint8_t u8;
+#define TWL_FUNC(x) x
+#define TWL_BSS
+#define ALIGN(x) _Alignas(x)
+enum { FIFO_STORAGE, SDMMC_SD_READ_SECTORS, SDMMC_SD_WRITE_SECTORS };
+static int locked;
+static unsigned calls, fail, next;
+static u8 *direct;
+static void fifoMutexAcquire(int channel) { assert(channel == FIFO_STORAGE && !locked); locked = 1; }
+static void fifoMutexRelease(int channel) { assert(channel == FIFO_STORAGE && locked); locked = 0; }
+static u32 sdmmc_transfer(u32 cmd, sec_t start, sec_t count, void *out)
+{
+    assert(locked && start == next);
+    next += count;
+    if (direct) assert(out == direct);
+    else assert(count <= 8 && ((uintptr_t)out & 31) == 0);
+    ++calls;
+    if (cmd == SDMMC_SD_READ_SECTORS)
+        for (unsigned i = 0; i < count; i++)
+            memset((u8 *)out + 512 * i, start + i, 512);
+    return calls == fail ? 7 : 0;
+}
+#include "read.h"
+
+int main(void)
+{
+    enum { n = 19 };
+    static _Alignas(32) u8 data[512 * n + 64];
+    for (unsigned offset = 0; offset < 32; offset++) {
+        u8 *out = data + 32 + offset;
+        direct = offset ? NULL : out;
+        calls = 0; next = 23;
+        memset(data, 0xee, sizeof(data));
+        assert(sdmmc_fifo_sectors(SDMMC_SD_READ_SECTORS, 23, n, out) == 0);
+        assert(!locked && calls == (offset ? 3 : 1));
+        for (unsigned i = 0; i < n * 512; i++) assert(out[i] == 23 + i / 512);
+        assert(out[-1] == 0xee && out[n * 512] == 0xee);
+    }
+    memset(data, 0xee, sizeof(data));
+    calls = 0; next = 5; fail = 2;
+    assert(sdmmc_fifo_sectors(SDMMC_SD_READ_SECTORS, 5, n, data + 1) == 7);
+    assert(!locked && calls == 2 && data[8 * 512] == 12 && data[8 * 512 + 1] == 0xee);
+    calls = 0; next = 9; direct = data + 1;
+    assert(sdmmc_fifo_sectors(SDMMC_SD_WRITE_SECTORS, 9, n, direct) == 0);
+    assert(!locked && calls == 1);
+}
+C
+"${BLOOD_CC:-cc}" -std=c11 -Wall -Wextra -Werror check.c -o check
+./check

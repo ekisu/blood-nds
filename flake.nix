@@ -111,6 +111,7 @@
           packages = [ self.packages.${system}.split pkgs.llvmPackages_21.llvm pkgs.imagemagick pkgs.perl ];
           BLOOD_CC = "${self.packages.${system}.clang}/bin/clang";
           inherit (self.packages.${system}.blocksds.variables) BLOCKSDS WONDERFUL_TOOLCHAIN;
+          BLOOD_NDS_SDMMC = self.packages.${system}.blocksds.sdmmc;
           BLOOD_NDS_TLS = self.packages.${system}.mbedtls;
           BLOOD_NDS_WIFI = self.packages.${system}.dswifi;
           BLOOD_NDS_LWIP = "${self.packages.${system}.dswifi.src}/lwip"; # for tests/tcp
