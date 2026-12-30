@@ -114,6 +114,7 @@
           BLOOD_NDS_TLS = self.packages.${system}.mbedtls;
           BLOOD_NDS_WIFI = self.packages.${system}.dswifi;
           BLOOD_NDS_LWIP = "${self.packages.${system}.dswifi.src}/lwip"; # for tests/tcp
+          BLOOD_NDS_TMIO = self.packages.${system}.dswifi.tmio;
           BLOOD_NDS_EMU = self.packages.${system}.emulator;
         };
       });

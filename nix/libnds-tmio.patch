@@ -1,0 +1,99 @@
+--- a/tmio.twl.c
++++ b/tmio.twl.c
+@@ -13,6 +13,20 @@
+ #define GET_STATUS(ptr)       atomic_load_explicit((ptr), memory_order_relaxed)
+ #define SET_STATUS(ptr, val)  atomic_store_explicit((ptr), (val), memory_order_relaxed)
+
++// Modified for blood-nds. Keep the check and Halt together: the hardware
++// will wake on a pending IRQ even if CPSR defers the handler. The replacement
++// BIOS in melonDS can also change r2 across Halt.
++LIBNDS_ALWAYS_INLINE static inline void haltSafely(void)
++{
++    asm volatile("swi 0x6 << ((1f - . == 4) * -16); 1:" ::: "r0", "r1", "r2", "r3", "r12", "cc", "memory");
++}
++
++#define HALT_WHILE(condition) do { \
++    const u32 saved_ = cpsrCriticalSectionStart(); \
++    if (condition) haltSafely(); \
++    cpsrCriticalSectionEnd(saved_); \
++} while (0)
++
+ // ARM7 timer clock = controller clock = CPU clock.
+ // swiDelay() doesn't seem to be cycle accurate meaning
+ // one cycle is 4 (?) CPU cycles.
+@@ -31,11 +45,26 @@
+     return portNum / 2;
+ }
+
++// A zero clears a bit. Clear only events we recorded, then check for a
++// completion that arrived between the read and the write. It might not
++// raise another interrupt. Bound the work if a bit stays asserted.
++static void takeStatus(Tmio *const regs, _Atomic u32 *const all)
++{
++    const u32 wanted = ~regs->sd_status_mask & (SD_STATUS_MASK_ERR | SD_STATUS_RESP_END | SD_STATUS_DATA_END);
++    for (u32 tries = 0; tries < 8; tries++)
++    {
++        const u32 now = regs->sd_status;
++        SET_STATUS(all, GET_STATUS(all) | now);
++        regs->sd_status = ~now | SD_STATUS_CMD_BUSY;
++        if (!(regs->sd_status & wanted))
++            break;
++    }
++}
++
+ static void tmio1Isr(void) // SD/eMMC.
+ {
+     Tmio *const regs = getTmioRegs(0);
+-    SET_STATUS(&g_status[0], GET_STATUS(&g_status[0]) | regs->sd_status);
+-    regs->sd_status = SD_STATUS_CMD_BUSY; // Never acknowledge SD_STATUS_CMD_BUSY.
++    takeStatus(regs, &g_status[0]);
+
+     // Check if the card detect status has changed. SD_STATUS_INSERT and
+     // SD_STATUS_REMOVE are never 1 when this interrupt handler is called, so we
+@@ -51,9 +80,7 @@
+ static void tmio2Isr(void) // WiFi SDIO.
+ {
+     Tmio *const regs = getTmioRegs(1);
+-    SET_STATUS(&g_status[1], GET_STATUS(&g_status[1]) | regs->sd_status);
+-
+-    regs->sd_status = SD_STATUS_CMD_BUSY; // Never acknowledge SD_STATUS_CMD_BUSY.
++    takeStatus(regs, &g_status[1]);
+ }
+
+ void TMIO_init(void)
+@@ -241,7 +268,7 @@
+             }
+             else
+             {
+-                swiHalt();
++                HALT_WHILE((GET_STATUS(statusPtr) & SD_STATUS_MASK_ERR) == 0 && !(regs->sd_fifo32_cnt & SD_FIFO32_FULL));
+             }
+         }
+     }
+@@ -287,7 +314,7 @@
+             }
+             else
+             {
+-                swiHalt();
++                HALT_WHILE((GET_STATUS(statusPtr) & SD_STATUS_MASK_ERR) == 0 && (regs->sd_fifo32_cnt & SD_FIFO32_NOT_EMPTY));
+             }
+         }
+     }
+@@ -321,7 +348,7 @@
+     // command so we need to check before __wfi().
+     // On error response end still fires.
+     while ((GET_STATUS(statusPtr) & SD_STATUS_RESP_END) == 0)
+-        swiHalt();
++        HALT_WHILE((GET_STATUS(statusPtr) & SD_STATUS_RESP_END) == 0);
+
+     getResponse(regs, port, cmd);
+
+@@ -334,7 +361,7 @@
+         // Wait for data end if needed.
+         // On error data end still fires.
+         while ((GET_STATUS(statusPtr) & SD_STATUS_DATA_END) == 0)
+-            swiHalt();
++            HALT_WHILE((GET_STATUS(statusPtr) & SD_STATUS_DATA_END) == 0);
+     }
+
+     // SD_STATUS_CMD_BUSY is no longer set at this point.

@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+# Exercise the libnds ISR's read/acknowledge race on the host. Supply the
+# register's write-zero-to-clear behavior and inject a late completion.
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+cd "$tmp"
+patch -s --fuzz=0 -o tmio.c "${1:-$BLOOD_NDS_TMIO}" < "$root/nix/libnds-tmio.patch"
+sed -n '/^static void takeStatus(/,/^}/p' tmio.c |
+    sed 's/regs->sd_status = \(.*\);/ack(regs, \1);/' > status.h
+cat > check.c <<'C'
+#include <assert.h>
+#include <stdatomic.h>
+#include <stdint.h>
+typedef uint32_t u32;
+typedef struct { u32 sd_status, sd_status_mask; } Tmio;
+enum { SD_STATUS_RESP_END = 1, SD_STATUS_DATA_END = 4,
+       SD_STATUS_MASK_ERR = 1 << 16, SD_STATUS_CMD_BUSY = 1 << 30 };
+#define GET_STATUS(p) atomic_load(p)
+#define SET_STATUS(p, v) atomic_store(p, v)
+static u32 writes, late, stuck;
+static void ack(Tmio *regs, u32 value)
+{
+    assert(value & SD_STATUS_CMD_BUSY);
+    if (++writes == 1) regs->sd_status |= late;
+    regs->sd_status &= value;
+    regs->sd_status |= stuck;
+    assert(writes <= 8);
+}
+#include "status.h"
+
+static void check(u32 event)
+{
+    Tmio regs = { SD_STATUS_RESP_END, 0 };
+    _Atomic u32 seen = 0;
+    late = event;
+    writes = 0;
+    takeStatus(&regs, &seen);
+    assert(seen == (SD_STATUS_RESP_END | event));
+    assert(!regs.sd_status && writes == (event ? 2u : 1u));
+}
+
+int main(void)
+{
+    check(0);
+    check(SD_STATUS_DATA_END);
+    check(SD_STATUS_MASK_ERR);
+    check(SD_STATUS_DATA_END | SD_STATUS_MASK_ERR);
+    Tmio regs = { SD_STATUS_DATA_END, 0 };
+    _Atomic u32 seen = SD_STATUS_RESP_END;
+    late = writes = 0;
+    stuck = SD_STATUS_DATA_END;
+    takeStatus(&regs, &seen);
+    assert(writes == 8 && seen == (SD_STATUS_RESP_END | SD_STATUS_DATA_END));
+}
+C
+"${BLOOD_CC:-cc}" -std=c11 -Wall -Wextra -Werror check.c -o check
+./check

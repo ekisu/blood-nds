@@ -2,7 +2,14 @@
 # sockets and fewer copies (dswifi.patch), and the ARM7 side that goes with it. The sizes are fixed
 # when it is compiled, and both processors must agree on them. They take about 500 KB, which only a
 # DSi has to spare, so other games keep the SDK's own build.
-{ stdenvNoCC, fetchFromGitHub, blocksds }:
+{ stdenvNoCC, fetchFromGitHub, fetchurl, blocksds }:
+let
+  # libnds v2.1.0-blocks
+  tmio = fetchurl {
+    url = "https://raw.githubusercontent.com/blocksds/libnds/0a32e336bf76f08b1e8dfd55d7fda7365d031dff/source/arm7/tmio.twl.c";
+    hash = "sha256-hFthJaK4sKsgkcawa1U+pZZ2SHVNxtOhKRMdvTf0sls=";
+  };
+in
 stdenvNoCC.mkDerivation {
   pname = "dswifi-dsi";
   version = "2.1.0"; # the same as in blocksds.nix
@@ -14,6 +21,7 @@ stdenvNoCC.mkDerivation {
     fetchSubmodules = true;
   };
   patches = [ ./dswifi.patch ];
+  passthru.tmio = tmio; # tests/tmio
   dontConfigure = true;
   dontFixup = true; # stripping would break the ARM libraries
   buildPhase = ''
@@ -35,6 +43,11 @@ stdenvNoCC.mkDerivation {
       find "$@" -name '*.[cs]' | while read -r f; do echo "$f $into/$(echo "$f" | tr / _).o"; done |
         xargs -P $NIX_BUILD_CORES -L 1 sh -c "$bin-gcc $flags -x \$(case \$0 in *.s) echo assembler-with-cpp ;; *) echo c ;; esac) -c \$0 -o \$1"
     }
+    # Rebuild just the DSi TMIO driver from this SDK's libnds release. Link
+    # it with the other objects so the old member of libnds7.a stays out.
+    mkdir -p o7
+    patch --fuzz=0 -o tmio.twl.c ${tmio} < ${./libnds-tmio.patch}
+    $bin-gcc $arm7 -Os -DNDEBUG -masm-syntax-unified -c tmio.twl.c -o o7/tmio.twl.c.o
     compile "$arm9" o9 source/arm9 source/common lwip/source
     compile "$arm7" o7 source/arm7 source/common mbedtls/library
     $bin-ar rcs libdswifi9.a o9/*.o
