@@ -49,7 +49,9 @@
               "s|${pkgs.clang}/resource-root|$out/lib/clang/${pkgs.lib.versions.major pkgs.clang.version}|g; s|${pkgs.clang}|$out|g; s|${libc}/include|$out/include|g"
           '';
 
-        blocksds = pkgs.callPackage ./nix/blocksds.nix { };
+        blocksdsImage = pkgs.callPackage ./nix/blocksds-image.nix { };
+        libnds = pkgs.callPackage ./nix/libnds.nix { inherit blocksdsImage; };
+        blocksds = pkgs.callPackage ./nix/blocksds.nix { inherit blocksdsImage libnds; };
         mbedtls = pkgs.callPackage ./nix/mbedtls.nix { inherit blocksds; };
         dswifi = pkgs.callPackage ./nix/dswifi.nix { inherit blocksds; };
 
@@ -111,7 +113,6 @@
           packages = [ self.packages.${system}.split pkgs.llvmPackages_21.llvm pkgs.imagemagick pkgs.perl ];
           BLOOD_CC = "${self.packages.${system}.clang}/bin/clang";
           inherit (self.packages.${system}.blocksds.variables) BLOCKSDS WONDERFUL_TOOLCHAIN;
-          BLOOD_NDS_SDMMC = self.packages.${system}.blocksds.sdmmc;
           BLOOD_NDS_TLS = self.packages.${system}.mbedtls;
           BLOOD_NDS_WIFI = self.packages.${system}.dswifi;
           BLOOD_NDS_LWIP = "${self.packages.${system}.dswifi.src}/lwip"; # for tests/tcp

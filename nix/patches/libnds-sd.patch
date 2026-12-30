@@ -1,5 +1,5 @@
---- a/sdmmc.c
-+++ b/sdmmc.c
+--- a/source/arm9/storage/sdmmc.c
++++ b/source/arm9/storage/sdmmc.c
 @@ -4,6 +4,7 @@
  // Copyright (C) 2011-2017 Dave Murphy (WinterMute)
 

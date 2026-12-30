@@ -10,7 +10,7 @@ blood-nds test
 blood-nds run
 ```
 
-The shell includes the [BlocksDS](https://blocksds.skylyrac.net) SDK; the first run downloads it. To use another install, set `BLOCKSDS` and `WONDERFUL_TOOLCHAIN`.
+The shell includes the [BlocksDS](https://blocksds.skylyrac.net) SDK. Nix fetches the tools and builds libnds from source on the first run. To use another install, set `BLOCKSDS` and `WONDERFUL_TOOLCHAIN`.
 
 ## A game
 
@@ -379,6 +379,8 @@ The lab has no password. Anyone on your network can read ROMs and results in `/l
 ## How it works
 
 Blood has no 32-bit ARM target. It does have wasm32, whose LLVM IR already has 32-bit pointers. `libexec/lower` rewrites the wasm parts of that IR for ARM; no WebAssembly is involved. `blood-nds-split` links the program, drops unused code and divides large programs into parts. LLVM compiles them in parallel. After an edit, only the parts that changed need compiling again. The C in `runtime/` boots the console and implements the services over libnds, Maxmod and DSWifi; what a game does not use is left out of its ROM.
+
+[Patches and SDK changes](nix/patches/README.md) lists the changes we carry to these libraries, which builds use them and how to test them when updating the SDK.
 
 All your games share `$XDG_CACHE_HOME/blood-nds` (by default `~/.cache/blood-nds`). Compiled C is removed after 30 days without use. Compiled ARM parts (in `arm/`) and test results are removed after 7 days without use. Deleting the folder is safe.
 

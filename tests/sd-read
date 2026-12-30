@@ -2,12 +2,12 @@
 # Build the patched libnds read path on the host. Model an ARM7 transfer,
 # including a failure after a successful chunk. No disk or console required.
 set -euo pipefail
-root=$(cd "$(dirname "$0")/.." && pwd)
+src=$(realpath "${1:?pass the patched libnds source file}")
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 cd "$tmp"
-patch -s --fuzz=0 -o sdmmc.c "${1:-$BLOOD_NDS_SDMMC}" < "$root/nix/libnds-sd.patch"
-sed -n '/^static u32 TWL_FUNC(sdmmc_fifo_sectors)/,/^}/p' sdmmc.c > read.h
+sed -n '/^static u32 TWL_FUNC(sdmmc_fifo_sectors)/,/^}/p' "$src" > read.h
 cat > check.c <<'C'
+#undef NDEBUG
 #include <assert.h>
 #include <stdint.h>
 #include <string.h>
@@ -60,5 +60,5 @@ int main(void)
     assert(!locked && calls == 1);
 }
 C
-"${BLOOD_CC:-cc}" -std=c11 -Wall -Wextra -Werror check.c -o check
+"${CC:-cc}" -std=c11 -Wall -Wextra -Werror check.c -o check
 ./check

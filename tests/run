@@ -5,7 +5,6 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 tool=$root/bin/blood-nds
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 
-echo "== DSi SD sector reads"; "$root/tests/sd-read"
 echo "== nds package"; (cd "$root/nds" && blood test)
 echo "== the computer's side of the lab"; "$root/tests/lab"; "$root/tests/lab-old"
 echo "== the lab on an emulated DSi"; "$root/tests/lab-emu"
