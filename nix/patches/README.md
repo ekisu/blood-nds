@@ -79,6 +79,20 @@ The upstream Makefiles generate assets, rename private FatFs symbols and
 produce ARM7 and ARM9 archives in both release and debug configurations.
 `checkPhase` compares their exported symbols and headers with the SDK image.
 
+### [Unaligned SD reads](libnds-sd.patch) · ARM9
+
+In `source/arm9/storage/sdmmc.c`, a read into a buffer that shares a cache
+line with unrelated data can return stale bytes. Touching the neighboring
+bytes while ARM7 fills the buffer can bring the old line back into the ARM9
+cache. FatFs also has internal buffers, so aligning application buffers alone
+does not cover every read.
+
+Use an aligned 4 KiB buffer for unaligned SD reads and hold the storage
+mutex through each copy. Keep aligned reads and writes direct.
+[tests/sd-read](../../tests/sd-read) checks 32 alignments, chunk boundaries,
+a failed transfer and writes. Repeat the cache test on a DSi before retiring
+the patch. See [#16](https://github.com/ekisu/blood-nds/pull/16).
+
 ### Updating the SDK
 
 1. Update the image digest and both host hashes in `blocksds-image.nix`.

@@ -25,6 +25,11 @@ stdenv.mkDerivation {
     tar -xf ${fatfs} --strip-components=1 -C "$sourceRoot/fatfs"
   '';
 
+  patches = [
+    ./patches/libnds-sd.patch
+  ];
+  patchFlags = [ "-p1" "--fuzz=0" ];
+
   inherit (blocksdsImage.variables) BLOCKSDS WONDERFUL_TOOLCHAIN;
   dontConfigure = true;
   enableParallelBuilding = true;
@@ -44,6 +49,7 @@ stdenv.mkDerivation {
       test -s expected
       diff -u expected actual
     done
+    bash ${../tests/sd-read} "$PWD/source/arm9/storage/sdmmc.c"
     runHook postCheck
   '';
 
