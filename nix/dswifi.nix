@@ -38,19 +38,29 @@ stdenvNoCC.mkDerivation {
     compile "$arm9" o9 source/arm9 source/common lwip/source
     compile "$arm7" o7 source/arm7 source/common mbedtls/library
     $bin-ar rcs libdswifi9.a o9/*.o
-    # WPA2 key exchange runs inside the card interrupt. A DSi build used 2,064 bytes
-    # of the default 2,048. This is the user handler stack, not the IRQ dispatcher stack.
+    # WPA2 key exchange runs inside the card interrupt. A DSi prototype used
+    # 2,064 bytes on the 2,048-byte user handler stack.
     $bin-gcc $arm7 o7/*.o -L$sdk/libs/libnds/lib -L$sdk/libs/maxmod/lib -Wl,--gc-sections \
       -Wl,--defsym=__irq_user_stack_size=8192 \
       -Wl,--start-group -lmm7 -lnds7 -lc -Wl,--end-group -o arm7.elf
-    # Check the actual space between the handler and supervisor stack tops.
-    top() { $bin-nm arm7.elf | awk -v symbol="$1" '$3 == symbol { print "0x" $1 }'; }
-    irq=$(top __sp_irq_user)
-    svc=$(top __sp_svc)
-    test -n "$irq" && test -n "$svc"
-    test "$((irq - svc))" -eq 8192
     runHook postBuild
   '';
+
+  doCheck = true;
+  checkPhase = ''
+    runHook preCheck
+    # Check the actual interval reserved by the linker for user IRQ handlers.
+    nm=${blocksds.variables.WONDERFUL_TOOLCHAIN}/toolchain/gcc-arm-none-eabi/bin/arm-none-eabi-nm
+    top() { "$nm" arm7.elf | awk -v symbol="$1" '$3 == symbol { print "0x" $1 }'; }
+    irq=$(top __sp_irq_user)
+    svc=$(top __sp_svc)
+    if [ -z "$irq" ] || [ -z "$svc" ] || [ "$((irq - svc))" -ne 8192 ]; then
+      echo "Expected an 8 KiB ARM7 handler stack: __sp_irq_user=$irq __sp_svc=$svc" >&2
+      exit 1
+    fi
+    runHook postCheck
+  '';
+
   installPhase = ''
     mkdir -p $out/lib
     cp libdswifi9.a $out/lib/
