@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Build the opt-in DSi example with the same HTTPS client and locked packages.
+set -euo pipefail
+cd "$(dirname "$0")"
+tool=${BLOOD_NDS_TOOL:-blood-nds}
+dst=build/sntp
+mkdir -p "$dst/game"
+cp game/{client,official,console_tls,sntp}.blood "$dst/game/"
+cp sntp/{main,package}.blood "$dst/game/"
+cp sntp/{nds.toml,workspace.blood} package.lock "$dst/"
+cd "$dst"
+"$tool" sync
+blood pkg fetch --offline --frozen
+blood check --offline --frozen
+"$tool" build
