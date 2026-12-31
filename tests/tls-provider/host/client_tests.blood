@@ -126,6 +126,26 @@ priv fn unsupported() needs { Peer, tls.Tls } fails { tls.Error } {
     tls.Tls.close(move c)
 }
 
+priv fn client_only() needs { tls.Tls } fails { tls.Error, tls.ServerConfigError } {
+    // Refuse before validation, even when there is a key to dispose of.
+    let identity = tls.ServerIdentity { chain: [], key: tls.ServerKey.ed25519([0u8; 32]) }
+    let disabled = try {
+        let server = tls.Tls.open_server(tls.ServerConfig { identities: [move identity] })?
+        tls.Tls.close_server(move server)
+        false
+    } catch {
+        tls.Error.Disabled => true
+        err => fail err
+    }
+    assert disabled
+    let foreign = tls.Server.mint(tls.Conn.Issuer.next(), 0u32, 1u32)
+    match (try tls.Tls.accept(foreign, [0u8; 32])) {
+        .Err(err) => assert err is .Disabled
+        .Ok(c) => { tls.Tls.close(move c); assert false }
+    }
+    tls.Tls.close_server(move foreign)
+}
+
 priv fn lifetime() needs { Peer, tls.Tls } fails { tls.Error } {
     let c = connected()?
     let tx: Vec<u8> = []
@@ -188,21 +208,15 @@ test "TLS 1.3 verified memory transport and explicit trust" {
         let abandoned = start("test.invalid", 0, 0u32, .None)?
         tls.Conn.abandon(move abandoned)
     }
-    let issuer = tls.Conn.Issuer.next()
-    provide { Peer, nds_tls.WithIssuer(issuer), nds_tls.MbedTlsCore } {
+    // Leaving the previous scope must release even an abandoned client.
+    provide { Peer, nds_tls.MbedTls } {
         defer Peer.reset()
-        let opened = connected()?
-        assert opened.parts(tls.Conn.Issuer.next()) is .None
-        let (slot, gen) = match opened.into_parts(issuer) {
-            .Ok(parts) => parts
-            .Err(other) => { tls.Tls.close(move other); assert false; return }
-        }
-        let borrowed = tls.Conn.mint(issuer, slot, gen)
-        assert tls.Tls.is_alive(borrowed)
-        tls.Conn.abandon(move borrowed)
-        tls.Tls.close(tls.Conn.mint(issuer, slot, gen))
-        let stale = tls.Conn.mint(issuer, slot, gen)
-        assert !tls.Tls.is_alive(stale)
-        tls.Tls.close(move stale)
+        let c = connected()?
+        defer tls.Tls.close(move c)
+        client_only()?
+        assert tls.Tls.is_alive(c)
+        let tx: Vec<u8> = []
+        tls.Tls.seal(c, b"still connected", mut tx)?
+        assert !tx.is_empty()
     }
 }

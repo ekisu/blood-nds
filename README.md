@@ -5,7 +5,7 @@ Make Nintendo DS games in [Blood](https://blood-lang.org). Your game is plain Bl
 ```sh
 nix run github:ekisu/blood-nds -- new mygame
 cd mygame
-nix develop           # Blood 0.0.26, LLVM, blood-nds and an emulator
+nix develop           # Blood 0.0.28, LLVM, blood-nds and an emulator
 blood-nds test
 blood-nds run
 ```
@@ -26,11 +26,11 @@ mygame/
 
 `.nds/` and `build/` are generated. `.nds/nds` is the DS package, copied from the tool on every build so it always matches the C runtime. To try local changes to blood-nds in a game, create it with `--from path:/your/blood-nds`.
 
-To move a game to a newer blood-nds, run `nix flake update blood-nds`. For the move from an older Blood, up to 0.0.25:
+To move a game to a newer blood-nds, run `nix flake update blood-nds`. When upgrading to Blood 0.0.28:
 
-1. Set `toolchain: "0.0.26"` in each `workspace.blood` and enter the new shell.
-2. Run `blood-nds sync`, then `blood pkg lock` for dependencies from Blood such as `ui`, and `blood pkg fetch` for locked dependencies. Commit the new pins and locks.
-3. Run `blood-nds check`. Each external package must declare its namespace. List sibling packages you call in `deps` or `test_deps`, and use public accessors for another package's private fields. In a pattern, `{ NAME }` now always makes a local: write `{ NAME: NAME }` to match a constant.
+1. Set `toolchain: "0.0.28"` in each `workspace.blood` and enter the new shell.
+2. Run `blood-nds sync`, then `blood pkg update` in workspaces with Blood dependencies such as `ui` or `tls`. Review `package.lock` and run `blood pkg fetch --frozen`. Commit the new pins and locks.
+3. Run `blood-nds check`. If you are moving from 0.0.25 or earlier, check the following rules. Each external package must declare its namespace. List sibling packages you call in `deps` or `test_deps`, and use public accessors for another package's private fields. In a pattern, `{ NAME }` now always makes a local: write `{ NAME: NAME }` to match a constant.
 
 A function asks for the parts of the console it uses, and `main` provides the real ones:
 
@@ -282,7 +282,7 @@ A DSi has memory to spare, so its programs get their own build of [DSWifi](https
 
 ### HTTPS
 
-For a socket-independent TLS 1.3 client, [opt in to `nds_tls.MbedTls`](docs/tls-provider.md). It implements Blood 0.0.26’s `tls.Tls` using Mbed TLS and accepts the caller’s trust store and verification time.
+For a socket-independent TLS 1.3 client, [opt in to `nds_tls.MbedTls`](docs/tls-provider.md). It implements Blood 0.0.28’s `tls.Tls` using Mbed TLS and accepts the caller’s trust store and verification time.
 
 With `https = true`, `nds.Net.get` and `post` take `https://` addresses and `nds.Net.open_secure` opens TCP through TLS 1.3. When something fails, `nds.Net.problem` says why.
 
@@ -536,7 +536,7 @@ Blood compiles `tools/llvm/split.cpp` into the CLI. The `nds_llvm.Splitter` serv
 
 All your games share `$XDG_CACHE_HOME/blood-nds` (by default `~/.cache/blood-nds`). Compiled C is removed after 30 days without use. Compiled ARM parts (in `arm/`) and test results are removed after 7 days without use. Deleting the folder is safe.
 
-Blood 0.0.26 keeps each workspace in `$BLOOD_CACHE_DIR/v1/ws/<key>/f43/`. The cache defaults to `$XDG_CACHE_HOME/blood` or `~/.cache/blood`. Locked packages live in `v1/pkgs/`. Removing a worktree leaves its stores behind. With Blood stopped, check the `physical_path` in each `v1/ws/<key>/origin` and delete only the key directories for that worktree, including its ROM test workspaces under `build/`. For a temporary checkout you can set `BLOOD_CACHE_DIR` to a fresh absolute directory and delete that directory afterwards. Old project-local `.blood/` stores can be removed once you stop using the old compiler.
+Blood 0.0.28 keeps each workspace in `$BLOOD_CACHE_DIR/v1/ws/<key>/f47/`. The cache defaults to `$XDG_CACHE_HOME/blood` or `~/.cache/blood`. Locked packages live in `v1/pkgs/`. Removing a worktree leaves its stores behind. With Blood stopped, check the `physical_path` in each `v1/ws/<key>/origin` and delete only the key directories for that worktree, including its ROM test workspaces under `build/`. For a temporary checkout you can set `BLOOD_CACHE_DIR` to a fresh absolute directory and delete that directory afterwards. Old project-local `.blood/` stores can be removed once you stop using the old compiler.
 
 The rewrite edits text the compiler prints, so blood-nds accepts one Blood version. To move to a new one, change it in `tools/build/toolchain.blood`, `flake.nix` and every `workspace.blood`, update the root `package.lock` and `hostDeps.outputHash` in the flake, refresh `examples/timer/package.lock` with `blood pkg lock` after `blood-nds sync`, check the rewrites and function names against `build/ir/`, then run `tests/run`.
 

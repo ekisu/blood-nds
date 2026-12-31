@@ -1,5 +1,5 @@
 /// Blood's wasm32 target already has the 32-bit pointers and C ABI used on ARM9.
-/// Rewrite the remaining target-specific parts of Blood 0.0.26's text IR.
+/// Rewrite the remaining target-specific parts of Blood 0.0.28's text IR.
 namespace nds_llvm
 
 const TRIPLE: str = "armv5te-none-unknown-eabi"

@@ -11,7 +11,7 @@ cp package.lock build/host/
 cp host/client_tests.blood build/host/tests/
 cp host/package.blood build/host/tests/
 cd build/host
-printf 'Workspace {\n    members: ["tests", "nds_tls"]\n    toolchain: "0.0.26"\n}\n' > workspace.blood
+printf 'Workspace {\n    members: ["tests", "nds_tls"]\n    toolchain: "0.0.28"\n}\n' > workspace.blood
 
 # Only self-issued test material. A different CA, matching CN without SAN
 # and a real SAN leaf let the tests distinguish three identity failures.
