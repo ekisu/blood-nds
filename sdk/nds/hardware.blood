@@ -125,6 +125,28 @@ pub extern service Shim {
     fn emu_pixel(screen: u32, x: u32, y: u32) -> u32 = "nds_emu_pixel";
 }
 
+// std.sys.Net is shareable. Keep the rest of the console local to the game.
+// Both emulator endpoints append these calls after the original Shim IDs.
+priv shareable extern service SocketShim {
+    fn sock_open(family: u32, stream: u32) -> i32 = "nds_sock_open";
+    fn sock_nonblocking(fd: i32, on: u32) -> i32 = "nds_sock_nonblocking";
+    fn sock_bind(fd: i32, addr: [u8]) -> i32 = "nds_sock_bind";
+    fn sock_local_port(fd: i32) -> i32 = "nds_sock_local_port";
+    fn sock_v6_only(fd: i32, on: u32) -> i32 = "nds_sock_v6_only";
+    fn sock_listen(fd: i32, addr: [u8], backlog: i32, reuse_addr: u32) -> i32 = "nds_sock_listen";
+    fn sock_accept(fd: i32, nonblocking: u32) -> i32 = "nds_sock_accept";
+    fn sock_connect(fd: i32, addr: [u8], wait_ms: i32) -> i32 = "nds_sock_connect";
+    fn sock_finish(fd: i32) -> i32 = "nds_sock_finish";
+    fn sock_send_to(fd: i32, addr: [u8], data: [u8]) -> i32 = "nds_sock_send_to";
+    fn sock_recv_from(fd: i32, mut out: [u8]) -> i32 = "nds_sock_recv_from";
+    fn sock_send(fd: i32, data: [u8]) -> i32 = "nds_sock_send";
+    fn sock_send_pair(fd: i32, a: [u8], b: [u8]) -> i32 = "nds_sock_send_pair";
+    fn sock_recv(fd: i32, mut out: [u8]) -> i32 = "nds_sock_recv";
+    fn sock_readable(fd: i32) -> i32 = "nds_sock_readable";
+    fn sock_shutdown_write(fd: i32) -> i32 = "nds_sock_shutdown_write";
+    fn sock_close(fd: i32) -> i32 = "nds_sock_close";
+}
+
 /// Set in `touch` when the stylus is down; x and y take the low two bytes.
 priv const TOUCHING: u32 = 65536u32
 /// What the runtime takes as "no texture".
@@ -300,13 +322,6 @@ pub layer HardwareFs: Fs needs { Shim } {
         .Some(Entry { name: last_name(path), folder: what == 2u32, size: out[0], changed: time_of_fat(out[1]) })
     }
     fn rename(from: str, to: str) -> bool { Shim.file_rename(std.bytes.of_str(from), std.bytes.of_str(to)) != 0u32 }
-    fn copy(from: str, to: str) -> bool { Shim.file_copy(std.bytes.of_str(from), std.bytes.of_str(to)) != 0u32 }
-    fn copied() -> Option<Progress> {
-        let out: [u32; 1] = [0u32]
-        let state = Shim.file_copied(mut out)
-        progress_of(state, out[0])
-    }
-    fn stop_copy() { Shim.file_copy_stop() }
 }
 
 pub layer HardwareStorage: Storage needs { Shim } {
@@ -422,7 +437,7 @@ priv fn dotted(a: u32) -> str {
 }
 priv fn some_connection(c: u32) -> Option<u32> { if c == 0u32 { .None } else { .Some(c) } }
 
-pub layer HardwareNet: Net needs { Shim } {
+pub layer HardwareWifi: Wifi needs { Shim } {
     fn connect(seconds: u32) -> bool { Shim.net_connect(seconds) != 0u32 }
     fn join(seconds: u32) { Shim.net_join(seconds) }
     fn joining() -> bool { Shim.net_joining() != 0u32 }
@@ -431,6 +446,9 @@ pub layer HardwareNet: Net needs { Shim } {
     fn address() -> str {
         dotted(Shim.net_address())
     }
+}
+
+pub layer HardwareNet: Net needs { Shim } {
     fn get(url: str) -> Option<Reply> { ask(url, [], b"", 0u32) }
     fn get_with(url: str, headers: [Header]) -> Option<Reply> { ask(url, headers, b"", 0u32) }
     fn post(url: str, body: [u8]) -> Option<Reply> { ask(url, [], body, 1u32) }
@@ -442,7 +460,6 @@ pub layer HardwareNet: Net needs { Shim } {
     }
     fn open(host: str, port: u32) -> Option<u32> { some_connection(Shim.net_open(std.bytes.of_str(host), port, 0u32)) }
     fn open_secure(host: str, port: u32) -> Option<u32> { some_connection(Shim.net_open(std.bytes.of_str(host), port, 1u32)) }
-    fn open_soon(host: str, port: u32, seconds: u32) -> Option<u32> { some_connection(Shim.net_open_soon(std.bytes.of_str(host), port, seconds)) }
     fn send(connection: u32, data: [u8]) -> bool { Shim.net_send(connection, data) != 0u32 }
     fn send_some(connection: u32, data: [u8]) -> Option<u32> {
         let n = Shim.net_send_some(connection, data)
@@ -459,6 +476,18 @@ pub layer HardwareNet: Net needs { Shim } {
     fn accept() -> Option<u32> { some_connection(Shim.net_accept(0u32)) }
     fn accept_from(port: u32) -> Option<u32> { some_connection(Shim.net_accept(port)) }
     fn peer(connection: u32) -> str { dotted(Shim.net_peer(connection)) }
+    fn wait() -> bool { Shim.net_wait() != 0u32 }
+}
+
+pub layer HardwareTransfer: Transfer needs { Shim } {
+    fn copy(from: str, to: str) -> bool { Shim.file_copy(std.bytes.of_str(from), std.bytes.of_str(to)) != 0u32 }
+    fn copied() -> Option<Progress> {
+        let out: [u32; 1] = [0u32]
+        let state = Shim.file_copied(mut out)
+        progress_of(state, out[0])
+    }
+    fn stop_copy() { Shim.file_copy_stop() }
+    fn open_soon(host: str, port: u32, seconds: u32) -> Option<u32> { some_connection(Shim.net_open_soon(std.bytes.of_str(host), port, seconds)) }
     fn send_file(connection: u32, path: str, start: u32) -> bool { Shim.net_travel(connection, std.bytes.of_str(path), start, 0u32) != 0u32 }
     fn receive_file(connection: u32, path: str, place: Place) -> bool {
         let start = 0u32
@@ -470,11 +499,10 @@ pub layer HardwareNet: Net needs { Shim } {
         let state = Shim.net_travelled(connection, mut out)
         progress_of(state, out[0])
     }
-    fn wait() -> bool { Shim.net_wait() != 0u32 }
 }
 
 /// The console itself: `provide { nds.Console } { .. }` in `main`.
 pub layer Console = {
     Shim, HardwareVideo, HardwareLayer, HardwareCanvas, HardwarePixels, HardwareSurface, HardwareSpace, HardwareSound, HardwareStream,
-    HardwareMic, HardwareSave, HardwareFs, HardwareStorage, HardwareMachine, HardwareMemory, HardwareCamera, HardwareNet
+    HardwareMic, HardwareSave, HardwareFs, HardwareStorage, HardwareMachine, HardwareMemory, HardwareCamera, HardwareWifi, HardwareNet, HardwareTransfer
 }

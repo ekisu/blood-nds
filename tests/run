@@ -30,6 +30,7 @@ echo "== the keys of the Wi-Fi"; "$root/tests/keys"
 echo "== the signatures of the Wi-Fi"; "$root/tests/mic"
 echo "== scripts that play"; "$root/tests/script"
 echo "== random numbers for HTTPS"; "$root/tests/random"
+echo "== TCP and UDP on IPv4 and IPv6 loopback"; "$root/tests/sockets"
 echo "== what TCP does on bad networks"; "$root/tests/tcp"
 echo "== breakout"; (cd "$root/examples/breakout" && "$tool" test && "$tool" test --rom && "$tool" build)
 echo "== timer, with ui"; cd "$root/examples/timer"; "$tool" sync; blood pkg fetch; "$tool" test; "$tool" test --rom; "$tool" build; "$tool" emu run 8
@@ -76,7 +77,7 @@ silent() { # WHAT IT MUST NOT SAY, THEN THE COMMAND
   local says=$1; shift
   "$@" > "$tmp/said" 2>&1 && ! grep -q "$says" "$tmp/said" || { echo "\"$says\": $*" >&2; cat "$tmp/said" >&2; exit 1; }
 }
-sed -i '/nds.Console.EmulatedControl.hold/a\        nds.Log.shot()' game/main_tests.blood
+sed -i '/nds.Console.EmulatedControl.hold/a\        assert nds.Transfer.copied() is .None\n        nds.Log.shot()' game/main_tests.blood
 "$tool" test; "$tool" test --rom
 # Another checkout has its own Blood store and no build/. A space in the kit's
 # new path must not leak into the assembler's ITCM section names.
@@ -364,8 +365,28 @@ END
 must_fail "stack overflow" "$tool" test --rom -k deep
 echo 'stack_kb = 64' >> nds.toml; "$tool" test --rom -k deep
 sed -i 's/stack_kb = 64/stack_kb = 13/' nds.toml; must_fail "multiple of 8" "$tool" build
-echo "== a slow program notices that the network is gone"
+echo "== a local copy leaves Wi-Fi out of the ROM"
 "$tool" new "$tmp/offline" --from "path:$root" > /dev/null; cd "$tmp/offline"; rm -f game/*_tests.blood
+cat > game/main.blood <<'END'
+namespace game
+
+priv fn backup() -> u8 needs { nds.Transfer } {
+    if !nds.Transfer.copy("/save.bin", "/backup.bin") { return 1u8 }
+    if nds.Transfer.copied() is .Some(p) && p.state == .Moving { nds.Transfer.stop_copy() }
+    0u8
+}
+
+pub fn main() -> u8 { provide { nds.Console } { backup() } }
+END
+"$tool" build
+llvm-nm build/game.elf > "$tmp/names"
+for name in nds_file_copy nds_file_copied nds_file_copy_stop; do
+    grep -q " $name\$" "$tmp/names"
+done
+if grep -Ei ' (nds_net_|nds_http|nds_sock_|nds_wifi_|dswifi_|wifi_|lwip_)' "$tmp/names" >&2; then
+    echo "the local copy pulled networking into the ROM" >&2; exit 1
+fi
+echo "== a slow program notices that the network is gone"
 cat > game/main.blood <<'END'
 namespace game
 
@@ -373,26 +394,26 @@ namespace game
 pub fn main() -> u8 {
     let good = false
     provide { nds.Console } {
-        if !nds.Net.connect(30u32) { nds.Log.line("no network"); return 1u8 }
+        if !nds.Wifi.connect(30u32) { nds.Log.line("no network"); return 1u8 }
         let start = nds.Clock.micros()
         // A router that never answered is not missed, so the network goes a while later
         let cut = false
-        while nds.Net.online() && nds.Clock.micros() - start < 90000000 {
+        while nds.Wifi.online() && nds.Clock.micros() - start < 90000000 {
             if !cut && nds.Clock.micros() - start > 10000000 { cut = true; nds.Log.line("cut") }
             let _ = nds.Frame.next()
             let end = nds.Clock.micros() + 70000
             while nds.Clock.micros() < end {}
         }
-        good = !nds.Net.online() && nds.Clock.micros() - start > 30000000
-        nds.Log.line("online ${nds.Net.online()} after ${(nds.Clock.micros() - start) / 1000000} s")
-        good = good && nds.Net.connect(40u32) && nds.Net.online()
-        nds.Log.line("back ${nds.Net.online()}")
+        good = !nds.Wifi.online() && nds.Clock.micros() - start > 30000000
+        nds.Log.line("online ${nds.Wifi.online()} after ${(nds.Clock.micros() - start) / 1000000} s")
+        good = good && nds.Wifi.connect(40u32) && nds.Wifi.online()
+        nds.Log.line("back ${nds.Wifi.online()}")
         // Who leaves is out at once, and does not find the old connection when it comes back
-        nds.Net.leave()
-        good = good && !nds.Net.online()
+        nds.Wifi.leave()
+        good = good && !nds.Wifi.online()
         start = nds.Clock.micros()
-        good = good && nds.Net.connect(40u32) && nds.Clock.micros() - start > 900000
-        nds.Log.line("again ${nds.Net.online()} after ${(nds.Clock.micros() - start) / 1000} ms")
+        good = good && nds.Wifi.connect(40u32) && nds.Clock.micros() - start > 900000
+        nds.Log.line("again ${nds.Wifi.online()} after ${(nds.Clock.micros() - start) / 1000} ms")
     }
     if good { 0u8 } else { 1u8 }
 }

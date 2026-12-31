@@ -77,12 +77,15 @@ test "right moves the hero" {
 | `nds.Stream` | Sound your program computes |
 | `nds.Mic` | Loudness and samples from the microphone |
 | `nds.Save` | One save of up to 4 KB, as `NAME.sav` on the flashcard |
-| `nds.Fs` | [Files and folders](docs/files.md) on the card and at `nitro:/`, including open files for quick reads and copies in the background |
+| `nds.Fs` | [Files and folders](docs/files.md) on the card and at `nitro:/`, including open files for quick reads |
 | `nds.Storage` | Free card space, FAT names and timestamps, pixel reads, directory counts and paging |
 | `nds.Memory` | Load a picture, texture or sound ahead of time and keep it |
 | `nds.Clock`, `nds.Machine` | Date, microseconds, battery, user name, DSi speed, stack used |
 | `nds.Camera` | The DSi's two cameras, onto the canvas |
-| `nds.Net` | Wi-Fi with the console's saved networks: HTTP, HTTPS, TCP both ways, and connections and whole files that open and travel in the background |
+| `nds.Wifi` | Join saved networks, check the connection and leave |
+| `nds.Net` | HTTP, HTTPS, TCP, TLS and connection management |
+| `nds.Transfer` | Background file copies, TCP connections and file transfers |
+| `nds.Sockets` | IPv4 and IPv6 TCP streams and UDP datagrams through `std.sys.Net` |
 | `nds.Log` | Notes and screenshots for you while developing |
 
 `nds.Keyboard` is a ready-made stylus keyboard, and `nds.inflate` unpacks deflate, the compression of zip, PNG and many protocols. `sdk/nds/nds.blood` documents every call, and `tests/suite` uses them all. `nds.Fake` covers the picture, sound, save and log in tests; put `nds.FakeDevice` inside or around it for the rest.
@@ -135,6 +138,132 @@ An emulated DS at 67 MHz takes:
 
 `nds.toml` is read as TOML. Quote string values and use `true` or `false` for switches. It takes `name`, `title`, `author`, `entry`, `heap_kb` (up to 3072), `test_heap_kb` (the heap in the ROM of `test --rom`, the same as `heap_kb` unless given), `stack_kb` (see [Limits](#limits)), `dsi`, `https`, `ui` and `crash_log` (see [On a real DS](#on-a-real-ds)). With `dsi = true` the game opens only on a DSi, runs at 134 MHz and may use up to 12288 KB. Without it the game runs on every model, and `nds.Machine.is_dsi` tells them apart.
 
+### Joining Wi-Fi
+
+`nds.Console` supplies `nds.Wifi`. The console tries the networks saved in
+its settings. `nds.Wifi.connect(15u32)` waits up to 15 seconds. To keep the
+game running while joining, start once and check the result on later frames:
+
+```blood
+priv fn join() -> bool needs { nds.Wifi, nds.Frame } {
+    nds.Wifi.join(15u32)
+    while nds.Wifi.joining() { let _ = nds.Frame.next() }
+    nds.Wifi.online()
+}
+```
+
+`nds.Wifi` controls the connection used by sockets and the built-in
+`nds.Net` client. Use `nds.Wifi.leave()` to disconnect. `nds.FakeDevice`
+provides `nds.Wifi`, `nds.Net` and `nds.Transfer` for tests. `nds.Console.Emulated`
+provides the same services through the emulated DS.
+
+### TCP and UDP with the Blood standard library
+
+Join Wi-Fi first. In `provide { nds.Console, nds.Sockets }`,
+`std.sys.Net` uses lwIP on the console. Code that only needs `std.sys.Net`
+can also run with `std.sys.Net.Live` on a computer or `std.sim.SimNet` in a
+test. Use the layer on the game thread. Close sockets before leaving Wi-Fi
+and reopen them after joining.
+
+The socket addresses are numeric IPv4 or IPv6. An IPv6 scope ID must fit
+lwIP's 8-bit interface index. The game can join with either address family;
+`nds.Wifi.address()` reports IPv4 only. On an IPv6-only link the SDK checks
+association and address lifetime, since the router probe needs IPv4.
+
+#### Datagrams
+
+This example works with either family. For example, use
+`.V4 { ip: std.sys.Ipv4Addr { addr: 0u32 }, port: 47777u16 }` for all local
+IPv4 addresses. The port is in host byte order.
+
+```blood
+priv fn echo(here: std.sys.SocketAddr) needs { std.sys.Net, nds.Frame } fails { std.sys.IoError } {
+    let fd = std.sys.bind_udp(here)?
+    defer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.set_nonblocking(fd, true)?
+    let packet = std.bytes.Bytes.with_capacity(1224u64)
+    for _ in 0u32..600u32 {
+        let _ = nds.Frame.next()
+        packet.clear()
+        let from = try {
+            std.sys.Net.recv_from(fd, mut packet, 1200u64)?
+        } catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => continue,
+            e => fail e,
+        }
+        let _ = std.sys.Net.send_to(fd, from.addr, packet.view_of())?
+    }
+}
+```
+
+Datagram sockets start non-blocking. `recv_from` appends one datagram.
+`clear()` keeps storage. Reserve the maximum payload plus 24 bytes: a
+truncation probe and 23 bytes for the sender's family, address, port and
+scope. An oversized packet is discarded with `EMSGSIZE` and leaves previous
+contents intact. An empty datagram succeeds with `len == 0`; an empty queue
+gives `WouldBlock`. `std.sys.dial_udp` selects a fixed peer.
+
+#### Streams
+
+`connect` takes an optional timeout. The returned socket is blocking.
+`recv_upto` appends up to the requested count, and with a positive limit a
+zero result means EOF. A stream read can return only part of a message.
+
+```blood
+priv fn request(peer: std.sys.SocketAddr) -> std.bytes.Bytes
+    needs { std.sys.Net } fails { std.sys.IoError } {
+    let timeout = std.os.Timespec { sec: 3i64, nsec: 0i64 }
+    let fd = std.sys.Net.connect(peer, .Some(timeout))?
+    defer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.send(fd, b"status\n")?
+    std.sys.Net.shutdown_write(fd)?
+    let answer = std.bytes.Bytes.with_capacity(256u64)
+    let _ = std.sys.Net.recv_upto(fd, mut answer, 256u64)?
+    answer
+}
+```
+
+For a game loop, use `connect_start` and `connect_finish`, or `listen`
+and `accept_nonblocking`. Set the listener itself to non-blocking first;
+`accept_nonblocking` sets the mode of the accepted socket. Use `send_from`
+to track partial writes. A blocking operation can delay the next frame.
+The layer handles sockets only. Use `nds.Net` for HTTP and HTTPS.
+
+### Background transfers
+
+`nds.Transfer` runs one local copy at a time, even with Wi-Fi off.
+`copy(from, to)` requires a new destination. Leave both files alone until
+`copied()` reports `Done`, `Broken` or `Full`. `stop_copy()` keeps the bytes
+already written. A game that only copies files can use `needs { nds.Transfer }`.
+
+After joining with `nds.Wifi`, request `nds.Transfer` and `nds.Net` together.
+This example sends a file over TCP. Press B to cancel.
+
+```blood
+priv fn upload(host: str, path: str) -> bool needs { nds.Transfer, nds.Net, nds.Frame } {
+    let .Some(c) = nds.Transfer.open_soon(host, 9000u32, 10u32) else { return false }
+    defer nds.Net.close(c)
+    let sending = false
+    loop {
+        let .Some(p) = nds.Transfer.progress(c) else { return false }
+        if p.state == .Done {
+            if sending { return true }
+            if !nds.Transfer.send_file(c, path, 0u32) { return false }
+            sending = true
+        } else if p.state != .Moving { return false }
+        if nds.Frame.next().presses(.B) { return false }
+    }
+}
+```
+
+`open_soon` runs DNS lookup and the TCP handshake in the background. The
+timeout starts after lookup. `send_file` and `receive_file` use plain TCP
+connections from `nds.Net` or `open_soon`. `receive_file` runs until the peer
+closes. `progress(c)` reports the current job on that connection. Check
+`nds.Net.problem()` on failure, including `Broken` or `Full`. `nds.Net.close(c)`
+cancels a pending job and releases the connection. `nds.Net.wait()` lets the
+game wake for network activity or completion before the next frame.
+
 ### HTTP headers
 
 `nds.Net.get` and `post` send only what HTTP needs and `User-Agent: blood-nds`. Many servers want to know what a posted body is; `get_with` and `post_with` take headers of your own:
@@ -148,7 +277,7 @@ A header with a line break, or with a name the console fills in (`Host`, `Connec
 
 ### Faster Wi-Fi with `dsi = true`
 
-A DSi has memory to spare, so its programs get their own build of [DSWifi](https://github.com/blocksds/dswifi), from `nix/dswifi.nix`: larger windows and queues, 19 connections instead of 7, and fewer copies of each packet. The changes are in `nix/dswifi.patch`. To move a file, use `nds.Net.send_file` and `receive_file` instead of reading and sending it in pieces.
+A DSi has memory to spare, so its programs get their own build of [DSWifi](https://github.com/blocksds/dswifi), from `nix/dswifi.nix`: larger windows and queues, 19 connections instead of 7, and fewer copies of each packet. The changes are in `nix/dswifi.patch`.
 
 ### HTTPS
 

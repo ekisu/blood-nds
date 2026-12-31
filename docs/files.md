@@ -1,6 +1,6 @@
 # Files on the card and in the ROM
 
-Use the smallest service your game needs. `nds.Device` includes both.
+Use the smallest service your game needs. `nds.Device` includes both file services and `nds.Transfer`.
 `nds.Console` and `nds.Console.Emulated` provide both over the same card.
 
 | Service | Operations |
@@ -8,7 +8,7 @@ Use the smallest service your game needs. `nds.Device` includes both.
 | `nds.Fs` | `size`, `read`, `read_part`, `open`, `read_at`, `close`, `write`, `append`, `remove`, `make_folder`, `list`, `about`, `rename` |
 | `nds.Storage` | `read_pixels`, `count`, `start_list`, `list_on`, `stop_list`, `short_name`, `set_changed`, `room` |
 
-Background copies use `nds.Fs.copy`, `nds.Fs.copied` and `nds.Fs.stop_copy`.
+Background copies use `nds.Transfer.copy`, `nds.Transfer.copied` and `nds.Transfer.stop_copy`.
 A game save of up to 4096 bytes has its own service, `nds.Save`.
 
 `nds.Fs.list` returns the whole directory. To spread work over frames, call

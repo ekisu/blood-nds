@@ -24,3 +24,24 @@ test "an incomplete caller walk cannot exclude a host read" {
     let both = std.json.Doc.parse("{\"ok\":true,\"count\":2,\"items\":[$item,$host]}")?
     assert callers(both, [CONSOLE, "game.Read"], bindings, all) is .None
 }
+
+test "the SDK socket declarations do not make an unrelated emulator test read the host" {
+    let game = "{\"name\":\"game.a\",\"binding\":\"game.a\",\"kind\":\"test\",\"file\":\"game/a.blood\",\"line\":2}"
+    let emulator = "{\"target\":\"$CONSOLE\",\"binding\":\"$CONSOLE\",\"mode\":\"all\",\"edges\":\"all\",\"count\":1,\"callers\":[$game]}"
+    let net = "std.sys.Net.Live"
+    let host = "{\"name\":\"std.sys.Host\",\"binding\":\"std.sys.Host\",\"kind\":\"bundle\",\"file\":\"std/sys.blood\",\"line\":0}"
+    let sdk = "{\"name\":\"nds.Sockets\",\"binding\":\"nds.Sockets\",\"kind\":\"bundle\",\"file\":\".nds/nds/sockets.blood\",\"line\":99}"
+    let network = "{\"target\":\"$net\",\"binding\":\"$net\",\"mode\":\"all\",\"edges\":\"all\",\"count\":2,\"callers\":[$host,$sdk]}"
+    let text = "{\"ok\":true,\"count\":2,\"items\":[$emulator,$network]}"
+    let all: Map<str, str> = Map.new()
+    all.insert("game.a", "ok")
+    let bindings: Set<str> = Set.new()
+    let targets: Vec<str> = [CONSOLE, net]
+    assert callers(std.json.Doc.parse(text)?, targets, bindings, all) == .Some(["game.a"])
+    assert callers(std.json.Doc.parse(text.replace(sdk, game))?, targets, bindings, all) is .None
+    // Transfer uses the console shim. A path from there to a host service would invalidate the result.
+    let transfer = "{\"name\":\"nds.HardwareTransfer\",\"binding\":\"nds.HardwareTransfer\",\"kind\":\"layer\",\"file\":\".nds/nds/hardware.blood\",\"line\":1}"
+    assert callers(std.json.Doc.parse(text.replace(sdk, transfer))?, targets, bindings, all) is .None
+    let other = text.replace(".nds/nds/sockets.blood", "game/other.blood")
+    assert callers(std.json.Doc.parse(other)?, targets, bindings, all) is .None
+}

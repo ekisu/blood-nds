@@ -400,13 +400,6 @@ pub service Fs {
     /// Give a file or folder another path on the card. A name in use is not replaced, and a folder
     /// does not go inside itself.
     fn rename(from: str, to: str) -> bool;
-    /// Copy a file while the program does other things. It says no when `to` exists or another copy
-    /// is going. Ask [[nds.Fs.copied]] when it is done, and leave both files alone until then.
-    fn copy(from: str, to: str) -> bool;
-    /// How the last copy is doing.
-    fn copied() -> Option<Progress>;
-    /// End the copy that is going. What it wrote so far stays at `to`.
-    fn stop_copy();
 }
 
 /// Card and ROM operations for games that need more than [[nds.Fs]].
@@ -518,7 +511,7 @@ priv fn header_lines(headers: [Header]) -> str {
     lines
 }
 
-/// Where [[nds.Net.receive_file]] puts what arrives.
+/// Where [[nds.Transfer.receive_file]] puts what arrives.
 @derive(Copy, Eq)
 pub enum Place {
     /// In a new file, over the one that was there.
@@ -541,22 +534,28 @@ pub enum Travel {
     Full
 }
 
-/// The internet, through the networks saved in the console's settings. A DS joins open and WEP
-/// networks; a DSi also WPA2. HTTPS and [[nds.Net.open_secure]] need `https = true` in the game's
-/// `nds.toml`, and the right date on the console.
-pub service Net {
-    /// Try the saved networks for up to `seconds`.
+/// Join a network saved on the console. A DS supports open and WEP networks;
+/// a DSi also supports WPA2. The game can use the link with [[nds.Sockets]]
+/// or with [[nds.Net]] and [[nds.Transfer]].
+pub service Wifi {
+    /// Wait up to `seconds` for an IPv4 or IPv6 address.
     fn connect(seconds: u32) -> bool;
-    /// The same while the program does other things. [[nds.Net.online]] says when it worked, and
-    /// [[nds.Net.joining]] whether it is still trying.
+    /// Start joining in the background. Check [[nds.Wifi.online]] after [[nds.Wifi.joining]] ends.
     fn join(seconds: u32);
     fn joining() -> bool;
-    /// Whether the network still answers. After a loss it takes up to 40 seconds of frames to say so;
-    /// [[nds.Net.connect]] then joins again.
+    /// Loss detection can take 40 seconds of frames. On IPv6-only links
+    /// this checks association and address validity, not router reachability.
     fn online() -> bool;
+    /// Close the game's sockets before leaving.
     fn leave();
-    /// This console's address, such as `192.168.0.7`, or an empty text.
+    /// The console's IPv4 address, or empty when offline or on an IPv6-only network.
     fn address() -> str;
+}
+
+/// Built-in HTTP and TCP. Use [[nds.Wifi]] to join
+/// Wi-Fi. HTTPS and [[nds.Net.open_secure]] need `https = true` in the
+/// game's `nds.toml` and the right date on the console.
+pub service Net {
     /// Fetch an `http://` or `https://` address. Waits for the whole answer; redirects are not
     /// followed. On `.None`, [[nds.Net.problem]] says why.
     fn get(url: str) -> Option<Reply>;
@@ -573,12 +572,8 @@ pub service Net {
     fn open(host: str, port: u32) -> Option<u32>;
     /// The same through TLS, once the host has proved who it is.
     fn open_secure(host: str, port: u32) -> Option<u32>;
-    /// Open a TCP connection while the program does other things, for up to `seconds` and the time to
-    /// find the host's address. [[nds.Net.progress]] says when it is `Done`; until then, the
-    /// connection can only be closed.
-    fn open_soon(host: str, port: u32, seconds: u32) -> Option<u32>;
-    /// Why the last `get`, `post` or `open` failed, or what [[nds.Net.progress]] last called
-    /// `Broken` or `Full`, in English; empty when it worked.
+    /// Why the last HTTP request, connection or network transfer failed. Check this after
+    /// a failed start or when [[nds.Transfer.progress]] reports `Broken` or `Full`.
     fn problem() -> str;
     /// Send all of it. It waits while the other side takes no more, for up to 10 seconds each time.
     fn send(connection: u32, data: [u8]) -> bool;
@@ -587,6 +582,7 @@ pub service Net {
     fn send_some(connection: u32, data: [u8]) -> Option<u32>;
     /// What has arrived, maybe nothing yet; `.None` once the other side has closed.
     fn receive(connection: u32) -> Option<Vec<u8>>;
+    /// Close the connection, cancelling any opening or file transfer in [[nds.Transfer]].
     fn close(connection: u32);
     /// Accept connections on `port`. Up to 4 ports at once, or 8 with `dsi = true`.
     fn listen(port: u32) -> bool;
@@ -597,18 +593,35 @@ pub service Net {
     fn accept_from(port: u32) -> Option<u32>;
     /// The address of the other side.
     fn peer(connection: u32) -> str;
-    /// Send a file of [[nds.Fs]] from byte `start` on while the program does other things: the
-    /// fastest way. Ask [[nds.Net.progress]] when it is done, and leave the connection and the file
-    /// alone until then; closing the connection stops it. Not through TLS.
-    fn send_file(connection: u32, path: str, start: u32) -> bool;
-    /// The same the other way: all that arrives until the other side closes goes to the file. Once
-    /// [[nds.Net.close]] returns, nothing more is written.
-    fn receive_file(connection: u32, path: str, place: Place) -> bool;
-    /// How the connection's last file is doing, or its opening.
-    fn progress(connection: u32) -> Option<Progress>;
-    /// Rest until something arrives, someone knocks or a file is done, and return true; or until
+    /// Rest until data arrives, someone knocks or a network job finishes, and return true; or until
     /// just before the next frame, and return false. For answering at once between two frames.
     fn wait() -> bool;
+}
+
+/// Background work on the card or on a plain TCP connection. A local copy
+/// needs no network. For network jobs, also request [[nds.Net]] to report
+/// errors with [[nds.Net.problem]] and cancel with [[nds.Net.close]].
+pub service Transfer {
+    /// Copy a file while the program does other things. Fails if `to` exists or another copy
+    /// is running. Leave both files alone until [[nds.Transfer.copied]] reports completion.
+    fn copy(from: str, to: str) -> bool;
+    /// Progress of the last local copy, or nothing before the first one.
+    fn copied() -> Option<Progress>;
+    /// Stop the local copy. What it wrote so far stays at `to`.
+    fn stop_copy();
+    /// Resolve the host and open a TCP connection in the background. The time limit of
+    /// `seconds` starts after DNS lookup. Until [[nds.Transfer.progress]] reports `Done`,
+    /// the only other operation on the connection is [[nds.Net.close]].
+    fn open_soon(host: str, port: u32, seconds: u32) -> Option<u32>;
+    /// Send a file from byte `start` on. Leave the file and connection alone while
+    /// [[nds.Transfer.progress]] reports `Moving`. Closing the connection stops the transfer.
+    fn send_file(connection: u32, path: str, start: u32) -> bool;
+    /// Write incoming bytes until the peer closes. Once [[nds.Net.close]] returns,
+    /// nothing more is written.
+    fn receive_file(connection: u32, path: str, place: Place) -> bool;
+    /// Progress of the last file or opening on this connection. On `Broken` or `Full`,
+    /// read [[nds.Net.problem]] before starting another operation.
+    fn progress(connection: u32) -> Option<Progress>;
 }
 
 /// Notes for whoever is developing: they show in `blood-nds emu run`, `blood-nds lab run` and melonDS's terminal.
@@ -622,4 +635,4 @@ pub service Log {
 /// What most games use.
 pub bundle Game = { Frame, Video, Layer, Text, Sound, Audio, Save, Log }
 /// The console beyond the screen, the controls and the sound.
-pub bundle Device = { Clock, Fs, Storage, Machine, Memory, Stream, Mic, Camera, Net }
+pub bundle Device = { Clock, Fs, Storage, Machine, Memory, Stream, Mic, Camera, Wifi, Net, Transfer }
