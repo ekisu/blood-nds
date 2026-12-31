@@ -521,3 +521,11 @@ priv shareable extern service ClockShim {
     fn micros_after(wait_us: u32) -> u64 = "nds_clock_micros_after";
     fn rtc_seconds() -> u32 = "nds_clock_seconds";
 }
+
+priv shareable extern service RandomShim {
+    fn random_bytes(mut out: [u8]) -> u32 = "nds_random_bytes";
+}
+
+priv shareable extern service RootShim {
+    fn root_der(index: u32, mut out: [u8]) -> i32 = "nds_root_der";
+}

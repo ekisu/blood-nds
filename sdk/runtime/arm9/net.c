@@ -16,6 +16,15 @@
 #include "net.h"
 #include "wifi.h"
 
+#ifndef NDS_HTTPS
+// Remain linkable without bringing Mbed TLS into ordinary games.
+u32 nds_random_bytes(u8 *out, u32 room) {
+    if (room) memset(out, 0, room);
+    return 0;
+}
+int32_t nds_root_der(u32 index, u8 *out, u32 room) { return 0; }
+#endif
+
 const char *problem = "";
 u32 nds_net_problem(char *out, u32 room) {
     u32 n = strlen(problem);

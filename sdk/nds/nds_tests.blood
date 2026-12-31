@@ -507,7 +507,8 @@ test "the fake network opens later, breaks, and reaches the program itself" {
         FakeNetControl.cut(c)
         assert Transfer.progress(c) == .Some(Progress { bytes: 3u32, state: .Broken }) && Files.read("/c") == .Some(b"hel".to_vec())
         assert Net.problem() == "the connection broke"
-        let .Some(d) = Net.open("pc", 9u32) else { assert false; return }
+        let .Some(d) = Transfer.open_soon("pc", 9u32, 5u32) else { assert false; return }
+        assert Transfer.progress(d) is .Some(p) && p.state == .Done
         FakeFilesControl.set_room(14)
         FakeNetControl.arrive(d, b"hel")
         assert Transfer.receive_file(d, "/d", .New)

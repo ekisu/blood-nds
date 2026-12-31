@@ -4,7 +4,11 @@ test "console calls use stable ids and wait only for replies or shots" {
     let source = "extern service Shim {\nfn pressed() -> u32 = \"nds_pressed\";\nfn angle(x: f32) = \"nds_angle\";\nfn shot() = \"nds_shot\";\nfn read(mut out: [u8]) -> u32 = \"nds_file_at\";\n}\n"
     source.push("priv shareable extern service SocketShim {\nfn socket() -> i32 = \"nds_sock_open\";\n}\n")
     source.push("priv shareable extern service ClockShim {\nfn micros_after(wait_us: u32) -> u64 = \"nds_clock_micros_after\";\nfn rtc_seconds() -> u32 = \"nds_clock_seconds\";\n}")
+    source.push("\npriv shareable extern service RandomShim {\nfn random(mut out: [u8]) -> u32 = \"nds_random_bytes\";\n}")
+    source.push("\npriv shareable extern service RootShim {\nfn der(index: u32, mut out: [u8]) -> i32 = \"nds_root_der\";\n}")
     let code = calls(source)?
+    assert code.pc.contains("uint32_t nds_random_bytes(uint8_t *a_out, size_t n_out) {\n    lock_console();\n    begin(8);")
+    assert code.ds.contains("case 9: {\n        extern int32_t nds_root_der(uint32_t, uint8_t *, uint32_t);")
     assert code.pc.contains("begin(2);\n    put_float(a_x);\n    unlock_console();\n}")
     assert code.ds.contains("case 2:") && code.ds.contains("float a_x = as_float(*next++);")
     assert code.pc.contains("begin(3);\n    finish(NULL, 0);\n    unlock_console();")
@@ -17,5 +21,5 @@ test "console calls use stable ids and wait only for replies or shots" {
 }
 
 test "an unsupported signature cannot shift subsequent calls" {
-    assert (try calls("extern service Shim {\nfn bad(a: tuple) = \"bad\";\n}\nextern service SocketShim {\n}\nextern service ClockShim {\n}")) is .Err(_)
+    assert (try calls("extern service Shim {\nfn bad(a: tuple) = \"bad\";\n}\nextern service SocketShim {\n}\nextern service ClockShim {\n}\nextern service RandomShim {\n}\nextern service RootShim {\n}")) is .Err(_)
 }
