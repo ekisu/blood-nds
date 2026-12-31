@@ -78,15 +78,17 @@ silent() { # WHAT IT MUST NOT SAY, THEN THE COMMAND
 }
 sed -i '/nds.Console.EmulatedControl.hold/a\        nds.Log.shot()' game/main_tests.blood
 "$tool" test; "$tool" test --rom
-# Another checkout has its own Blood store and no build/. The tool moved too.
-mkdir "$tmp/other" "$tmp/tool"
+# Another checkout has its own Blood store and no build/. A space in the kit's
+# new path must not leak into the assembler's ITCM section names.
+other_kit="$tmp/other kit"
+mkdir "$tmp/other" "$other_kit"
 cp -r game assets workspace.blood nds.toml "$tmp/other/"
-cp -r "$root"/{apps,sdk,tools} "$tmp/tool/"
-echo '// unrelated' >> "$tmp/tool/tools/lab/send.blood"
-echo '// unrelated' >> "$tmp/tool/apps/lab/lab.c"
+cp -r "$root"/{apps,sdk,tools} "$other_kit/"
+echo '// unrelated' >> "$other_kit/tools/lab/send.blood"
+echo '// unrelated' >> "$other_kit/apps/lab/lab.c"
 (
   cd "$tmp/other"
-  export BLOOD_NDS_HOME=$tmp/tool
+  export BLOOD_NDS_HOME="$other_kit"
   # A tool with foreign services in a separate workspace has no bearing on this game.
   mkdir -p tools/helper/game
   cp workspace.blood tools/helper/
@@ -95,14 +97,14 @@ echo '// unrelated' >> "$tmp/tool/apps/lab/lab.c"
   says "did not run" "$tool" test
   cmp "$tmp/fresh"/build/shots/*.png build/shots/*.png
   says "all before" "$tool" test --rom
-  echo '// changed runtime' >> "$tmp/tool/sdk/runtime/arm9/video.c"
+  echo '// changed runtime' >> "$other_kit/sdk/runtime/arm9/video.c"
   silent "did not run" "$tool" test
   silent "before" "$tool" test --rom
   sed -i '/^test "right moves/,/^}/d' game/main_tests.blood
   "$tool" test
   for left in build/shots/*.png; do [ ! -e "$left" ] || { echo "a picture from a deleted test: $left" >&2; exit 1; }; done
 )
-cp "$root/sdk/runtime/arm9/video.c" "$tmp/tool/sdk/runtime/arm9/video.c"
+cp "$root/sdk/runtime/arm9/video.c" "$other_kit/sdk/runtime/arm9/video.c"
 cat > game/more.blood <<'END'
 namespace game
 
@@ -117,7 +119,7 @@ test "a sum"
 test "an emulated DS" { provide { nds.Console.Emulated } { assert nds.Console.EmulatedControl.pixel(.Top, 0u32, 0u32) == nds.Color { r: 0u32, g: 0u32, b: 0u32 } && twice(1u32) == 2u32 } }
 END
 silent "did not run" "$tool" test
-says "cached=[1-9]" env BLOOD_NDS_HOME="$tmp/tool" "$tool" test
+says "cached=[1-9]" env BLOOD_NDS_HOME="$other_kit" "$tool" test
 says "cached=[1-9]" env BLOOD_UNRELATED=1 blood test -k "a sum"
 says "executed=1" env BLOOD_TEST_TIMEOUT_MS=43210 blood test -k "a sum"
 says "2 tests on an emulated DS .* did not run" "$tool" test

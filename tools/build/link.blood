@@ -59,8 +59,11 @@ fn link_plan(home: str, dir: str, target: Target) -> Link
     let platform = if dsi { "dsi_arm9" } else { "ds_arm9" }
     let specs = "$sdk/sys/crts/$platform.specs"
     let inputs = sources(home, dir, target)?
+    // libnds uses __FILE__ in ITCM_CODE section names. The assembler cannot
+    // parse a space in one, so keep paths in the kit relative to its root.
     let flags: Vec<str> = [
         "-marm", "-mcpu=arm946e-s+nofp", "-std=gnu17", "-O2", "-Wall", "-ffunction-sections", "-fdata-sections",
+        "-fmacro-prefix-map=$home/=blood-nds/",
         "-D__NDS__", "-DARM9", "-Igen", "-I$src", "-I$home/sdk/runtime/shared", "-I$sdk/libs/libnds/include",
         "-I$wifi/include", "-I$sdk/libs/maxmod/include", "-specs=$specs",
     ]
