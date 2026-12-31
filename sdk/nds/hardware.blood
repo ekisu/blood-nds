@@ -260,14 +260,10 @@ pub layer HardwareFiles: Files needs { Shim } {
     fn read(path: str) -> Option<Vec<u8>> {
         let about: [u32; 2] = [0u32; 2]
         if Shim.file_about(std.bytes.of_str(path), mut about) != 1u32 { return .None }
-        let out: Vec<u8> = Vec.filled<u8>(about[0].to_u64(), 0u8)
-        let n = Shim.file_read(std.bytes.of_str(path), 0u32, mut out)
-        if n.to_u64() == out.len() { .Some(out) } else { .None }
+        file_bytes(about[0], true, |mut out: [u8]| { Shim.file_read(std.bytes.of_str(path), 0u32, mut out) })
     }
     fn read_part(path: str, start: u32, count: u32) -> Vec<u8> {
-        let out: Vec<u8> = Vec.filled<u8>(count.to_u64(), 0u8)
-        let n = Shim.file_read(std.bytes.of_str(path), start, mut out).to_u64()
-        out[0..n].to_vec()
+        file_bytes(count, false, |mut out: [u8]| { Shim.file_read(std.bytes.of_str(path), start, mut out) }) ?? Vec.new()
     }
     fn open(path: str) -> Option<Opened> {
         let id = Shim.file_open(std.bytes.of_str(path))
