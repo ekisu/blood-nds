@@ -40,7 +40,7 @@ fn members(source: str) -> Option<Vec<str>> {
         if c == ',' || std.text.is_ascii_space(c) { at += 1; continue }
         if c != '"' { return .None }
         let path = std.json.get_str(text, mut at) ?? return .None
-        if path == ".nds/nds" || path == ".nds/nds_ui" || path == ".nds/assets" { continue }
+        if path == ".nds/nds" || path == ".nds/nds_ui" || path == ".nds/nds_tls" || path == ".nds/assets" { continue }
         if !valid_member(path) { return .None }
         paths.push(path)
     }

@@ -86,6 +86,7 @@ test "right moves the hero" {
 | `nds.Http` | Whole HTTP and HTTPS requests with optional headers |
 | `nds.Transfer` | Background copies, TCP dialing, file transfers, cancellation and combined wait |
 | `nds.Sockets` | IPv4 and IPv6 TCP streams and UDP datagrams through `std.sys.Net` |
+| [`nds.Random`, `nds.TlsRoots`](docs/security.md) | Optional `std.sys.Random` and `std.sys.TlsRoots` over Mbed TLS and the ROM trust store (`https = true`) |
 | `nds.Log` | Notes and screenshots for you while developing |
 
 `nds.Keyboard` is a ready-made stylus keyboard, and `nds.inflate` unpacks deflate, the compression of zip, PNG and many protocols. `sdk/nds/nds.blood` documents every call, and `tests/suite` uses them all. `nds.Fake` covers the picture, sound, save and log in tests; put `nds.FakeDevice` inside or around it for the rest.
@@ -291,6 +292,8 @@ A DSi has memory to spare, so its programs get their own build of [DSWifi](https
 
 ### HTTPS
 
+For a socket-independent TLS 1.3 client, [opt in to `nds_tls.MbedTls`](docs/tls-provider.md). It implements Blood 0.0.26’s `tls.Tls` using Mbed TLS and accepts the caller’s trust store and verification time.
+
 With `https = true`, `nds.Http` accepts `https://` addresses. The runtime
 requires TLS 1.3 and uses Mbed TLS to verify the server certificate and hostname before sending
 the request. Each connection belongs to that request and closes when it
@@ -298,10 +301,10 @@ ends. `nds.Http` and `nds.Transfer`
 share a network diagnostic. Read `problem()` on the service that failed
 before another operation overwrites it.
 
-- The console's date must be right, because certificates have dates. With the clock unset, every HTTPS call fails and says so.
+- Native HTTPS checks the console date and fails if the clock is unset. The optional `tls.Tls` provider checks the caller’s UTC timestamp in both Mbed TLS and Blood.
 - A request keeps the game waiting: 1 to 2.5 seconds on a DSi, 2 to 5 in an emulated DS. Show a message first.
 - Hosts are checked against Mozilla's trusted roots, as they were when you last updated blood-nds. There is no way to skip the check.
-- The console has no random number generator. The runtime makes keys from microphone noise, and stirs in timing and a seed it keeps in `/_nds/blood-nds.seed`. The first HTTPS call of each run listens for a quarter of a second. If the game is recording, it uses the game's samples instead: don't send that recording to anyone.
+- The console has no random number generator. The runtime makes keys from microphone noise, and stirs in timing and a seed it keeps in `/_nds/blood-nds.seed`. The first request for random bytes or HTTPS in each run listens for a quarter of a second. If the game is recording, it uses the game's samples instead: don't send that recording to anyone.
 - Without that noise there is no HTTPS: `nds.Http.get` and `nds.Http.post` fail, and `problem()` says `no noise from the microphone to make keys from`. The next call listens again. The seed on the card is not enough, because cards are copied and restored. `http://`, plain TCP and Wi-Fi do not need noise.
 - The runtime refuses a microphone that is absent, silent or stuck, or that repeats a short loop. It cannot prove that the rest is good noise. That is fine for scores and public data. Do not trust it with payments or important passwords.
 

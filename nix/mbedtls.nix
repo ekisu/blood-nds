@@ -22,6 +22,8 @@ stdenvNoCC.mkDerivation rec {
       -specs=${blocksds.variables.BLOCKSDS}/sys/crts/ds_arm9.specs \
       -I../include '-DMBEDTLS_USER_CONFIG_FILE="mbedtls_nds.h"' -c
     ${blocksds.variables.WONDERFUL_TOOLCHAIN}/toolchain/gcc-arm-none-eabi/bin/arm-none-eabi-ar rcs libmbedtls.a *.o
+    ${blocksds.variables.WONDERFUL_TOOLCHAIN}/toolchain/gcc-arm-none-eabi/bin/arm-none-eabi-nm -u x509_crt.o > clock-symbols
+    grep -q ' U nds_mbed_time$' clock-symbols
     # Reject an upstream config change that brings the old protocol back.
     ${blocksds.variables.WONDERFUL_TOOLCHAIN}/toolchain/gcc-arm-none-eabi/bin/arm-none-eabi-nm --defined-only libmbedtls.a > symbols
     grep -q ' T mbedtls_ssl_tls13_handshake_client_step$' symbols

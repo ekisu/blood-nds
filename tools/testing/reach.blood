@@ -76,6 +76,14 @@ priv fn console_declaration(target: str, caller: std.json.DocNode) -> bool {
     if target == "std.sys.Clock.Live" && file == ".nds/nds/system_clock.blood" {
         return kind == "layer" && name == "nds.Clock.AssumeUtc"
     }
+    if target == "std.sys.Random.Live" && file == ".nds/nds/security.blood" {
+        return (kind == "layer" && name == "nds.ConsoleRandom") || (kind == "bundle" && name == "nds.Random")
+    }
+    // Blood also lists these two declarations under SystemFs through the
+    // default TlsRoots layer. This SDK implementation reads only RootShim.
+    if (target == "std.sys.TlsRoots.Live" || target == "std.sys.SystemFs") && file == ".nds/nds/security.blood" {
+        return (kind == "layer" && name == "nds.ConsoleRoots") || (kind == "bundle" && name == "nds.TlsRoots")
+    }
     if target == "std.sys.Dns.Live" && file == ".nds/nds/dns.blood" {
         return (kind == "layer" && name == "nds.ConsoleDns") || (kind == "bundle" && name == "nds.Dns")
     }
