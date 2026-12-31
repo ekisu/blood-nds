@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Static layout and BIOS call sites for #14. No high-water marks in an ELF.
+set -euo pipefail
+elf=${1:?pass the unstripped DSi arm7.elf}
+bin=${WONDERFUL_TOOLCHAIN:?}/toolchain/gcc-arm-none-eabi/bin/arm-none-eabi
+symbols=$("$bin-nm" -S "$elf")
+top() { awk -v name="$1" '$NF == name { print "0x" $1 }' <<< "$symbols"; }
+irq=$(top __sp_irq_user)
+svc=$(top __sp_svc)
+usr=$(top __sp_usr)
+if [[ -z $irq || -z $svc || -z $usr ]] || (( irq - svc != 8192 || svc <= usr )); then
+    echo "Expected an 8 KiB ARM7 handler stack above the supervisor and System stacks" >&2
+    exit 1
+fi
+
+printf 'ARM7 user IRQ: %s..%s (%d bytes); supervisor: %s..%s; main System top: %s\n' \
+    "$svc" "$irq" "$((irq - svc))" "$usr" "$svc" "$usr"
+# Other System stacks. Wifi_Update_Thread allocates its stack at runtime.
+awk '$NF == "sleep_stack" || $NF == "fifo_thread_stack" {
+    print $NF ": base 0x" $1 ", size 0x" $2
+}' <<< "$symbols"
+# Follow actual branch instructions: the mere presence of a BIOS stub does
+# not tell us who calls it. Long calls can go through a linker veneer.
+"$bin-objdump" -d "$elf" | awk '
+    /^[[:xdigit:]]+ <.*>:/ { caller = $2 }
+    /[[:space:]]blx?[[:space:]]/ && /<(_+)?swiSHA1(Init|Update|Final|Calc)(_veneer)?>/ {
+        print caller, $1, $NF
+    }'

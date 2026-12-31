@@ -49,15 +49,8 @@ stdenvNoCC.mkDerivation {
   doCheck = true;
   checkPhase = ''
     runHook preCheck
-    # Check the actual interval reserved by the linker for user IRQ handlers.
-    nm=${blocksds.variables.WONDERFUL_TOOLCHAIN}/toolchain/gcc-arm-none-eabi/bin/arm-none-eabi-nm
-    top() { "$nm" arm7.elf | awk -v symbol="$1" '$3 == symbol { print "0x" $1 }'; }
-    irq=$(top __sp_irq_user)
-    svc=$(top __sp_svc)
-    if [ -z "$irq" ] || [ -z "$svc" ] || [ "$((irq - svc))" -ne 8192 ]; then
-      echo "Expected an 8 KiB ARM7 handler stack: __sp_irq_user=$irq __sp_svc=$svc" >&2
-      exit 1
-    fi
+    WONDERFUL_TOOLCHAIN=${blocksds.variables.WONDERFUL_TOOLCHAIN} \
+      bash ${../tests/arm7-stacks} arm7.elf
     runHook postCheck
   '';
 
