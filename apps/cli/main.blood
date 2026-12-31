@@ -16,7 +16,7 @@ fn dispatch(home: str, words: Vec<str>)
     fails { std.sys.IoError, nds_host.Error, cli.Usage } {
     // Blood owns the rest of this command line, including repeated flags and --.
     if words.len() > 0 && words[0] == "test" && (words.len() == 1 || words[1] != "--rom") {
-        return nds_testing.host(home, nds_build.project()?, words[1..words.len()])?
+        return nds_testing.host(home, nds_build.checked_project()?, words[1..words.len()])?
     }
     match parse(words)? {
         .New { dir, source } => {
@@ -26,12 +26,11 @@ fn dispatch(home: str, words: Vec<str>)
         .Sync => nds_build.sync(home, nds_build.project()?)?,
         .Clean => nds_build.clean(nds_build.project()?.root)?,
         .Check => {
-            let p = nds_build.project()?
-            nds_build.need_blood(p.root)?
+            let p = nds_build.checked_project()?
             nds_build.sync(home, p)?
             nds_host.run(nds_host.command(p.root, "blood", ["check"]))?
         },
-        .Test { filter, .. } => nds_testing.rom(home, nds_build.project()?, filter)?,
+        .Test { filter, .. } => nds_testing.rom(home, nds_build.checked_project()?, filter)?,
         .Build => { let _ = nds_build.build(home, nds_build.project()?, .Game)? },
         .Where { function, expr } => {
             if !digits(expr) { fail nds_host.error("usage: blood-nds where FUNCTION EXPR, as the crash screen has them: in FUNCTION (expr EXPR)") }

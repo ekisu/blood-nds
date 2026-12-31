@@ -157,14 +157,17 @@ priv fn entry_package(root: str, paths: Vec<str>, entry: str) -> str
     fail nds_host.error("no package here has the entry $entry")
 }
 
-fn prepare(root: str, dir: str, entry: str, only: Option<str>) -> Vec<RomTest>
+fn prepare(project: nds_build.Project, dir: str, only: Option<str>) -> Vec<RomTest>
     needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, nds_host.Error } {
+    let root = project.root
+    let entry = project.config.entry
     let name = entry.rsplit_once(".") ?? fail nds_host.error("nds.toml: entry is NAMESPACE.FUNCTION")
     let paths = packages(root) ?? fail nds_host.error("workspace.blood: expected a list of local members")
     let home = entry_package(root, paths, entry)?
     let p = Program { space: name.before, main: name.after }
     std.sys.Fs.make_dir_all(dir)?
-    for file in ["workspace.blood", "package.lock", "nds.toml", "icon.bmp"] {
+    nds_host.put("$dir/nds.toml", project.settings)?
+    for file in ["workspace.blood", "package.lock", "icon.bmp"] {
         std.sys.Fs.remove_tree("$dir/$file")?
         if nds_host.is_file("$root/$file") { let _ = std.sys.Fs.copy_file("$root/$file", "$dir/$file")? }
     }

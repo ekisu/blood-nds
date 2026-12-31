@@ -7,10 +7,11 @@ struct Receipt {
     all: Map<str, str>,
 }
 
-priv fn receipt(home: str, root: str) -> Option<Receipt>
+priv fn receipt(home: str, p: nds_build.Project) -> Option<Receipt>
     needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let root = p.root
     let paths = packages(root) ?? return .None
-    let shared = common(home, root, .Rom) ?? return .None
+    let shared = common(home, p, .Rom) ?? return .None
     let source = sources(root, paths) ?? return .None
     let all = keys(root, shared, source) ?? return .None
     .Some(Receipt { shared, source, all })
@@ -25,7 +26,7 @@ priv fn entries(tests: Vec<RomTest>, all: Map<str, str>) -> Vec<Verdict> {
     plans
 }
 
-priv fn record_passes(home: str, root: str, dir: str, before: Receipt, plans: Vec<Verdict>, passed: Vec<u64>)
+priv fn record_passes(home: str, p: nds_build.Project, dir: str, before: Receipt, plans: Vec<Verdict>, passed: Vec<u64>)
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
     let items: Vec<Verdict> = []
     let text = ""
@@ -37,7 +38,7 @@ priv fn record_passes(home: str, root: str, dir: str, before: Receipt, plans: Ve
     nds_host.put("$dir/passed", text)?
     if items.is_empty() { return }
     // Even when one test failed, keep the other passes if every input still matches.
-    let after = receipt(home, root) ?? return
+    let after = receipt(home, p) ?? return
     if before.shared == after.shared && before.source == after.source && before.all == after.all {
         save("$dir/shots", items)
     }
@@ -54,11 +55,10 @@ pub fn rom(home: str, p: nds_build.Project, only: Option<str>)
     // an older generated program a newer source file's cache key.
     let before: Option<Receipt> = .None
     if only is .None && nds_host.env("BLOOD_NO_VERDICT_CACHE") == "" {
-        nds_build.need_blood(root)?
         nds_build.sync(home, p)?
-        before = receipt(home, root)
+        before = receipt(home, p)
     }
-    let tests = prepare(root, dir, p.config.entry, only)?
+    let tests = prepare(p, dir, only)?
     for name in ["keys.tsv", "passed", "shots"] { std.sys.Fs.remove_tree("$dir/$name")? }
     std.sys.Fs.make_dir_all("$dir/shots")?
     let plans: Vec<Verdict> = []
@@ -76,9 +76,10 @@ pub fn rom(home: str, p: nds_build.Project, only: Option<str>)
         let done = for hit in kept { if !hit { break false } } else { true }
         if done { return nds_host.say(summary(tests.len(), 0, tests.len()))? }
     }
-    let game = nds_build.Project { root: dir.clone(), config: p.config.clone() }
+    let game = p.clone()
+    game.root = dir.clone()
     let image = nds_build.build(home, game, .Tests)?
     let results = run_tests(root, Run { emu, rom: "$out/$image", out, tests }, kept)?
-    if before is .Some(record) { record_passes(home, root, dir, record, plans, results.passed)? }
+    if before is .Some(record) { record_passes(home, p, dir, record, plans, results.passed)? }
     if results.failed != 0 { nds_host.require_success(1)? }
 }

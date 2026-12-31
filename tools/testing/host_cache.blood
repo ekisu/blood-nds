@@ -44,13 +44,14 @@ priv fn previous(path: str, fingerprint: str, all: Map<str, str>) -> Option<Vec<
     .Some(lines[1..lines.len()].to_vec())
 }
 
-fn cached_host(home: str, root: str, cmd: std.sys.Command)
+fn cached_host(home: str, p: nds_build.Project, cmd: std.sys.Command)
     needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock }
     fails { nds_host.Error, std.sys.IoError } {
+    let root = p.root
     // Third-party packages are outside the source scan.
     if (try std.sys.Fs.stat("$root/package.lock")) is .Ok(lock) && lock.len != 0 { return nds_host.run(cmd)? }
     let paths = packages(root) ?? return nds_host.run(cmd)?
-    let shared = common(home, root, .Host) ?? return retry(root)?
+    let shared = common(home, p, .Host) ?? return retry(root)?
     let source = sources(root, paths) ?? return nds_host.run(cmd)?
     let all = keys(root, shared, source) ?? return nds_host.run(cmd)?
     let hint = "$root/build/console/kept"
@@ -74,7 +75,7 @@ fn cached_host(home: str, root: str, cmd: std.sys.Command)
     } else { status = nds_host.status(cmd)? }
 
     // Do not publish or return an old answer if the caller edited a file during the run.
-    if (sources(root, paths) ?? "") != source || (common(home, root, .Host) ?? "") != shared { return retry(root)? }
+    if (sources(root, paths) ?? "") != source || (common(home, p, .Host) ?? "") != shared { return retry(root)? }
     nds_host.require_success(status)?
     if !hit { save(shots, plans) }
     let receipt = "$fingerprint\n${std.text.join(names, "\n")}\n"

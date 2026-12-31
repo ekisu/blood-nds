@@ -19,7 +19,7 @@ priv fn console(home: str, p: nds_build.Project)
     nds_build.need_blocksds()?
     let root = p.root
     let out = "$root/build/console"
-    let sum = "${console_key(home, root)?}\n"
+    let sum = "${console_key(home, p)?}\n"
     if nds_host.is_file("$out/console.nds") && (std.sys.Fs.read_text("$out/sum") ?? "") == sum { return }
     std.sys.Fs.remove_tree(out)?
     nds_host.copy_tree("$root/build/gen", "$out/gen")?
@@ -36,7 +36,6 @@ pub fn host(home: str, p: nds_build.Project, args: [str])
     needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Clock }
     fails { nds_host.Error, std.sys.IoError } {
     let root = p.root
-    nds_build.need_blood(root)?
     std.sys.Fs.remove_tree("$root/build/shots")?
     nds_build.sync(home, p)?
     // Blood can run other tests even after refusing one. Check the entire workspace first.
@@ -59,6 +58,6 @@ pub fn host(home: str, p: nds_build.Project, args: [str])
         ("NDS_TEST_CARDS", cards.path()),
     ])
     if args.len == 0 && nds_host.env("BLOOD_NO_VERDICT_CACHE") == "" {
-        cached_host(home, root, cmd)?
+        cached_host(home, p, cmd)?
     } else { nds_host.run(cmd)? }
 }
