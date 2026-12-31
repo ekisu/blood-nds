@@ -476,8 +476,19 @@ pub layer HardwareTransfer: Transfer needs { Shim } {
     fn wait() -> bool { Shim.net_wait() != 0u32 }
 }
 
+// The same nds_log binding as Shim.log, without making all of Shim shareable.
+// On the emulated console the shared queue serializes complete calls.
+priv shareable extern service LogShim {
+    fn log(text: [u8]) = "nds_log";
+}
+
+priv layer ConsoleOutput: LogOutput needs { LogShim } {
+    fn write_event(text: str) { LogShim.log(text) }
+}
+
 /// The console itself: `provide { nds.Console } { .. }` in `main`.
 pub layer Console = {
+    LogShim, ConsoleOutput,
     Shim, HardwareVideo, HardwareLayer, HardwareCanvas, HardwarePixels, HardwareSurface, HardwareSpace, HardwareSound, HardwareStream,
     HardwareMic, HardwareSave, HardwareFiles, HardwareMachine, HardwareMemory, HardwareCamera, HardwareWifi, HardwareTransfer
 }
