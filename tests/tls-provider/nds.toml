@@ -1,0 +1,7 @@
+name = "tlsprobe"
+title = "Mbed TLS client"
+entry = "probe.main"
+heap_kb = 2048
+stack_kb = 128
+dsi = true
+https = true

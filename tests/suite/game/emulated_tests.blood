@@ -180,6 +180,16 @@ test "a second console starts fresh" {
     }
 }
 
+test "the emulator supplies ROM roots but never seeds a game with replayable noise" {
+    provide { nds.Console.Emulated, nds.Random, nds.TlsRoots } {
+        assert std.sys.Random.bytes(0)?.is_empty()
+        assert (try std.sys.Random.bytes(32)) is .Err(e) && e.code == std.os.EIO
+        let .Der { certs, ca_only, denied } = std.sys.TlsRoots.system_roots()? else { assert false; return }
+        assert certs.len() > 50 && !ca_only && denied.is_empty()
+        for cert in certs { assert cert.len() > 0 && cert[0] == 48u8 }
+    }
+}
+
 test "sockets cannot open before the game joins Wi-Fi" {
     provide { nds.Console.Emulated, nds.Sockets } {
         assert !nds.Wifi.online()

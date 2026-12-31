@@ -1,0 +1,31 @@
+/// Offline probe: no transport or server traffic.
+namespace probe
+
+priv fn probe(move store: tls.TrustStore, now: std.time.Timestamp) -> bool needs { tls.Tls } {
+    let empty = store.len() == 0
+    let roots = std.sync.Shared.new<tls.TrustStore>(move store)
+    defer std.sync.Shared.release<tls.TrustStore>(move roots)
+    let name = tls.ServerName.Dns { name: "test.invalid" }
+    let c = match (try tls.Tls.open_client(name, roots, ["http/1.1"], [], [0u8; 32], now)) {
+        .Err(.Cert { fault: .UnknownIssuer, .. }) => return empty
+        .Err(_) => return false
+        .Ok(conn) => move conn
+    }
+    defer tls.Tls.close(move c)
+    let rx: Vec<u8> = []
+    let tx: Vec<u8> = []
+    !empty && (try tls.Tls.step(c, mut rx, mut tx)) is .Ok(.NeedMore) &&
+        tx.len() > 5 && tx[0] == 22u8 && !tls.Tls.is_alive(c)
+}
+
+pub fn main() -> u8 {
+    // This offline test only emits ClientHello. It never reads a server flight
+    // or accepts a peer. Supply an actual UTC sample for a real connection.
+    provide { nds.TlsRoots, nds_tls.MbedTls } {
+        let now = std.time.Timestamp { ns: 0i64 }
+        if !probe(tls.TrustStore.new(), now) { return 1u8 }
+        let .Ok(roots) = try tls.TrustStore.system() else { return 2u8 }
+        if roots.len() == 0 { return 3u8 }
+        if probe(move roots, now) { 0u8 } else { 4u8 }
+    }
+}
