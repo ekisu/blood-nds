@@ -1,4 +1,4 @@
-// Wi-Fi: the console's saved networks, TCP connections and HTTP. tls.c adds HTTPS.
+// Wi-Fi: the console's saved networks, UDP, TCP connections and HTTP. tls.c adds HTTPS.
 #include <dswifi9.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -129,6 +129,97 @@ void nds_net_leave(void) {
     Wifi_DisconnectAP();
 }
 u32 nds_net_address(void) { return online() ? ntohl(Wifi_GetIP()) : 0; }
+
+// ---- nonblocking IPv4 datagrams ----
+
+enum {
+    UDP_WOULD_BLOCK = -1, UDP_TOO_LARGE = -2, UDP_INVALID = -3, UDP_IN_USE = -4,
+    UDP_OFFLINE = -5, UDP_FAILED = -6, UDP_NO_BUFFERS = -7,
+    UDP_MAX_DATA = 65507, UDP_SOURCE = 6
+};
+
+static int udp_error(int e) {
+    if (e == EWOULDBLOCK || e == EAGAIN) return UDP_WOULD_BLOCK;
+    if (e == EMSGSIZE) return UDP_TOO_LARGE;
+    if (e == EBADF || e == ENOTSOCK || e == EINVAL || e == EDESTADDRREQ || e == EADDRNOTAVAIL) return UDP_INVALID;
+    if (e == EADDRINUSE) return UDP_IN_USE;
+    if (e == ENETDOWN || e == ENETUNREACH || e == ENETRESET || e == EHOSTUNREACH || e == EHOSTDOWN) return UDP_OFFLINE;
+    if (e == ENOBUFS || e == ENOMEM || e == EMFILE || e == ENFILE) return UDP_NO_BUFFERS;
+    return UDP_FAILED;
+}
+
+// DSWifi uses fds 3..10 (3..30 with nix/dswifi.patch). Only accept sockets opened here:
+// a stale fd may now belong to a TCP connection or the Wi-Fi watch.
+static u32 udp_fds;
+static bool udp_open(int fd) { return (u32)fd < 32 && (udp_fds & (1u << fd)); }
+
+int nds_udp_socket(void) {
+    if (!online()) return UDP_OFFLINE;
+    int fd = socket(AF_INET, SOCK_DGRAM, 0);
+    if (fd < 0) return udp_error(errno);
+    int on = 1;
+    if (fd >= 32 || ioctl(fd, FIONBIO, (char *)&on) != 0) {
+        int error = fd >= 32 ? UDP_NO_BUFFERS : udp_error(errno);
+        close(fd);
+        return error;
+    }
+    udp_fds |= 1u << fd;
+    return fd;
+}
+
+static struct sockaddr_in udp_address(u32 ip, u32 port) {
+    return (struct sockaddr_in){.sin_family = AF_INET, .sin_addr.s_addr = htonl(ip), .sin_port = htons(port)};
+}
+
+int nds_udp_bind(int fd, u32 ip, u32 port) {
+    if (!udp_open(fd) || port > 65535) return UDP_INVALID;
+    if (!online()) return UDP_OFFLINE;
+    struct sockaddr_in here = udp_address(ip, port);
+    return bind(fd, (struct sockaddr *)&here, sizeof(here)) == 0 ? 0 : udp_error(errno);
+}
+
+int nds_udp_local_port(int fd) {
+    if (!udp_open(fd)) return UDP_INVALID;
+    struct sockaddr_in here;
+    socklen_t size = sizeof(here);
+    if (getsockname(fd, (struct sockaddr *)&here, &size) != 0) return udp_error(errno);
+    if (size != sizeof(here) || here.sin_family != AF_INET) return UDP_FAILED;
+    return ntohs(here.sin_port);
+}
+
+int nds_udp_send_to(int fd, u32 ip, u32 port, const u8 *data, u32 len) {
+    if (!udp_open(fd) || !ip || !port || port > 65535 || (!data && len)) return UDP_INVALID;
+    if (len > UDP_MAX_DATA) return UDP_TOO_LARGE;
+    if (!online()) return UDP_OFFLINE;
+    struct sockaddr_in to = udp_address(ip, port);
+    // An empty slice may have a null pointer. Still send one datagram.
+    const u8 empty = 0;
+    int n = sendto(fd, len ? data : &empty, len, 0, (struct sockaddr *)&to, sizeof(to));
+    if (n < 0) return udp_error(errno);
+    return (u32)n == len ? n : UDP_FAILED;
+}
+
+int nds_udp_recv_from(int fd, u8 *out, u32 room) {
+    if (!udp_open(fd) || !out || room <= UDP_SOURCE || room > UDP_MAX_DATA + 1 + UDP_SOURCE) return UDP_INVALID;
+    if (!online()) return UDP_OFFLINE;
+    // Blood reserves one extra payload byte to detect truncation, then six for the sender.
+    u32 capacity = room - UDP_SOURCE;
+    struct sockaddr_in from;
+    socklen_t size = sizeof(from);
+    int n = recvfrom(fd, out, capacity, 0, (struct sockaddr *)&from, &size);
+    if (n < 0) return udp_error(errno);
+    if (size != sizeof(from) || from.sin_family != AF_INET) return UDP_FAILED;
+    memcpy(out + capacity, &from.sin_addr.s_addr, 4);
+    memcpy(out + capacity + 4, &from.sin_port, 2);
+    return n;
+}
+
+int nds_udp_close(int fd) {
+    if (!udp_open(fd)) return UDP_INVALID;
+    // Blood consumes the descriptor even if close reports an error.
+    udp_fds &= ~(1u << fd);
+    return close(fd) == 0 ? 0 : udp_error(errno);
+}
 
 bool ready_to(int fd, short what, int ms) {
     struct pollfd p = {.fd = fd, .events = what};

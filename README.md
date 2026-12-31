@@ -82,6 +82,7 @@ test "right moves the hero" {
 | `nds.Clock`, `nds.Machine` | Date, microseconds, battery, user name, DSi speed, stack used |
 | `nds.Camera` | The DSi's two cameras, onto the canvas |
 | `nds.Net` | Wi-Fi with the console's saved networks: HTTP, HTTPS, TCP both ways, and connections and whole files that open and travel in the background |
+| `nds.Udp` | Non-blocking IPv4 datagrams through `std.sys.Net` |
 | `nds.Log` | Notes and screenshots for you while developing |
 
 `nds.Keyboard` is a ready-made stylus keyboard, and `nds.inflate` unpacks deflate, the compression of zip, PNG and many protocols. `sdk/nds/nds.blood` documents every call, and `tests/suite` uses them all. `nds.Fake` covers the picture, sound, save and log in tests; put `nds.FakeDevice` inside or around it for the rest.
@@ -133,6 +134,45 @@ An emulated DS at 67 MHz takes:
 ## Settings
 
 `nds.toml` is read as TOML. Quote string values and use `true` or `false` for switches. It takes `name`, `title`, `author`, `entry`, `heap_kb` (up to 3072), `test_heap_kb` (the heap in the ROM of `test --rom`, the same as `heap_kb` unless given), `stack_kb` (see [Limits](#limits)), `dsi`, `https`, `ui` and `crash_log` (see [On a real DS](#on-a-real-ds)). With `dsi = true` the game opens only on a DSi, runs at 134 MHz and may use up to 12288 KB. Without it the game runs on every model, and `nds.Machine.is_dsi` tells them apart.
+
+### UDP with the Blood standard library
+
+Connect to Wi-Fi with `nds.Net` first. In `provide { nds.Console, nds.Udp }`, the
+standard `std.sys.Net` calls use the console's IPv4 datagram sockets. Code that
+only needs `std.sys.Net` can also run with `std.sys.Net.Live` on a computer or
+`std.sim.SimNet` in a test. Use `nds.Net` for TCP and HTTP.
+
+```blood
+priv fn echo() needs { std.sys.Net, nds.Frame } fails { std.sys.IoError } {
+    let any = std.sys.Ipv4Addr { addr: 0u32 }
+    let fd = std.sys.bind_udp(.V4 { ip: any, port: 47777u16 })?
+    defer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.set_nonblocking(fd, true)?
+    let packet = std.bytes.Bytes.with_capacity(1207u64)
+    for _ in 0u32..600u32 {
+        let _ = nds.Frame.next()
+        packet.clear()
+        let from = try {
+            std.sys.Net.recv_from(fd, mut packet, 1200u64)?
+        } catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => continue,
+            e => fail e,
+        }
+        let _ = std.sys.Net.send_to(fd, from.addr, packet.view_of())?
+    }
+}
+```
+
+`recv_from` appends one datagram. `clear()` keeps the storage for the next
+one. Reserve the maximum payload plus seven bytes: one to detect an oversized
+packet and six for the sender's address and port. A packet over the limit is
+discarded with `EMSGSIZE` and leaves the previous contents intact. An empty
+datagram succeeds with `len == 0`; an empty queue gives `WouldBlock`.
+
+`nds.Udp` always uses non-blocking sockets. It supports `socket`, `bind`,
+`local_port`, `set_nonblocking(true)`, `send_to`, `recv_from` and `close`.
+Blocking mode, connected UDP (`dial_udp`), IPv6 and stream sockets are
+unsupported. Close sockets before leaving Wi-Fi and reopen them after joining.
 
 ### HTTP headers
 

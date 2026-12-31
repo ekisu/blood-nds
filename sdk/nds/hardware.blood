@@ -125,6 +125,18 @@ pub extern service Shim {
     fn emu_pixel(screen: u32, x: u32, y: u32) -> u32 = "nds_emu_pixel";
 }
 
+// Only these calls need to be shareable to implement std.sys.Net. The emulator
+// generator appends them after Shim. Negative results are portable status codes;
+// the last six bytes of the receive buffer are the sender's IPv4 and port.
+priv shareable extern service UdpShim {
+    fn udp_socket() -> i32 = "nds_udp_socket";
+    fn udp_bind(fd: i32, ip: u32, port: u32) -> i32 = "nds_udp_bind";
+    fn udp_local_port(fd: i32) -> i32 = "nds_udp_local_port";
+    fn udp_send_to(fd: i32, ip: u32, port: u32, data: [u8]) -> i32 = "nds_udp_send_to";
+    fn udp_recv_from(fd: i32, mut out: [u8]) -> i32 = "nds_udp_recv_from";
+    fn udp_close(fd: i32) -> i32 = "nds_udp_close";
+}
+
 /// Set in `touch` when the stylus is down; x and y take the low two bytes.
 priv const TOUCHING: u32 = 65536u32
 /// What the runtime takes as "no texture".

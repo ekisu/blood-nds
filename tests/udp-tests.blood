@@ -1,0 +1,55 @@
+namespace nds
+
+priv fn loopback() needs { std.sys.Net } fails { std.sys.IoError } {
+    let ip = std.sys.Ipv4Addr { addr: 0x7f000001u32 }
+    let receiver = std.sys.bind_udp(.V4 { ip, port: 0u16 })?
+    defer std.sys.Net.close_quiet(move receiver)
+    let sender = std.sys.bind_udp(.V4 { ip, port: 0u16 })?
+    defer std.sys.Net.close_quiet(move sender)
+    let here = std.sys.SocketAddr.V4 { ip, port: std.sys.Net.local_port(receiver)? }
+    let peer = std.sys.SocketAddr.V4 { ip, port: std.sys.Net.local_port(sender)? }
+    assert here != peer
+    std.sys.Net.set_nonblocking(receiver, true)?
+    assert (try std.sys.Net.set_nonblocking(receiver, false)) is .Err(_)
+
+    let data = std.bytes.Bytes.with_capacity(16u64)
+    data.push_bytes(b"old")
+    match try std.sys.Net.recv_from(receiver, mut data, 3u64) {
+        .Ok(_) => { assert false },
+        .Err(e) => { assert e.kind is .WouldBlock },
+    }
+    assert data.view_of() == b"old"
+    assert std.sys.Net.send_to(sender, here, b"abc")? == 3u64
+    let packet = std.sys.Net.recv_from(receiver, mut data, 3u64)?
+    assert packet.addr == peer && packet.len == 3u64
+    assert data.view_of() == b"oldabc"
+
+    // The oversized packet is consumed but its prefix cannot leak into the buffer.
+    assert std.sys.Net.send_to(sender, here, b"xyz")? == 3u64
+    match try std.sys.Net.recv_from(receiver, mut data, 2u64) {
+        .Ok(_) => { assert false },
+        .Err(e) => { assert e.kind == std.sys.io_of(std.os.EMSGSIZE, "").kind },
+    }
+    assert data.view_of() == b"oldabc"
+    data.clear()
+    assert std.sys.Net.send_to(sender, here, b"")? == 0u64
+    let empty = std.sys.Net.recv_from(receiver, mut data, 0u64)?
+    assert empty.addr == peer && empty.len == 0u64 && data.len() == 0u64
+}
+
+test "UDP keeps datagrams separate and appends only a complete payload" {
+    provide { Udp } { assert (try loopback()) is .Ok(_) }
+}
+
+test "the UDP layer refuses stream sockets and IPv6" {
+    provide { Udp } {
+        match try std.sys.Net.socket(.V4, .Stream) {
+            .Ok(fd) => { std.sys.Net.close_quiet(move fd); assert false },
+            .Err(e) => { assert e.kind == std.sys.io_of(std.os.ENOTSUP, "").kind },
+        }
+        match try std.sys.Net.socket(.V6, .Datagram) {
+            .Ok(fd) => { std.sys.Net.close_quiet(move fd); assert false },
+            .Err(e) => { assert e.kind == std.sys.io_of(std.os.ENOTSUP, "").kind },
+        }
+    }
+}
