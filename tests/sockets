@@ -30,3 +30,5 @@ static bool sock_online(void) { return true; }
 #include "sockets.h"
 C
 blood test --offline --timeout 15
+cc -Wall -I"$root/sdk/runtime/arm9" "$root/tests/transfer-socket.c" -o transfer-socket
+timeout 15 ./transfer-socket

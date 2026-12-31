@@ -186,7 +186,7 @@ static bool reach(int fd, const struct addrinfo *to, u32 ms, const volatile bool
 }
 
 // A TCP connection, through TLS when tls is set.
-typedef struct { int fd; Tls *tls; } Link;
+typedef struct { int fd; Tls *tls; u8 family; } Link;
 static const Link no_link = {.fd = -1};
 
 static Link dial(const char *host, u32 port, bool secure) {
@@ -253,15 +253,12 @@ static void link_close(Link l) {
 // The SDK's DSWifi has 8 sockets, and watching the network takes one. nix/dswifi.nix has 28.
 #if NDS_DSI
 #define CONNECTIONS 19
-#define LISTENERS 8
 #else
 #define CONNECTIONS 7
-#define LISTENERS 4
 #endif
 // What a connection is busy with: a file on its way, or its own opening. why says what broke it.
 typedef struct { volatile u32 state, moved; u32 at; int file; bool up, leave; u8 *room; const char *why; } Moving;
 static struct { bool used; Link link; Moving moving; } links[CONNECTIONS + 1];
-static struct { u32 port; int fd; } listeners[LISTENERS]; // port 0 is free
 static volatile bool something; // a file or an opening ended since the last nds_net_wait
 
 static u32 keep(Link l) {
@@ -277,28 +274,19 @@ static u32 keep(Link l) {
     problem = "too many connections";
     return 0;
 }
-static Link link_of(u32 c) { return c >= 1 && c <= CONNECTIONS && links[c].used && !links[c].moving.leave ? links[c].link : no_link; }
+static Link link_of(u32 c) { return c >= 1 && c <= CONNECTIONS && links[c].used && !links[c].moving.leave && links[c].moving.state != MOVES ? links[c].link : no_link; }
 
-u32 nds_net_open(const char *host, u32 len, u32 port, u32 secure) {
+#include "transfer_socket.h"
+
+u32 nds_net_open_secure(const char *host, u32 len, u32 port) {
     char name[128];
     problem = "the host's name is too long";
     if (len >= sizeof(name)) return 0;
     memcpy(name, host, len);
     name[len] = 0;
-    return keep(dial(name, port, secure));
+    return keep(dial(name, port, true));
 }
 u32 nds_net_send(u32 c, const u8 *data, u32 len) { Link l = link_of(c); return l.fd >= 0 && link_send(l, data, len); }
-// What the network takes now of data, without waiting: the bytes, or -1 when the connection is gone.
-s32 nds_net_send_some(u32 c, const u8 *data, u32 len) {
-    Link l = link_of(c);
-    if (l.fd < 0) return -1;
-#ifdef NDS_HTTPS
-    if (l.tls) return tls_send(l.tls, data, len) ? (s32)len : -1;
-#endif
-    if (len == 0 || !ready_to(l.fd, POLLOUT, 0)) return 0;
-    int n = send(l.fd, data, len, MSG_DONTWAIT);
-    return n >= 0 ? n : errno == EWOULDBLOCK || errno == EAGAIN ? 0 : -1;
-}
 // Bytes read, 0 when nothing has arrived, -1 when the other side closed.
 s32 nds_net_receive(u32 c, u8 *out, u32 room) {
     Link l = link_of(c);
@@ -336,6 +324,26 @@ static int call_host(const Call *call, Moving *m) {
     freeaddrinfo(found);
     return fd;
 }
+// Publish the descriptor and the terminal state together. A cancelled worker
+// must not touch its slot again after making it available to attach_socket.
+static void finish_move(u32 c, Link link, u32 state) {
+    int old = enterCriticalSection();
+    bool cancelled = links[c].moving.leave;
+    if (!cancelled) {
+        links[c].link = link;
+        links[c].moving.state = state;
+        something = true;
+    }
+    leaveCriticalSection(old);
+    if (cancelled) {
+        if (link.fd >= 0) link_close(link);
+        old = enterCriticalSection();
+        links[c].moving.state = state;
+        links[c].used = false;
+        something = true;
+        leaveCriticalSection(old);
+    }
+}
 #define CALL_STACK (12 * 1024)
 static int call_and_keep(void *of) {
     static u32 most;
@@ -343,12 +351,10 @@ static int call_and_keep(void *of) {
     Call *call = of;
     u32 c = call->c;
     Moving *m = &links[c].moving;
-    int fd = links[c].link.fd = call_host(call, m);
+    int fd = call_host(call, m);
     free(call);
-    if (m->leave) { if (fd >= 0) link_close(links[c].link); links[c].used = false; }
     thread_check("calling a host", low, CALL_STACK, &most);
-    m->state = fd >= 0 ? MOVED : MOVE_BROKE;
-    something = true;
+    finish_move(c, (Link){.fd = fd, .family = 4}, fd >= 0 ? MOVED : MOVE_BROKE);
     return 0;
 }
 u32 nds_net_open_soon(const char *host, u32 len, u32 port, u32 seconds) {
@@ -376,21 +382,21 @@ u32 nds_net_open_soon(const char *host, u32 len, u32 port, u32 seconds) {
 }
 
 void nds_net_close(u32 c) {
-    if (c >= 1 && c <= CONNECTIONS && links[c].used && links[c].link.fd < 0) { // it did not open, or not yet
-        if (links[c].moving.state == MOVES) links[c].moving.leave = true;
-        else links[c].used = false;
+    if (!c || c > CONNECTIONS || !links[c].used || links[c].moving.leave) return;
+    Moving *m = &links[c].moving;
+    // Wake a file worker before giving it ownership of close. It may finish
+    // during shutdown; never call lwIP with interrupts disabled.
+    if (m->state == MOVES && links[c].link.fd >= 0) shutdown(links[c].link.fd, SHUT_RDWR);
+    int old = enterCriticalSection();
+    bool busy = m->state == MOVES;
+    if (busy) m->leave = true;
+    leaveCriticalSection(old);
+    if (busy) {
+        // Don't let the caller remove or read the file until the last write.
+        while (m->up && m->state == MOVES) cothread_yield();
         return;
     }
-    Link l = link_of(c);
-    if (l.fd < 0) return;
-    if (links[c].moving.state == MOVES) { // its thread is using it, and closes it
-        links[c].moving.leave = true;
-        shutdown(l.fd, SHUT_RDWR);
-        // At most a quarter of a second, so that the program can remove or read what it wrote
-        while (links[c].moving.up && links[c].moving.state == MOVES) cothread_yield();
-        return;
-    }
-    link_close(l);
+    if (links[c].link.fd >= 0) link_close(links[c].link);
     links[c].used = false;
 }
 // The address of the other side.
@@ -398,38 +404,7 @@ u32 nds_net_peer(u32 c) {
     struct sockaddr_in who;
     socklen_t size = sizeof(who);
     Link l = link_of(c);
-    return l.fd >= 0 && getpeername(l.fd, (struct sockaddr *)&who, &size) == 0 ? ntohl(who.sin_addr.s_addr) : 0;
-}
-void nds_net_deafen(u32 port) {
-    for (u32 i = 0; i < LISTENERS; i++)
-        if (port && listeners[i].port == port) { close(listeners[i].fd); listeners[i].port = 0; }
-}
-u32 nds_net_listen(u32 port) {
-    nds_net_deafen(port);
-    if (!online() || port == 0) return 0;
-    for (u32 i = 0; i < LISTENERS; i++) {
-        if (listeners[i].port) continue;
-        struct sockaddr_in here = {.sin_family = AF_INET, .sin_port = htons(port)};
-        int on = 1, fd = socket(AF_INET, SOCK_STREAM, 0);
-        if (fd < 0) return 0;
-        setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on));
-        if (bind(fd, (struct sockaddr *)&here, sizeof(here)) || listen(fd, 4)) { close(fd); return 0; }
-        listeners[i].port = port;
-        listeners[i].fd = fd;
-        return 1;
-    }
-    return 0;
-}
-// port 0 is any of them.
-u32 nds_net_accept(u32 port) {
-    for (u32 i = 0; i < LISTENERS; i++) {
-        if (!listeners[i].port || (port && listeners[i].port != port) || !ready_to(listeners[i].fd, POLLIN, 0)) continue;
-        Link l = {.fd = accept(listeners[i].fd, NULL, NULL)};
-        int on = 1;
-        if (l.fd >= 0) setsockopt(l.fd, IPPROTO_TCP, TCP_NODELAY, &on, sizeof(on)); // answers leave at once
-        return keep(l);
-    }
-    return 0;
+    return l.fd >= 0 && l.family != 6 && getpeername(l.fd, (struct sockaddr *)&who, &size) == 0 ? ntohl(who.sin_addr.s_addr) : 0;
 }
 // ---- files that travel by themselves: each has a thread, so the program goes on ----
 
@@ -487,10 +462,8 @@ static int travel(void *of) {
     if (close(m->file) != 0 && m->up) end = MOVE_FULL;
     if (end == MOVE_FULL) m->why = CARD_FULL;
     free(m->room);
-    if (m->leave) { link_close(links[c].link); links[c].used = false; }
     thread_check(m->up ? "a file coming in" : "a file going out", low, THREAD_STACK, &most);
-    m->state = end;
-    something = true;
+    finish_move(c, links[c].link, end);
     return 0;
 }
 
@@ -541,12 +514,14 @@ u32 nds_net_wait(void) {
     if (frame - rested > 4) { rested = frame; return 0; }
     while (1) {
         if (something) { something = false; return 1; }
-        struct pollfd p[CONNECTIONS + LISTENERS];
+        struct pollfd p[CONNECTIONS + SOCK_FDS];
         u32 n = 0;
         for (u32 i = 1; i <= CONNECTIONS; i++)
             if (links[i].used && links[i].link.fd >= 0 && links[i].moving.state != MOVES) p[n++] = (struct pollfd){.fd = links[i].link.fd, .events = POLLIN};
-        for (u32 i = 0; i < LISTENERS; i++)
-            if (listeners[i].port) p[n++] = (struct pollfd){.fd = listeners[i].fd, .events = POLLIN};
+        // Preserve the combined wait for TCP listeners, data and completed
+        // transfers. Use std.sys.Poll for a subset or to tell the events apart.
+        for (int fd = 0; fd < SOCK_FDS; fd++)
+            if (sock_fds[fd].stream) p[n++] = (struct pollfd){.fd = fd, .events = POLLIN};
         if (n && poll(p, n, 0) > 0) return 1;
         for (u64 end = nds_micros() + 500; nds_micros() < end;) {
             // A little before the picture ends: a program that is late for it, because another thread works, waits a whole one

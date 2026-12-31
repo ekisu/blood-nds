@@ -83,7 +83,7 @@ test "right moves the hero" {
 | [`nds.SystemClock`](docs/system-clock.md) | Optional `std.sys.Clock` for timers, blocking waits and a console set to UTC |
 | `nds.Camera` | The DSi's two cameras, onto the canvas |
 | `nds.Wifi` | Join saved networks, check the connection and leave |
-| `nds.Net` | HTTP, HTTPS, TCP, TLS and connection management |
+| `nds.Net` | HTTP, HTTPS, TLS and connection IDs |
 | `nds.Transfer` | Background file copies, TCP connections and file transfers |
 | `nds.Sockets` | IPv4 and IPv6 TCP streams and UDP datagrams through `std.sys.Net` |
 | `nds.Log` | Notes and screenshots for you while developing |
@@ -229,6 +229,8 @@ and `accept_nonblocking`. Set the listener itself to non-blocking first;
 to track partial writes. A blocking operation can delay the next frame.
 For name resolution, add [`nds.Dns`](docs/dns.md) to provide `std.sys.Dns`.
 Use `nds.Net` for HTTP and HTTPS.
+See [socket readiness and TCP migration](docs/poll.md) for `nds.Poll`,
+`nds.FramePoll`, `nds.SocketInfo` and handing streams to `nds.Transfer`.
 
 ### Background transfers
 
@@ -259,7 +261,7 @@ priv fn upload(host: str, path: str) -> bool needs { nds.Transfer, nds.Net, nds.
 
 `open_soon` runs DNS lookup and the TCP handshake in the background. The
 timeout starts after lookup. `send_file` and `receive_file` use plain TCP
-connections from `nds.Net` or `open_soon`. `receive_file` runs until the peer
+connections from `attach_socket` or `open_soon`. `receive_file` runs until the peer
 closes. `progress(c)` reports the current job on that connection. Check
 `nds.Net.problem()` on failure, including `Broken` or `Full`. `nds.Net.close(c)`
 cancels a pending job and releases the connection. `nds.Net.wait()` lets the
@@ -288,7 +290,7 @@ With `https = true`, `nds.Net.get` and `post` take `https://` addresses and `nds
 - A request keeps the game waiting: 1 to 2.5 seconds on a DSi, 2 to 5 in an emulated DS. Show a message first.
 - Hosts are checked against Mozilla's trusted roots, as they were when you last updated blood-nds. There is no way to skip the check.
 - The console has no random number generator. The runtime makes keys from microphone noise, and stirs in timing and a seed it keeps in `/_nds/blood-nds.seed`. The first HTTPS call of each run listens for a quarter of a second. If the game is recording, it uses the game's samples instead: don't send that recording to anyone.
-- Without that noise there is no HTTPS: `get`, `post` and `open_secure` fail, and `nds.Net.problem` says `no noise from the microphone to make keys from`. The next call listens again. The seed on the card is not enough, because cards are copied and restored. `http://`, `nds.Net.open` and the Wi-Fi do not need noise.
+- Without that noise there is no HTTPS: `get`, `post` and `open_secure` fail, and `nds.Net.problem` says `no noise from the microphone to make keys from`. The next call listens again. The seed on the card is not enough, because cards are copied and restored. `http://`, plain TCP and Wi-Fi do not need noise.
 - The runtime refuses a microphone that is absent, silent or stuck, or that repeats a short loop. It cannot prove that the rest is good noise. That is fine for scores and public data. Do not trust it with payments or important passwords.
 
 ## Interfaces with `ui`

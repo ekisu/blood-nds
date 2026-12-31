@@ -34,6 +34,10 @@ pub service FakeNetControl {
     fn arrive(connection: u32, data: [u8]);
     /// Everything sent on `connection`.
     fn sent(connection: u32) -> Vec<u8>;
+    /// Set up the remote side of simulated transfers on the fake console.
+    fn listen(port: u32) -> bool;
+    fn stop_listening(port: u32);
+    fn accept_from(port: u32) -> Option<u32>;
     /// Someone at 192.168.0.9 connects to `port`; nothing when the program does not listen there.
     fn knock(port: u32) -> Option<u32>;
     /// The other side closes `connection`.
@@ -48,9 +52,6 @@ pub service FakeNetControl {
     fn answer_join(how: Travel);
     /// From now on, files are sent `bytes` at each [[nds.Transfer.progress]], not all at once.
     fn set_pace(bytes: u32);
-    /// The other side takes only `bytes` more of what [[nds.Net.send_some]] sends on `connection`, until
-    /// this is called again.
-    fn set_takes(connection: u32, bytes: u32);
     /// Whether the program still has `connection` open.
     fn is_open(connection: u32) -> bool;
 }
@@ -469,7 +470,7 @@ pub layer FakeCamera: Camera {
     fn close() {}
 }
 
-priv struct Wire { open: bool, secure: bool, waiting: Vec<u8>, sent: Vec<u8>, port: u32, ended: bool, going: Option<Progress>, into: Option<(str, Place)>, pair: u32, left: Vec<u8>, takes: Option<u32> }
+priv struct Wire { open: bool, secure: bool, waiting: Vec<u8>, sent: Vec<u8>, port: u32, ended: bool, going: Option<Progress>, into: Option<(str, Place)>, pair: u32, left: Vec<u8> }
 priv struct NetState { online: bool, pages: Map<str, Vec<u8>>, statuses: Map<str, u32>, posted: Vec<Vec<u8>>, headers: str, refused: bool, wires: Vec<Wire>, ports: Vec<u32>, calls: Travel, pace: u64, joins: Travel, joining: bool, problem: str }
 
 priv fn fake_page(mut s: NetState, url: str, headers: [Header]) -> Option<Reply> {
@@ -493,7 +494,7 @@ priv fn wire_at(s: NetState, connection: u32) -> Option<u64> {
 
 priv fn fake_wire(mut s: NetState) -> Option<u32> {
     if !s.online { return .None }
-    s.wires.push(Wire { open: true, secure: false, waiting: Vec.new(), sent: Vec.new(), port: 0u32, ended: false, going: .None, into: .None, pair: 0u32, left: Vec.new(), takes: .None })
+    s.wires.push(Wire { open: true, secure: false, waiting: Vec.new(), sent: Vec.new(), port: 0u32, ended: false, going: .None, into: .None, pair: 0u32, left: Vec.new() })
     .Some(s.wires.len().to_u32())
 }
 // The program can open a connection to itself: two wires, each the other side of the other.
@@ -606,13 +607,6 @@ pub layer FakeNet: Wifi, Net, FakeNetControl, FakeLinks needs { Files } {
     fn get_with(url: str, headers: [Header]) -> Option<Reply> { state.with_mutex<NetState, Option<Reply>>(|mut s: NetState| { fake_page(mut s, url, headers) }) }
     fn post(url: str, body: [u8]) -> Option<Reply> { state.with_mutex<NetState, Option<Reply>>(|mut s: NetState| { fake_post(mut s, url, [], body) }) }
     fn post_with(url: str, headers: [Header], body: [u8]) -> Option<Reply> { state.with_mutex<NetState, Option<Reply>>(|mut s: NetState| { fake_post(mut s, url, headers, body) }) }
-    fn open(host: str, port: u32) -> Option<u32> {
-        state.with_mutex<NetState, Option<u32>>(|mut s: NetState| {
-            let c = fake_open(mut s, host, port)
-            s.problem = if c is .None { "the host does not answer" } else { "" }
-            c
-        })
-    }
     fn open_secure(host: str, port: u32) -> Option<u32> {
         let _ = (host.len(), port)
         state.with_mutex<NetState, Option<u32>>(|mut s: NetState| {
@@ -629,18 +623,6 @@ pub layer FakeNet: Wifi, Net, FakeNetControl, FakeLinks needs { Files } {
                 .None => false,
             }
         })
-    }
-    fn send_some(connection: u32, data: [u8]) -> Option<u32> {
-        state.with_mutex<NetState, Option<u32>>(|mut s: NetState| {
-            let .Some(i) = wire_at(s, connection) else { return .None }
-            let n = data.len().to_u32()
-            if s.wires[i].takes is .Some(room) { if n > room { n = room }; s.wires[i].takes = .Some(room - n) }
-            fake_send(mut s, i, data[0..n.to_u64()])
-            .Some(n)
-        })
-    }
-    fn set_takes(connection: u32, bytes: u32) {
-        state.with_mutex<NetState, ()>(|mut s: NetState| { if wire_at(s, connection) is .Some(i) { s.wires[i].takes = .Some(bytes) } })
     }
     fn receive(connection: u32) -> Option<Vec<u8>> {
         state.with_mutex<NetState, Option<Vec<u8>>>(|mut s: NetState| {
@@ -673,7 +655,6 @@ pub layer FakeNet: Wifi, Net, FakeNetControl, FakeLinks needs { Files } {
         })
         for other in others { end_wire(state, other, .Broken) }
     }
-    fn accept() -> Option<u32> { state.with_mutex<NetState, Option<u32>>(|mut s: NetState| { answer_knock(mut s, 0u32) }) }
     fn accept_from(port: u32) -> Option<u32> { state.with_mutex<NetState, Option<u32>>(|mut s: NetState| { answer_knock(mut s, port) }) }
     fn peer(connection: u32) -> str {
         state.with_mutex<NetState, str>(|mut s: NetState| {
@@ -756,6 +737,8 @@ pub layer FakeTransfer: Transfer needs { FakeCard, FakeLinks, Files } {
             }
         })
     }
+    fn attach_socket(move fd: std.os.Fd) -> Result<u32, std.os.Fd> { .Err(move fd) }
+    fn detach_socket(connection: u32) -> Option<std.os.Fd> { let _ = connection; .None }
     fn open_soon(host: str, port: u32, seconds: u32) -> Option<u32> {
         let _ = seconds
         state.with_mutex<NetState, Option<u32>>(|mut s: NetState| {

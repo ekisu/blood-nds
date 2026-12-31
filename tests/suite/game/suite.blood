@@ -571,6 +571,41 @@ priv fn tcp6() -> bool needs { std.sys.Net } fails { std.sys.IoError } {
     }
 }
 
+// Take the stream back from the background dialer and exercise both
+// ownership changes before the first I/O. No transfer ID owns it on exit.
+priv fn head(id: u32) -> bool needs { nds.Frame, nds.Net, nds.Transfer, std.sys.Net } fails { std.sys.IoError } {
+    let .Some(fd) = nds.Transfer.detach_socket(id) else { nds.Net.close(id); return false }
+    let result = nds.Transfer.attach_socket(move fd)
+    let c = match move result {
+        .Ok(value) => value,
+        .Err(back) => { std.sys.Net.close_quiet(move back); return false },
+    }
+    let .Some(stream) = nds.Transfer.detach_socket(c) else { nds.Net.close(c); return false }
+    defer std.sys.Net.close_quiet(move stream)
+    let request = std.bytes.Bytes.with_capacity(64u64)
+    request.push_bytes(b"HEAD / HTTP/1.0\r\nHost: example.com\r\n\r\n")
+    let sent = 0u64
+    let reply = std.bytes.Bytes.with_capacity(5u64)
+    for _ in 0u32..600u32 {
+        if sent < request.len() {
+            match try std.sys.Net.send_from(stream, request, sent) {
+                .Ok(n) => { sent += n },
+                .Err(e) => { if !(e.kind is .WouldBlock) { return false } },
+            }
+        } else {
+            match try std.sys.Net.recv_upto(stream, mut reply, 5u64 - reply.len()) {
+                .Ok(n) => {
+                    if n == 0u64 { return false }
+                    if reply.len() == 5u64 { return reply.view_of() == b"HTTP/" }
+                },
+                .Err(e) => { if !(e.kind is .WouldBlock) { return false } },
+            }
+        }
+        let _ = nds.Frame.next()
+    }
+    false
+}
+
 @inline(never)
 priv fn network() needs { nds.Game, nds.Device, Tally, std.sys.Net } {
     let start = nds.Clock.micros()
@@ -600,14 +635,7 @@ priv fn network() needs { nds.Game, nds.Device, Tally, std.sys.Net } {
             let waited = 0u32
             while waited < 1200u32 && nds.Transfer.progress(c) is .Some(p) && p.state == .Moving { let _ = nds.Frame.next(); waited += 1u32 }
             check("opens in the background", waited > 0u32 && nds.Transfer.progress(c) is .Some(p) && p.state == .Done)
-            let _ = nds.Net.send_some(c, b"HEAD / HTTP/1.0\r\nHost: example.com\r\n\r\n")
-            let got: Vec<u8> = Vec.new()
-            for _ in 0u32..600u32 {
-                match nds.Net.receive(c) { .Some(part) => { for b in part { got.push(b) } }, .None => { break } }
-                let _ = nds.Frame.next()
-            }
-            nds.Net.close(c)
-            check("tcp", got.len() > 12 && got[0..5].to_vec() == b"HTTP/".to_vec())
+            check("tcp", head(c) ?? false)
         }
         .None => check("tcp", false),
     }

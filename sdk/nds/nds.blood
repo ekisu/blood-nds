@@ -544,7 +544,7 @@ pub service Wifi {
     fn address() -> str;
 }
 
-/// Built-in HTTP and TCP. Use [[nds.Wifi]] to join
+/// HTTP, TLS and connection IDs. For plain TCP use [[nds.Sockets]]. Use [[nds.Wifi]] to join
 /// Wi-Fi. HTTPS and [[nds.Net.open_secure]] need `https = true` in the
 /// game's `nds.toml` and the right date on the console.
 pub service Net {
@@ -560,30 +560,18 @@ pub service Net {
     fn post(url: str, body: [u8]) -> Option<Reply>;
     /// The same with headers of your own, under the rules of [[nds.Net.get_with]].
     fn post_with(url: str, headers: [Header], body: [u8]) -> Option<Reply>;
-    /// Open a TCP connection. Up to 7 at once, or 19 with `dsi = true`.
-    fn open(host: str, port: u32) -> Option<u32>;
-    /// The same through TLS, once the host has proved who it is.
+    /// Open a TCP connection through TLS, once the host has proved who it is.
     fn open_secure(host: str, port: u32) -> Option<u32>;
     /// Why the last HTTP request, connection or network transfer failed. Check this after
     /// a failed start or when [[nds.Transfer.progress]] reports `Broken` or `Full`.
     fn problem() -> str;
     /// Send all of it. It waits while the other side takes no more, for up to 10 seconds each time.
     fn send(connection: u32, data: [u8]) -> bool;
-    /// Send what the network takes now, without waiting: how many bytes, maybe 0; `.None` once the
-    /// connection is gone. Keep the rest for a later frame. Through TLS it is [[nds.Net.send]].
-    fn send_some(connection: u32, data: [u8]) -> Option<u32>;
     /// What has arrived, maybe nothing yet; `.None` once the other side has closed.
     fn receive(connection: u32) -> Option<Vec<u8>>;
     /// Close the connection, cancelling any opening or file transfer in [[nds.Transfer]].
     fn close(connection: u32);
-    /// Accept connections on `port`. Up to 4 ports at once, or 8 with `dsi = true`.
-    fn listen(port: u32) -> bool;
-    fn stop_listening(port: u32);
-    /// The next waiting connection, on any port.
-    fn accept() -> Option<u32>;
-    /// The next one on `port`.
-    fn accept_from(port: u32) -> Option<u32>;
-    /// The address of the other side.
+    /// IPv4 peer of a connection ID. For a socket, use [[nds.SocketInfo.peer]].
     fn peer(connection: u32) -> str;
     /// Rest until data arrives, someone knocks or a network job finishes, and return true; or until
     /// just before the next frame, and return false. For answering at once between two frames.
@@ -601,6 +589,13 @@ pub service Transfer {
     fn copied() -> Option<Progress>;
     /// Stop the local copy. What it wrote so far stays at `to`.
     fn stop_copy();
+    /// Move a connected TCP stream from [[nds.Sockets]] into the transfer table.
+    /// Success drops its Poll registrations. Failure gives back the original fd.
+    /// Use only descriptors from this console. FakeDevice always returns the fd.
+    fn attach_socket(move fd: std.os.Fd) -> Result<u32, std.os.Fd>;
+    /// Take a nonblocking stream back into [[nds.Sockets]]. On success the ID
+    /// expires. A busy, closed or TLS connection cannot be detached.
+    fn detach_socket(connection: u32) -> Option<std.os.Fd>;
     /// Resolve the host and open a TCP connection in the background. The time limit of
     /// `seconds` starts after DNS lookup. Until [[nds.Transfer.progress]] reports `Done`,
     /// the only other operation on the connection is [[nds.Net.close]].

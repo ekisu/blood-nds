@@ -100,15 +100,13 @@ pub extern service Shim {
     fn net_leave() = "nds_net_leave";
     fn net_address() -> u32 = "nds_net_address";
     fn net_problem(mut out: [u8]) -> u32 = "nds_net_problem";
-    fn net_open(host: [u8], port: u32, secure: u32) -> u32 = "nds_net_open";
+    fn net_open_secure(host: [u8], port: u32) -> u32 = "nds_net_open_secure";
+    fn net_attach(fd: i32) -> u32 = "nds_net_attach";
+    fn net_detach(connection: u32) -> i32 = "nds_net_detach";
     fn net_open_soon(host: [u8], port: u32, seconds: u32) -> u32 = "nds_net_open_soon";
     fn net_send(connection: u32, data: [u8]) -> u32 = "nds_net_send";
-    fn net_send_some(connection: u32, data: [u8]) -> i32 = "nds_net_send_some";
     fn net_receive(connection: u32, mut out: [u8]) -> i32 = "nds_net_receive";
     fn net_close(connection: u32) = "nds_net_close";
-    fn net_listen(port: u32) -> u32 = "nds_net_listen";
-    fn net_deafen(port: u32) = "nds_net_deafen";
-    fn net_accept(port: u32) -> u32 = "nds_net_accept";
     fn net_peer(connection: u32) -> u32 = "nds_net_peer";
     fn net_travel(connection: u32, path: [u8], start: u32, how: u32) -> u32 = "nds_net_travel";
     fn net_travelled(connection: u32, mut out: [u32]) -> u32 = "nds_net_travelled";
@@ -455,23 +453,14 @@ pub layer HardwareNet: Net needs { Shim } {
         let n = Shim.net_problem(mut room).to_u64()
         std.text.from_utf8_lossy(room[0..n])
     }
-    fn open(host: str, port: u32) -> Option<u32> { some_connection(Shim.net_open(std.bytes.of_str(host), port, 0u32)) }
-    fn open_secure(host: str, port: u32) -> Option<u32> { some_connection(Shim.net_open(std.bytes.of_str(host), port, 1u32)) }
+    fn open_secure(host: str, port: u32) -> Option<u32> { some_connection(Shim.net_open_secure(std.bytes.of_str(host), port)) }
     fn send(connection: u32, data: [u8]) -> bool { Shim.net_send(connection, data) != 0u32 }
-    fn send_some(connection: u32, data: [u8]) -> Option<u32> {
-        let n = Shim.net_send_some(connection, data)
-        if n < 0i32 { .None } else { .Some(n.to_u32()) }
-    }
     fn receive(connection: u32) -> Option<Vec<u8>> {
         let room: [u8; 2048] = [0u8; 2048]
         let n = Shim.net_receive(connection, mut room)
         if n < 0i32 { .None } else { .Some(room[0..n.to_u64()].to_vec()) }
     }
     fn close(connection: u32) { Shim.net_close(connection) }
-    fn listen(port: u32) -> bool { Shim.net_listen(port) != 0u32 }
-    fn stop_listening(port: u32) { Shim.net_deafen(port) }
-    fn accept() -> Option<u32> { some_connection(Shim.net_accept(0u32)) }
-    fn accept_from(port: u32) -> Option<u32> { some_connection(Shim.net_accept(port)) }
     fn peer(connection: u32) -> str { dotted(Shim.net_peer(connection)) }
     fn wait() -> bool { Shim.net_wait() != 0u32 }
 }
@@ -484,6 +473,16 @@ pub layer HardwareTransfer: Transfer needs { Shim } {
         progress_of(state, out[0])
     }
     fn stop_copy() { Shim.file_copy_stop() }
+    fn attach_socket(move fd: std.os.Fd) -> Result<u32, std.os.Fd> {
+        let id = Shim.net_attach(fd.borrow().raw_fd())
+        if id == 0u32 { return .Err(move fd) }
+        let _ = std.os.into_raw(move fd)
+        .Ok(id)
+    }
+    fn detach_socket(connection: u32) -> Option<std.os.Fd> {
+        let raw = Shim.net_detach(connection)
+        if raw < 0i32 { .None } else { .Some(std.os.from_raw(raw)) }
+    }
     fn open_soon(host: str, port: u32, seconds: u32) -> Option<u32> { some_connection(Shim.net_open_soon(std.bytes.of_str(host), port, seconds)) }
     fn send_file(connection: u32, path: str, start: u32) -> bool { Shim.net_travel(connection, std.bytes.of_str(path), start, 0u32) != 0u32 }
     fn receive_file(connection: u32, path: str, place: Place) -> bool {

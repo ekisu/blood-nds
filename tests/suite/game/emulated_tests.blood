@@ -194,6 +194,16 @@ test "sockets cannot open before the game joins Wi-Fi" {
         let foreign = std.os.from_raw(0i32)
         assert (try nds.SocketInfo.peer(foreign)) is .Err(_)
         let _ = std.os.into_raw(move foreign)
+        // Invalid IDs must never turn into an owned descriptor, including
+        // across the signed return value of the emulator protocol.
+        let detached = nds.Transfer.detach_socket(0u32)
+        match move detached {
+            .None => {},
+            .Some(fd) => {
+                std.sys.Net.close_quiet(move fd)
+                assert false
+            },
+        }
         match try std.sys.Net.socket(.V4, .Datagram) {
             .Ok(fd) => { std.sys.Net.close_quiet(move fd); assert false },
             .Err(e) => { assert e.kind == std.sys.io_of(std.os.ENETUNREACH, "").kind },

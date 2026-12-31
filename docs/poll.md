@@ -144,3 +144,55 @@ set a per-frame packet or byte budget. Reuse the event vector.
 On Linux, run `tests/sockets` to exercise the Blood provider and the
 ARM9 socket shim on loopback. For deterministic protocol tests with a
 virtual clock, use `std.sim.NetEnv` and its stores instead.
+
+## Migrating TCP and background transfers
+
+Use `std.sys.Net` through `nds.Sockets` for plain TCP. Resolve hostnames
+with `std.sys.Dns` through `nds.Dns` (a synchronous lookup), or start
+`nds.Transfer.open_soon` for an IPv4 hostname without waiting for DNS.
+The latter returns a connection ID. Check `nds.Transfer.progress` on
+each frame. On `.Done`, take the stream with `detach_socket`; on failure
+or cancellation call `nds.Net.close(id)`.
+
+| Old `nds.Net` operation | With `nds.Sockets` |
+| --- | --- |
+| `open` | `std.sys.Net.connect` with a `SocketAddr` and optional timeout. Use `connect_start` and `connect_finish` for a nonblocking dial by address. |
+| `listen`, `accept`, `accept_from` | Keep each `std.sys.Net.listen` descriptor. Set the listener nonblocking, register it for reads with `std.sys.Poll` and call `std.sys.Net.accept_nonblocking` on the ready listener. |
+| `send_some`, `receive` | Set the stream nonblocking and use `send_from` and `recv_upto`. Retry `.WouldBlock` later. A zero read with a nonzero limit means EOF. |
+| `stop_listening`, `close` on plain TCP | `std.sys.Net.close` or `close_quiet` consumes the descriptor. |
+
+To send or receive a file in the background on a TCP connection, pass
+ownership to the console. The same code works with a connected client
+or an accepted stream, on IPv4 and IPv6:
+
+```blood
+fn upload(move fd: std.os.Fd, path: str) -> Option<u32>
+    needs { std.sys.Net, nds.Transfer, nds.Net } {
+    let result = nds.Transfer.attach_socket(move fd)
+    let id = match move result {
+        .Ok(c) => c,
+        .Err(back) => { std.sys.Net.close_quiet(move back); return .None },
+    }
+    if !nds.Transfer.send_file(id, path, 0u32) {
+        nds.Net.close(id)
+        return .None
+    }
+    .Some(id)
+}
+```
+
+Only attach streams from `nds.Sockets` on the same console. If attachment
+fails, the returned descriptor retains its mode and watches. Success
+removes every watch and puts the stream into blocking mode for the worker.
+Do not use the file or connection during the transfer. `nds.Net.close(id)`
+cancels it. After completion, either close the ID or use
+`nds.Transfer.detach_socket(id)` to get a nonblocking `std.os.Fd`.
+A successful detach invalidates the ID. Register the descriptor again if
+needed. `None` leaves ownership unchanged. Never convert IDs to raw fds.
+
+`nds.Net` still handles HTTP, HTTPS and TLS connections. Its `send`,
+`receive`, `peer` (IPv4) and `close` work with connection IDs. `wait`
+also observes transfer completion and TCP listeners; use `std.sys.Poll`
+to select sockets and identify them by token. TLS connections cannot be
+detached or used for file transfers. `nds.FakeDevice` simulates transfers
+with `FakeNetControl` and never takes ownership of a real descriptor.
