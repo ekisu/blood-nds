@@ -1,0 +1,12 @@
+namespace game
+
+test "a page and its titles come from the same card" {
+    provide { nds.FakeFs } {
+        assert nds.Fs.make_folder("/levels")
+        assert nds.Fs.write("/levels/one.txt", b"Forest\n")
+        let entries = first_page("/levels")
+        assert entries.len() == 1 && title("/levels", entries[0]) == .Some("Forest")
+        assert nds.Fs.remove("/levels/one.txt")
+        assert title("/levels", entries[0]) is .None
+    }
+}

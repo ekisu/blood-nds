@@ -77,7 +77,8 @@ test "right moves the hero" {
 | `nds.Stream` | Sound your program computes |
 | `nds.Mic` | Loudness and samples from the microphone |
 | `nds.Save` | One save of up to 4 KB, as `NAME.sav` on the flashcard |
-| `nds.Files` | Files and folders on the SD card, with sizes, dates and copies in the background, and the game's own at `nitro:/`. One can stay open for quick reads anywhere in it |
+| `nds.Fs` | [Files and folders](docs/files.md) on the card and at `nitro:/`, including open files for quick reads and copies in the background |
+| `nds.Storage` | Free card space, FAT names and timestamps, pixel reads, directory counts and paging |
 | `nds.Memory` | Load a picture, texture or sound ahead of time and keep it |
 | `nds.Clock`, `nds.Machine` | Date, microseconds, battery, user name, DSi speed, stack used |
 | `nds.Camera` | The DSi's two cameras, onto the canvas |
@@ -86,7 +87,7 @@ test "right moves the hero" {
 
 `nds.Keyboard` is a ready-made stylus keyboard, and `nds.inflate` unpacks deflate, the compression of zip, PNG and many protocols. `sdk/nds/nds.blood` documents every call, and `tests/suite` uses them all. `nds.Fake` covers the picture, sound, save and log in tests; put `nds.FakeDevice` inside or around it for the rest.
 
-`examples/breakout` is a complete small game, and `examples/timer` an interface made with `ui`.
+`examples/breakout` is a complete small game, `examples/timer` is an interface made with `ui`, and [examples/files](examples/files/game/main.blood) reads level titles from the ROM.
 
 ## Assets
 
@@ -99,7 +100,7 @@ test "right moves the hero" {
 | `assets/models/ship.obj` | `assets.MODEL_SHIP` | Up to 2,048 triangles |
 | `assets/sounds/jump.wav` | `assets.SOUND_JUMP` | |
 | `assets/music/theme.xm` | `assets.MUSIC_THEME` | MOD, XM, S3M or IT |
-| `assets/files/...` | `nitro:/...` | Anything, read with `nds.Files` while the game runs |
+| `assets/files/...` | `nitro:/...` | Anything, read with `nds.Fs` while the game runs |
 
 The build says what to change when a file does not fit these rules.
 
@@ -108,11 +109,11 @@ The build says what to change when a file does not fit these rules.
 A game with more art than fits in memory, or made of files from elsewhere, keeps pictures in lists of 16-bit pixels: a `nds.Color.solid` for each point, and 0 for a hole. With tiles of 16x16, one after another in a file:
 
 ```blood
-let .Some(file) = nds.Files.open("/tiles.bin") else { return }
+let .Some(file) = nds.Fs.open("/tiles.bin") else { return }
+defer nds.Fs.close(move file)
 let tile: [u16; 256] = [0u16; 256]
-let _ = nds.Files.read_pixels(file, n * 512u32, mut tile)      // tile n, straight from the card
+if nds.Storage.read_pixels(file, n * 512u32, mut tile) != 256u32 { return }
 nds.Canvas.paste(tile, nds.Cut { wide: 16i32, w: 16i32, h: 16i32 }, x, y)
-nds.Files.close(move file)
 ```
 
 A `nds.Cut` picks one picture of a longer list, so tiles that are used often can wait in one sheet. To scroll, put them together with `nds.Pixels.paste` in a list bigger than the screen, and paste the part in view on the canvas.

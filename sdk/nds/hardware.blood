@@ -252,7 +252,7 @@ pub layer HardwareSave: Save needs { Shim } {
     fn write(data: [u8]) -> bool { data.len() <= SAVE_MAX && Shim.save_write(data) != 0u32 }
 }
 
-pub layer HardwareFiles: Files needs { Shim } {
+pub layer HardwareFs: Fs needs { Shim } {
     fn size(path: str) -> Option<u64> {
         let out: [u32; 2] = [0u32; 2]
         if Shim.file_about(std.bytes.of_str(path), mut out) == 1u32 { .Some(out[0].to_u64()) } else { .None }
@@ -274,7 +274,6 @@ pub layer HardwareFiles: Files needs { Shim } {
         if id == 0u32 { .None } else { .Some(Opened { id }) }
     }
     fn read_at(file: Opened, start: u32, mut out: [u8]) -> u32 { Shim.file_at(file.id, start, mut out) }
-    fn read_pixels(file: Opened, start: u32, mut out: [u16]) -> u32 { Shim.file_pixels(file.id, start, mut out) }
     fn close(move file: Opened) {
         let Opened { id } = move file
         Shim.file_close(id)
@@ -294,6 +293,25 @@ pub layer HardwareFiles: Files needs { Shim } {
         }
         found
     }
+    fn about(path: str) -> Option<Entry> {
+        let out: [u32; 2] = [0u32; 2]
+        let what = Shim.file_about(std.bytes.of_str(path), mut out)
+        if what == 0u32 { return .None }
+        .Some(Entry { name: last_name(path), folder: what == 2u32, size: out[0], changed: time_of_fat(out[1]) })
+    }
+    fn rename(from: str, to: str) -> bool { Shim.file_rename(std.bytes.of_str(from), std.bytes.of_str(to)) != 0u32 }
+    fn copy(from: str, to: str) -> bool { Shim.file_copy(std.bytes.of_str(from), std.bytes.of_str(to)) != 0u32 }
+    fn copied() -> Option<Progress> {
+        let out: [u32; 1] = [0u32]
+        let state = Shim.file_copied(mut out)
+        progress_of(state, out[0])
+    }
+    fn stop_copy() { Shim.file_copy_stop() }
+}
+
+pub layer HardwareStorage: Storage needs { Shim } {
+    fn read_pixels(file: Opened, start: u32, mut out: [u16]) -> u32 { Shim.file_pixels(file.id, start, mut out) }
+    fn count(path: str) -> u32 { Shim.file_count(std.bytes.of_str(path)) }
     fn start_list(path: str) -> Option<u32> { let n = Shim.list_start(std.bytes.of_str(path)); if n == 0u32 { .None } else { .Some(n) } }
     fn list_on(list: u32, most: u32) -> Option<Vec<Entry>> {
         let found: Vec<Entry> = Vec.new()
@@ -312,23 +330,8 @@ pub layer HardwareFiles: Files needs { Shim } {
         let n = Shim.file_short_name(std.bytes.of_str(path), mut room).to_u64()
         if n == 0 { .None } else { .Some(std.text.from_utf8_lossy(room[0..n])) }
     }
-    fn about(path: str) -> Option<Entry> {
-        let out: [u32; 2] = [0u32; 2]
-        let what = Shim.file_about(std.bytes.of_str(path), mut out)
-        if what == 0u32 { return .None }
-        .Some(Entry { name: last_name(path), folder: what == 2u32, size: out[0], changed: time_of_fat(out[1]) })
-    }
-    fn rename(from: str, to: str) -> bool { Shim.file_rename(std.bytes.of_str(from), std.bytes.of_str(to)) != 0u32 }
-    fn copy(from: str, to: str) -> bool { Shim.file_copy(std.bytes.of_str(from), std.bytes.of_str(to)) != 0u32 }
-    fn copied() -> Option<Progress> {
-        let out: [u32; 1] = [0u32]
-        let state = Shim.file_copied(mut out)
-        progress_of(state, out[0])
-    }
-    fn stop_copy() { Shim.file_copy_stop() }
-    fn count(path: str) -> u32 { Shim.file_count(std.bytes.of_str(path)) }
-    fn room() -> Option<u64> { let n = Shim.file_room(); if n == 18446744073709551615 { .None } else { .Some(n) } }
     fn set_changed(path: str, time: Time) -> bool { Shim.file_date(std.bytes.of_str(path), fat_of_time(time)) != 0u32 }
+    fn room() -> Option<u64> { let n = Shim.file_room(); if n == 18446744073709551615 { .None } else { .Some(n) } }
 }
 
 priv fn entry_in(room: [u8; 264], n: u32) -> Entry {
@@ -473,5 +476,5 @@ pub layer HardwareNet: Net needs { Shim } {
 /// The console itself: `provide { nds.Console } { .. }` in `main`.
 pub layer Console = {
     Shim, HardwareVideo, HardwareLayer, HardwareCanvas, HardwarePixels, HardwareSurface, HardwareSpace, HardwareSound, HardwareStream,
-    HardwareMic, HardwareSave, HardwareFiles, HardwareMachine, HardwareMemory, HardwareCamera, HardwareNet
+    HardwareMic, HardwareSave, HardwareFs, HardwareStorage, HardwareMachine, HardwareMemory, HardwareCamera, HardwareNet
 }

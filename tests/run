@@ -116,7 +116,14 @@ namespace game
 /// A test with a doc comment and a multiline declaration.
 test "a sum"
 { let n = 2u32; assert twice(n) == 4u32 }
-test "an emulated DS" { provide { nds.Console.Emulated } { assert nds.Console.EmulatedControl.pixel(.Top, 0u32, 0u32) == nds.Color { r: 0u32, g: 0u32, b: 0u32 } && twice(1u32) == 2u32 } }
+test "an emulated DS" {
+    provide { nds.Console.Emulated } {
+        assert nds.Console.EmulatedControl.pixel(.Top, 0u32, 0u32) == nds.Color { r: 0u32, g: 0u32, b: 0u32 } && twice(1u32) == 2u32
+        // The emulated card belongs to this test. Its contents do not depend on the host filesystem.
+        assert nds.Fs.make_folder("/cache") && nds.Fs.write("/cache/a", b"x")
+        assert nds.Storage.count("/cache") == 1u32 && nds.Fs.size("/cache/a") == .Some(1)
+    }
+}
 END
 silent "did not run" "$tool" test
 says "cached=[1-9]" env BLOOD_NDS_HOME="$other_kit" "$tool" test
@@ -395,6 +402,11 @@ echo "== self-test on the DS"; cd "$root/tests/selftest"; "$tool" test; "$tool" 
 # Blood's own check of UTF-8 takes 75 KB on ARM; the one of tools/llvm/rewrite.blood, not 1.
 size=$((16#$(llvm-nm -S build/rom/build/blood.o | awk '/std\.validate_utf8_slow\$/ { print $2 }')))
 ((size > 0 && size < 1024)) || { echo "the check of UTF-8 takes $size bytes" >&2; exit 1; }
+echo "== a page of level titles from NitroFS"; cd "$root/examples/files"
+"$tool" test
+"$tool" emu run 5
+grep -Fxq 'Forest' build/emu/out.log
+grep -Fxq 'Lost island' build/emu/out.log
 echo "== a ROM in many parts on the card"; cd "$root/tests/parts"; "$tool" emu run 600
 echo "== a program played by scripts"; cd "$root/tests/play"
 "$tool" emu run 60 scenes.txt; [ "$(ls build/emu/frame-*.png | wc -l)" = 5 ]
@@ -412,8 +424,8 @@ cat > game/selftest.blood <<'END'
 namespace selftest
 pub fn main() -> u8 {
     provide { nds.Console } {
-        let wrote = nds.Files.write("/here.txt", b"hello")
-        if wrote && nds.Files.read("sd:/here.txt") == .Some(b"hello".to_vec()) { 0u8 } else { 1u8 }
+        let wrote = nds.Fs.write("/here.txt", b"hello")
+        if wrote && nds.Fs.read("sd:/here.txt") == .Some(b"hello".to_vec()) { 0u8 } else { 1u8 }
     }
 }
 END
@@ -427,10 +439,10 @@ namespace game
 pub fn main() -> u8 {
     provide { nds.Console } {
         nds.Log.line("a DSi: ${nds.Machine.is_dsi()}")
-        if nds.Files.read_part("nitro:/mine", 0u32, 9u32) != std.bytes.of_str("rom") { return 1u8 }
-        if nds.Files.read_part("/in/it", 0u32, 9u32) != std.bytes.of_str("card") { return 1u8 }
-        if nds.Files.read_part("/in/extra", 0u32, 9u32) == std.bytes.of_str("one") {
-            if !nds.Files.write("/in/it", b"changed") { return 1u8 }
+        if nds.Fs.read_part("nitro:/mine", 0u32, 9u32) != std.bytes.of_str("rom") { return 1u8 }
+        if nds.Fs.read_part("/in/it", 0u32, 9u32) != std.bytes.of_str("card") { return 1u8 }
+        if nds.Fs.read_part("/in/extra", 0u32, 9u32) == std.bytes.of_str("one") {
+            if !nds.Fs.write("/in/it", b"changed") { return 1u8 }
             nds.Log.line("changed")
         }
         0u8
@@ -454,7 +466,7 @@ fn far(x: i32, y: i32) -> i32 {
         x * 268435456i32
 }
 pub fn main() -> u8 {
-    provide { nds.Console } { if far(nds.Files.list("/").len().to_i32() + 8i32, 1i32) == 0i32 { 0u8 } else { 1u8 } }
+    provide { nds.Console } { if far(nds.Fs.list("/").len().to_i32() + 8i32, 1i32) == 0i32 { 0u8 } else { 1u8 } }
 }
 END
 mkdir -p "$tmp/crash-card/crash"

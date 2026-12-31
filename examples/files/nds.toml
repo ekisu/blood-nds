@@ -1,0 +1,5 @@
+name = "files"
+title = "Level titles"
+author = "blood-nds example"
+entry = "game.main"
+heap_kb = 512

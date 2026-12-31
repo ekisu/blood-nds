@@ -112,6 +112,7 @@ fn callers(doc: std.json.Doc, targets: Vec<str>, bindings: Set<str>, all: Map<st
 fn emulated(root: str, paths: Vec<str>, all: Map<str, str>) -> Option<Vec<str>> needs { std.sys.Fs, std.sys.Process } {
     let bindings = foreign(root, paths) ?? return .None
     let targets: Vec<str> = [CONSOLE]
+    // nds.Fs and nds.Storage use the emulated card. Keep std.sys.SystemFs in this check for host reads.
     for layer in ["SystemFs", "SystemProcess", "SystemEnv", "Net.Live", "Clock.Live", "Unix.Live", "Dns.Live",
         "Poll.Live", "Signals.Live", "SystemStdio", "Tty.Live", "Random.Live", "TlsRoots.Live"] {
         targets.push("std.sys.$layer")

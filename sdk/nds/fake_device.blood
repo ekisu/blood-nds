@@ -19,7 +19,7 @@ pub service FakeMicControl {
     /// Make the microphone hear `samples`.
     fn hear(samples: [i16]);
 }
-pub service FakeFilesControl {
+pub service FakeStorageControl {
     /// Make the card hold this many bytes, with what is on it. What does not fit is cut.
     fn set_room(bytes: u64);
 }
@@ -229,7 +229,8 @@ priv fn moved(path: str, from: str, to: str) -> str {
 @inline(never)
 priv fn new_files() -> std.sync.Shared<std.sync.Mutex<FilesState>> { std.sync.Shared.new_mutex<FilesState>(FilesState { files: Map.new(), folders: Vec.new(), dates: Map.new(), room: .None, copy: .None, lists: Map.new(), last_list: 0u32, written: 0u32, open: Vec.filled<str>(OPEN_FILES, "") }) }
 
-pub layer FakeFiles: Files, FakeFilesControl {
+/// One in-memory card for [[nds.Fs]] and [[nds.Storage]]. Both use the same open slots and directory entries.
+pub layer FakeFs: Fs, Storage, FakeStorageControl {
     let state: std.sync.Shared<std.sync.Mutex<FilesState>> = new_files()
     fn size(path: str) -> Option<u64> {
         state.with_mutex<FilesState, Option<u64>>(|mut s: FilesState| { match s.files.get_cloned(path) { .Some(d) => .Some(d.len()), .None => .None } })
@@ -571,23 +572,23 @@ priv fn other_side_closed(state: std.sync.Shared<std.sync.Mutex<NetState>>, conn
         }
     })
 }
-priv fn end_wire(state: std.sync.Shared<std.sync.Mutex<NetState>>, connection: u32, how: Travel) needs { Files } {
+priv fn end_wire(state: std.sync.Shared<std.sync.Mutex<NetState>>, connection: u32, how: Travel) needs { Fs } {
     let .Some((path, data)) = other_side_closed(state, connection, how) else { return }
-    if Files.append(path, data) { return }
+    if Fs.append(path, data) { return }
     state.with_mutex<NetState, ()>(|mut s: NetState| {
         if wire_at(s, connection) is .Some(i) { s.wires[i].going = .Some(Progress { bytes: data.len().to_u32(), state: .Full }) }
     })
 }
 
 // A layer with state can use another service only through functions such as these.
-priv fn rest_of_file(path: str, start: u32) -> Option<Vec<u8>> needs { Files } {
-    let .Some(data) = Files.read(path) else { return .None }
+priv fn rest_of_file(path: str, start: u32) -> Option<Vec<u8>> needs { Fs } {
+    let .Some(data) = Fs.read(path) else { return .None }
     if start.to_u64() > data.len() { .None } else { .Some(data[start.to_u64()..data.len()].to_vec()) }
 }
-priv fn make_place(path: str, place: Place) -> bool needs { Files } {
-    let old: Vec<u8> = Files.read(path) ?? Vec.new()
+priv fn make_place(path: str, place: Place) -> bool needs { Fs } {
+    let old: Vec<u8> = Fs.read(path) ?? Vec.new()
     let kept = match place { .New => 0, .From(at) => at.to_u64(), .End => old.len() }
-    kept <= old.len() && Files.write(path, old[0..kept])
+    kept <= old.len() && Fs.write(path, old[0..kept])
 }
 
 @inline(never)
@@ -597,8 +598,8 @@ priv fn new_net() -> std.sync.Shared<std.sync.Mutex<NetState>> {
     })
 }
 
-/// Files that travel come from and go to [[nds.Files]].
-pub layer FakeNet: Net, FakeNetControl needs { Files } {
+/// Files that travel come from and go to [[nds.Fs]].
+pub layer FakeNet: Net, FakeNetControl needs { Fs } {
     let state: std.sync.Shared<std.sync.Mutex<NetState>> = new_net()
     fn connect(seconds: u32) -> bool {
         let _ = seconds
@@ -848,4 +849,4 @@ pub layer FakeMemory: Memory {
 }
 
 /// Everything beyond [[nds.Fake]].
-pub layer FakeDevice = { FakeCanvas, FakePixels, FakeSurface, FakeFiles, FakeMachine, FakeMemory, FakeStream, FakeMic, FakeCamera, FakeNet }
+pub layer FakeDevice = { FakeCanvas, FakePixels, FakeSurface, FakeFs, FakeMachine, FakeMemory, FakeStream, FakeMic, FakeCamera, FakeNet }

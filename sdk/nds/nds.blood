@@ -369,13 +369,14 @@ pub fn last_name(path: str) -> str {
     last
 }
 
-/// A file that stays open, from [[nds.Files.open]]. Forgetting to close it, or using it later, does not
+/// A file that stays open, from [[nds.Fs.open]]. Forgetting to close it, or using it later, does not
 /// compile. Use [[nds.Opened.read_exact_into]] to read a complete record into a reusable byte buffer.
 pub linear struct Opened { priv id: u32 }
 
-/// Files on the SD card, by paths such as `/music/list.txt`, and the ones the game carries: what is
-/// in `assets/files` is read-only at `nitro:/`.
-pub service Files {
+/// File and folder operations on the card and the read-only files the game
+/// carries in `assets/files` at `nitro:/`. Use [[nds.Storage]] for card space,
+/// FAT names and dates, paged listings and pixel reads.
+pub service Fs {
     /// The size in bytes, or nothing when `path` is not a file.
     fn size(path: str) -> Option<u64>;
     fn read(path: str) -> Option<Vec<u8>>;
@@ -383,11 +384,8 @@ pub service Files {
     fn read_part(path: str, start: u32, count: u32) -> Vec<u8>;
     /// Keep a file open for many quick reads. Up to 8 at once; do not change or remove it meanwhile.
     fn open(path: str) -> Option<Opened>;
-    /// Fill `out` from byte `start` on, and return how many bytes there were: fewer at the file's end.
+    /// Fill `out` from byte `start` on, and return how many bytes there were: fewer at EOF or on error.
     fn read_at(file: Opened, start: u32, mut out: [u8]) -> u32;
-    /// The same for whole pixels and other 16-bit numbers, low byte first. `start` is still in bytes, and the
-    /// answer counts numbers.
-    fn read_pixels(file: Opened, start: u32, mut out: [u16]) -> u32;
     fn close(move file: Opened);
     /// Whether the file now holds `data` and nothing else.
     fn write(path: str, data: [u8]) -> bool;
@@ -395,11 +393,32 @@ pub service Files {
     /// Remove a file or an empty folder.
     fn remove(path: str) -> bool;
     fn make_folder(path: str) -> bool;
+    /// All entries at once. For large folders see [[nds.Storage.start_list]].
     fn list(path: str) -> Vec<Entry>;
-    /// How many files and folders a folder has. Faster than [[nds.Files.list]].
+    /// What is at `path`, or nothing.
+    fn about(path: str) -> Option<Entry>;
+    /// Give a file or folder another path on the card. A name in use is not replaced, and a folder
+    /// does not go inside itself.
+    fn rename(from: str, to: str) -> bool;
+    /// Copy a file while the program does other things. It says no when `to` exists or another copy
+    /// is going. Ask [[nds.Fs.copied]] when it is done, and leave both files alone until then.
+    fn copy(from: str, to: str) -> bool;
+    /// How the last copy is doing.
+    fn copied() -> Option<Progress>;
+    /// End the copy that is going. What it wrote so far stays at `to`.
+    fn stop_copy();
+}
+
+/// Card and ROM operations for games that need more than [[nds.Fs]].
+/// Use both services from the same console or [[nds.FakeFs]].
+pub service Storage {
+    /// Read whole 16-bit values, low byte first, from a file opened with [[nds.Fs.open]].
+    /// `start` is in bytes. The result counts values. Close the file with [[nds.Fs.close]].
+    fn read_pixels(file: Opened, start: u32, mut out: [u16]) -> u32;
+    /// How many files and folders a folder has. Faster than [[nds.Fs.list]].
     fn count(path: str) -> u32;
     /// Begin to read a folder in pieces, as thousands of files take longer than a frame. The answer is a
-    /// number for [[nds.Files.list_on]], or nothing when there is no such folder.
+    /// number for [[nds.Storage.list_on]], or nothing when there is no such folder.
     fn start_list(path: str) -> Option<u32>;
     /// The next files and folders, up to `most`. Fewer than that were the last ones, and the list is over.
     /// Nothing means that it is not open any more: only 23 are at once, and the oldest leaves for a new one.
@@ -409,19 +428,8 @@ pub service Files {
     /// The short name by which FAT also finds what is at `path`, such as `LONGNA~1.TXT`. Nothing when there
     /// is no file, or no other name.
     fn short_name(path: str) -> Option<str>;
-    /// What is at `path`, or nothing.
-    fn about(path: str) -> Option<Entry>;
-    /// Give a file or folder another path on the card. A name in use is not replaced, and a folder
-    /// does not go inside itself.
-    fn rename(from: str, to: str) -> bool;
+    /// Set the modification time on the card. FAT stores seconds in pairs.
     fn set_changed(path: str, time: Time) -> bool;
-    /// Copy a file while the program does other things. It says no when `to` exists or another copy
-    /// is going. Ask [[nds.Files.copied]] when it is done, and leave both files alone until then.
-    fn copy(from: str, to: str) -> bool;
-    /// How the last copy is doing.
-    fn copied() -> Option<Progress>;
-    /// End the copy that is going. What it wrote so far stays at `to`.
-    fn stop_copy();
     /// The free bytes of the card. Some cards have to be counted first, for up to a few seconds and in
     /// the background: ask again while the answer is nothing.
     fn room() -> Option<u64>;
@@ -589,7 +597,7 @@ pub service Net {
     fn accept_from(port: u32) -> Option<u32>;
     /// The address of the other side.
     fn peer(connection: u32) -> str;
-    /// Send a file of [[nds.Files]] from byte `start` on while the program does other things: the
+    /// Send a file of [[nds.Fs]] from byte `start` on while the program does other things: the
     /// fastest way. Ask [[nds.Net.progress]] when it is done, and leave the connection and the file
     /// alone until then; closing the connection stops it. Not through TLS.
     fn send_file(connection: u32, path: str, start: u32) -> bool;
@@ -614,4 +622,4 @@ pub service Log {
 /// What most games use.
 pub bundle Game = { Frame, Video, Layer, Text, Sound, Audio, Save, Log }
 /// The console beyond the screen, the controls and the sound.
-pub bundle Device = { Clock, Files, Machine, Memory, Stream, Mic, Camera, Net }
+pub bundle Device = { Clock, Fs, Storage, Machine, Memory, Stream, Mic, Camera, Net }

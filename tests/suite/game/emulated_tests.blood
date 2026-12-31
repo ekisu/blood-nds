@@ -130,21 +130,23 @@ test "a file in more parts than its table holds stays readable" {
         for i in 0u32..520u32 {
             part[0] = i.to_u8()
             part[1] = (i >> 8u32).to_u8()
-            assert nds.Files.append("/parts", part) && nds.Files.append("/between", part)
+            assert nds.Fs.append("/parts", part) && nds.Fs.append("/between", part)
         }
-        let .Some(f) = nds.Files.open("/parts") else { assert false; return }
+        let .Some(f) = nds.Fs.open("/parts") else { assert false; return }
         let two: [u8; 2] = [0u8; 2]
         for i in [100u32, 515u32, 100u32, 510u32, 511u32, 519u32, 0u32] {
-            assert nds.Files.read_at(f, i * 32768u32, mut two) == 2u32
+            assert nds.Fs.read_at(f, i * 32768u32, mut two) == 2u32
             assert two == [i.to_u8(), (i >> 8u32).to_u8()]
         }
+        let pixel: [u16; 1] = [0u16]
+        assert nds.Storage.read_pixels(f, 519u32 * 32768u32, mut pixel) == 1u32 && pixel[0] == 519u16
         // Cross both the fragment table limit and one emulated call's 256 KiB reply.
         let bytes = std.bytes.Bytes.with_capacity(262146)
         assert f.read_exact_into(511 * 32768, 262146, mut bytes)
         assert bytes.view_of()[0..2] == b"\xff\x01" && bytes.view_of()[262144..262146] == b"\x07\x02"
         bytes.clear()
         assert !f.read_exact_into(512 * 32768, 262146, mut bytes) && bytes.is_empty()
-        nds.Files.close(move f)
+        nds.Fs.close(move f)
     }
 }
 

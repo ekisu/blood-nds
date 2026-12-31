@@ -42,7 +42,7 @@ bool card_ready(void);
 u32 *thread_paint(u32 size);
 void thread_check(const char *name, const u32 *low, u32 size, u32 *most);
 u32 frame_count(void); // screens drawn by the console, not by the program
-int file_open(const char *path, u32 len, int how); // as open(), with a path of nds.Files
+int file_open(const char *path, u32 len, int how); // as open(), with a path of nds.Fs
 u32 file_seek(int fd, u32 at, int how); // as lseek(), up to 4 GB
 enum { MOVES = 1, MOVED, MOVE_BROKE, MOVE_FULL }; // nds.Travel: how something in the background is doing
 #define CARD_FULL "the card is full, or refused the file"

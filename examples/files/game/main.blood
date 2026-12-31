@@ -1,0 +1,33 @@
+/// Show up to eight level titles from small text files in the ROM.
+namespace game
+
+priv fn first_page(folder: str) -> Vec<nds.Entry> needs { nds.Storage } {
+    let list = nds.Storage.start_list(folder) ?? return Vec.new()
+    defer nds.Storage.stop_list(list)
+    nds.Storage.list_on(list, 8u32) ?? Vec.new()
+}
+
+priv fn title(folder: str, entry: nds.Entry) -> Option<str> needs { nds.Fs } {
+    if entry.folder || entry.size > 32u32 { return .None }
+    let .Some(file) = nds.Fs.open("$folder/${entry.name}") else { return .None }
+    defer nds.Fs.close(move file)
+    let text = std.bytes.Bytes.with_capacity(32)
+    if !file.read_exact_into(0, entry.size.to_u64(), mut text) { return .None }
+    .Some(std.text.from_utf8_lossy(text.view_of()).trim())
+}
+
+pub fn main() -> u8 {
+    provide { nds.Console } {
+        let folder = "nitro:/levels"
+        let row = 0u32
+        for entry in first_page(folder) {
+            let name = title(folder, entry) ?? continue
+            nds.Text.print(row, 0u32, name)
+            nds.Log.line(name)
+            row += 1u32
+        }
+        if row == 0u32 { return 1u8 }
+        for _ in 0..120 { let _ = nds.Frame.next() }
+    }
+    0u8
+}

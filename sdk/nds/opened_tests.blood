@@ -1,14 +1,14 @@
 namespace nds
 
 test "exact reads agree with MemFs on complete ranges and discard a short prefix" {
-    provide { FakeFiles, std.sys.MemFs } {
+    provide { FakeFs, std.sys.MemFs } {
         let path = "/café"
-        assert Files.write(path, b"0123456789")
+        assert Fs.write(path, b"0123456789")
         std.sys.Fs.write_atomic(path, b"0123456789")?
         let fd = std.sys.Fs.open(path, .Read)?
         defer std.sys.Fs.close_quiet(move fd)
-        let .Some(f) = Files.open(path) else { assert false; return }
-        defer Files.close(move f)
+        let .Some(f) = Fs.open(path) else { assert false; return }
+        defer Fs.close(move f)
 
         let out = std.bytes.Bytes.with_capacity(32)
         out.push_byte(42u8)
@@ -30,10 +30,10 @@ test "exact reads agree with MemFs on complete ranges and discard a short prefix
 }
 
 test "exact reads reject wide offsets and insufficient space before narrowing or growing" {
-    provide { FakeFiles } {
-        assert Files.write("/pack", b"abcd")
-        let .Some(f) = Files.open("/pack") else { assert false; return }
-        defer Files.close(move f)
+    provide { FakeFs } {
+        assert Fs.write("/pack", b"abcd")
+        let .Some(f) = Fs.open("/pack") else { assert false; return }
+        defer Fs.close(move f)
         let out = std.bytes.Bytes.with_capacity(4)
         let cap = out.cap()
         out.resize(cap - 2, 1u8)
@@ -48,12 +48,12 @@ test "exact reads reject wide offsets and insufficient space before narrowing or
 }
 
 test "exact reads roll back earlier chunks when the last one is short" {
-    provide { FakeFiles } {
+    provide { FakeFs } {
         let data = Vec.filled<u8>(262146, 9u8)
         data[262144] = 8u8
-        assert Files.write("/pack", data)
-        let .Some(f) = Files.open("/pack") else { assert false; return }
-        defer Files.close(move f)
+        assert Fs.write("/pack", data)
+        let .Some(f) = Fs.open("/pack") else { assert false; return }
+        defer Fs.close(move f)
         let out = std.bytes.Bytes.with_capacity(262148)
         out.push_byte(1u8)
         assert !f.read_exact_into(0, 262147, mut out) && out.view_of() == b"\x01"
@@ -62,11 +62,11 @@ test "exact reads roll back earlier chunks when the last one is short" {
     }
 }
 
-test "MemFs replaces an existing name while Files refuses it" {
-    provide { FakeFiles, std.sys.MemFs } {
-        assert Files.write("/src", b"new") && Files.write("/dst", b"old")
-        assert !Files.rename("/src", "/dst")
-        assert Files.read("/src") == .Some(b"new".to_vec()) && Files.read("/dst") == .Some(b"old".to_vec())
+test "MemFs replaces an existing name while nds.Fs refuses it" {
+    provide { FakeFs, std.sys.MemFs } {
+        assert Fs.write("/src", b"new") && Fs.write("/dst", b"old")
+        assert !Fs.rename("/src", "/dst")
+        assert Fs.read("/src") == .Some(b"new".to_vec()) && Fs.read("/dst") == .Some(b"old".to_vec())
 
         std.sys.Fs.write_atomic("/src", b"new")?
         std.sys.Fs.write_atomic("/dst", b"old")?
@@ -75,5 +75,26 @@ test "MemFs replaces an existing name while Files refuses it" {
         std.sys.Fs.rename("/src", "/dst")?
         assert std.sys.Fs.read("/dst")? == b"new".to_vec()
         assert std.sys.Fs.read_exact_at(old, 0, 3)? == b"old".to_vec()
+    }
+}
+
+priv fn first_pixel(file: Opened) -> Option<u16> needs { Storage } {
+    let out: [u16; 1] = [0u16]
+    if Storage.read_pixels(file, 0u32, mut out) == 1u32 { .Some(out[0]) } else { .None }
+}
+
+test "Fs and Storage share one fake card and one open file" {
+    provide { FakeFs } {
+        FakeStorageControl.set_room(8)
+        assert Fs.make_folder("/tiles") && Fs.write("/tiles/a", b"\x34\x12x")
+        assert Storage.room() == .Some(5) && Storage.count("/tiles") == 1u32
+        let .Some(list) = Storage.start_list("/tiles") else { assert false; return }
+        assert Storage.list_on(list, 2u32) == .Some(Fs.list("/tiles"))
+        assert Storage.list_on(list, 2u32) is .None
+        let .Some(file) = Fs.open("/tiles/a") else { assert false; return }
+        defer Fs.close(move file)
+        assert first_pixel(file) == .Some(0x1234u16)
+        let bytes = std.bytes.Bytes.with_capacity(3)
+        assert file.read_exact_into(0, 3, mut bytes) && bytes.view_of() == b"\x34\x12x"
     }
 }

@@ -5,6 +5,7 @@ test "raw host access always requires a fresh test" {
     assert scan("provide { std.sys.EnvSys }") is .None
     assert scan("ffi: Ffi { c_sources: [] }") is .None
     assert scan("pub extern service Read {}") == .Some(true)
+    assert scan("needs { nds.Fs, nds.Storage }") == .Some(false)
     assert scan("use std.sys.SystemFs") == .Some(false)
 }
 

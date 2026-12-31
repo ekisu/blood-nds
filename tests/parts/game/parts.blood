@@ -12,7 +12,7 @@ priv fn put(mut at: [u8], start: u64, value: u32) {
 }
 
 /// The least a ROM needs for `nitro:/big`: where its table of names and its table of files are, and those.
-priv fn write_rom() -> bool needs { nds.Files } {
+priv fn write_rom() -> bool needs { nds.Fs } {
     let part: Vec<u8> = Vec.filled<u8>(CLUSTER.to_u64(), 0u8)
     for i in 0u32..BLOCKS + 2u32 {
         for k in 0u64..520u64 { part[k] = 0u8 }
@@ -33,7 +33,7 @@ priv fn write_rom() -> bool needs { nds.Files } {
             put(mut part, 0, i - 2u32)
         }
         // Taking turns with another file leaves this one with a part for each piece.
-        if !nds.Files.append("/rom.nds", part) || !nds.Files.append("/between", part) { return false }
+        if !nds.Fs.append("/rom.nds", part) || !nds.Fs.append("/between", part) { return false }
     }
     true
 }
@@ -41,22 +41,22 @@ priv fn write_rom() -> bool needs { nds.Files } {
 priv fn name(block: u32) -> [u8; 4] { [(block & 255u32).to_u8(), (block >> 8u32).to_u8(), 0u8, 0u8] }
 
 /// How many blocks read wrong, each with the file opened again.
-priv fn wrong_parts() -> u32 needs { nds.Files } {
+priv fn wrong_parts() -> u32 needs { nds.Fs } {
     let wrong = 0u32
-    for i in 0u32..BLOCKS { if nds.Files.read_part("nitro:/big", i * CLUSTER, 4u32) != name(i) { wrong += 1u32 } }
+    for i in 0u32..BLOCKS { if nds.Fs.read_part("nitro:/big", i * CLUSTER, 4u32) != name(i) { wrong += 1u32 } }
     wrong
 }
 
 /// The same in one open file and from its end, so every read goes back.
-priv fn wrong_backwards() -> u32 needs { nds.Files } {
-    let .Some(f) = nds.Files.open("nitro:/big") else { return BLOCKS }
+priv fn wrong_backwards() -> u32 needs { nds.Fs } {
+    let .Some(f) = nds.Fs.open("nitro:/big") else { return BLOCKS }
     let wrong = 0u32
     let got: [u8; 4] = [0u8; 4]
     for k in 1u32..=BLOCKS {
         got[0] = 255u8
-        if nds.Files.read_at(f, (BLOCKS - k) * CLUSTER, mut got) != 4u32 || got != name(BLOCKS - k) { wrong += 1u32 }
+        if nds.Fs.read_at(f, (BLOCKS - k) * CLUSTER, mut got) != 4u32 || got != name(BLOCKS - k) { wrong += 1u32 }
     }
-    nds.Files.close(move f)
+    nds.Fs.close(move f)
     wrong
 }
 
