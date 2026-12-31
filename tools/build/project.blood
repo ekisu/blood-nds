@@ -1,0 +1,53 @@
+namespace nds_build
+
+pub struct Project {
+    pub root: str,
+    pub config: Config,
+}
+
+pub fn project() -> Project needs { std.sys.Fs } fails { std.sys.IoError, nds_host.Error } {
+    let root = nds_host.resolve(".")?
+    while !nds_host.is_file("$root/nds.toml") {
+        let up = std.path.parent(root) ?? ""
+        if up == "" || up == root { fail nds_host.error("no nds.toml here or above; start with: blood-nds new DIR") }
+        root = up
+    }
+    let text = nds_host.read_text("$root/nds.toml")?
+    let config = parse_config(text, std.path.file_name(root) ?? "")?
+    Project { root, config }
+}
+
+/// Keep the generated flake a literal Nix string, including for URLs with query parameters.
+pub fn flake_url(url: str) -> str {
+    url.replace("\\", "\\\\").replace("\"", "\\\"").replace("$${", "\\$${")
+}
+
+pub fn new_game(home: str, path: str, url: str)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio }
+    fails { std.sys.IoError, nds_host.Error } {
+    if std.sys.Fs.exists(path)? { fail nds_host.error("$path already exists") }
+    let slug = std.path.file_name(path) ?? ""
+    if !valid_name(slug) { fail nds_host.error("name the folder with 1 to 24 of a-z 0-9 _ -") }
+    let parent = std.path.parent(path) ?? ""
+    if parent != "" { std.sys.Fs.make_dir_all(parent)? }
+    std.sys.Fs.create_dir(path)?
+    nds_host.copy_tree("$home/template", path)?
+    std.sys.Fs.rename("$path/gitignore", "$path/.gitignore")?
+    std.sys.Fs.rename("$path/envrc", "$path/.envrc")?
+    for leaf in ["nds.toml", "flake.nix"] {
+        let file = "$path/$leaf"
+        let content = nds_host.read_text(file)?.replace("@NAME@", slug).replace("@BLOOD_NDS_URL@", flake_url(url))
+        std.sys.Fs.write_atomic(file, content)?
+    }
+    // Flakes see only files Git knows about.
+    if std.sys.which("git", .BinaryOnly) is .Some(git) {
+        nds_host.run(nds_host.command(path, git, ["init", "-q", "-b", "main"]))?
+        nds_host.run(nds_host.command(path, git, ["add", "-A"]))?
+    }
+    nds_host.say("created $path\nnext: cd $path && nix develop, then blood-nds run")?
+}
+
+pub fn clean(root: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.remove_tree("$root/build")?
+    std.sys.Fs.remove_tree("$root/.nds")?
+}

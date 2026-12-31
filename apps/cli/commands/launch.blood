@@ -1,0 +1,31 @@
+/// A controller writes to stdin and signals the emulator by PID. On POSIX, execve
+/// keeps that PID. GNU env can also change to the game's folder before the exec.
+namespace blood_nds
+
+fn launch(cmd: std.sys.Command)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys }
+    fails { nds_host.Error, std.sys.IoError } {
+    let argv: Vec<str> = []
+    if !std.os.windows() && nds_host.resolve(".")? != cmd.cwd {
+        let env = std.sys.which("env", .BinaryOnly) ?? fail nds_host.error("cannot find env on PATH")
+        argv.push(env)
+        argv.push("-C")
+        argv.push(cmd.cwd.clone())
+    }
+    argv.push(cmd.program.clone())
+    for arg in cmd.args { argv.push(arg.clone()) }
+    if std.os.windows() {
+        let raw: Vec<std.bytes.Bytes> = []
+        for word in argv { raw.push(std.bytes.Bytes.from_vec(std.bytes.of_str(word))) }
+        let opts = std.sys.SpawnOptions {
+            stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true,
+        }
+        let child = std.sys.RawCommand.new(move raw)
+        child.in_dir(cmd.cwd)
+        nds_host.require_success(nds_host.exit_code(std.sys.run_raw_inherit(child, opts)?))?
+    } else {
+        try { std.sys.exec_replace(argv[0], argv, std.sys.Env.snapshot())? } catch {
+            std.os.Errno { code } => fail nds_host.error("cannot start ${cmd.program}: errno $code"),
+        }
+    }
+}

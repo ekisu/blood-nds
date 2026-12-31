@@ -128,11 +128,11 @@ An emulated DS at 67 MHz takes:
 | 64 tiles of 512 bytes from a card, with the file open | 7.8 ms, and 27 with `read_part` |
 | 4 KB out of `nds.inflate`, from 1.4 KB | 4.4 ms |
 
-`cd tests/suite && ../../apps/cli/blood-nds emu run` measures them again. A DSi's processor is twice as fast and has a cache, but its card is a real one, so measure there what matters.
+`cd tests/suite && ../../build/blood-nds emu run` measures them again. A DSi's processor is twice as fast and has a cache, but its card is a real one, so measure there what matters.
 
 ## Settings
 
-`nds.toml` takes `name`, `title`, `author`, `entry`, `heap_kb` (up to 3072), `test_heap_kb` (the heap in the ROM of `test --rom`, the same as `heap_kb` unless given), `stack_kb` (see [Limits](#limits)), `dsi`, `https`, `ui` and `crash_log` (see [On a real DS](#on-a-real-ds)). With `dsi = true` the game opens only on a DSi, runs at 134 MHz and may use up to 12288 KB. Without it the game runs on every model, and `nds.Machine.is_dsi` tells them apart.
+`nds.toml` is read as TOML. Quote string values and use `true` or `false` for switches. It takes `name`, `title`, `author`, `entry`, `heap_kb` (up to 3072), `test_heap_kb` (the heap in the ROM of `test --rom`, the same as `heap_kb` unless given), `stack_kb` (see [Limits](#limits)), `dsi`, `https`, `ui` and `crash_log` (see [On a real DS](#on-a-real-ds)). With `dsi = true` the game opens only on a DSi, runs at 134 MHz and may use up to 12288 KB. Without it the game runs on every model, and `nds.Machine.is_dsi` tells them apart.
 
 ### HTTP headers
 
@@ -378,7 +378,17 @@ The lab has no password. Anyone on your network can read ROMs and results in `/l
 
 ## How it works
 
-In a checkout, run `apps/cli/blood-nds` from the game's directory. The Nix package installs the same command as `blood-nds`. [Repository layout](AGENTS.md) describes the applications, SDK and host tools.
+The `blood-nds` executable is a Blood package in `apps/cli/`. The workspace at the repository root contains the CLI and the host tools. The SDK, examples and games build independently. See [Repository layout](AGENTS.md).
+
+To run the checkout, enter `nix develop .#dev`, then:
+
+```sh
+BLOOD_PKG_CACHE="$BLOOD_NDS_HOST_DEPS" blood test --offline
+BLOOD_PKG_CACHE="$BLOOD_NDS_HOST_DEPS" blood build blood_nds.main --release --offline -o build/blood-nds
+(cd examples/breakout && ../../build/blood-nds check)
+```
+
+The development shell supplies the locked host packages. Outside it, run `blood pkg fetch` at the root once and omit `BLOOD_PKG_CACHE`. Keep the executable in `build/` so it can find the SDK and template, or set `BLOOD_NDS_HOME` to the checkout. The Nix package installs the command as `blood-nds` and sets that path for you.
 
 Blood has no 32-bit ARM target. It does have wasm32, whose LLVM IR already has 32-bit pointers. `tools/llvm/lower` rewrites the wasm parts of that IR for ARM; no WebAssembly is involved. `blood-nds-split` links the program, drops unused code and divides large programs into parts. LLVM compiles them in parallel. After an edit, only the parts that changed need compiling again. The C in `sdk/runtime/` boots the console and implements the services over libnds, Maxmod and DSWifi; what a game does not use is left out of its ROM.
 
@@ -388,11 +398,11 @@ All your games share `$XDG_CACHE_HOME/blood-nds` (by default `~/.cache/blood-nds
 
 Blood 0.0.26 keeps each workspace in `$BLOOD_CACHE_DIR/v1/ws/<key>/f43/`. The cache defaults to `$XDG_CACHE_HOME/blood` or `~/.cache/blood`. Locked packages live in `v1/pkgs/`. Removing a worktree leaves its stores behind. With Blood stopped, check the `physical_path` in each `v1/ws/<key>/origin` and delete only the key directories for that worktree, including its ROM test workspaces under `build/`. For a temporary checkout you can set `BLOOD_CACHE_DIR` to a fresh absolute directory and delete that directory afterwards. Old project-local `.blood/` stores can be removed once you stop using the old compiler.
 
-The rewrite edits text the compiler prints, so blood-nds accepts one Blood version. To move to a new one, change it in `apps/cli/blood-nds`, `flake.nix` and every `workspace.blood`, refresh `examples/timer/package.lock` with `blood pkg lock` after `blood-nds sync`, check the rewrites and function names against `build/ir/`, then run `tests/run`.
+The rewrite edits text the compiler prints, so blood-nds accepts one Blood version. To move to a new one, change it in `tools/build/toolchain.blood`, `flake.nix` and every `workspace.blood`, update the root `package.lock` and `hostDeps.outputHash` in the flake, refresh `examples/timer/package.lock` with `blood pkg lock` after `blood-nds sync`, check the rewrites and function names against `build/ir/`, then run `tests/run`.
 
 ## Tests
 
-`nix develop .#dev --command tests/run` tests the `nds` package, the examples and a new game, on this computer and in ROMs. `tests/selftest` does the same text, 64-bit, float and heap work on both and compares the results. `tests/script` tests the scripts of `emu run` and `lab play`, and `tests/play` is a program for them to play. `tests/lab` tests the computer's side of the lab against a made-up one, in a network namespace where no console can be reached. `tests/tcp` runs the console's TCP over made-up networks that lose, delay or hold packets; `tests/tcp all` compares its clock with lwIP's own. `tests/lab-emu` runs the lab app on an emulated DSi and sends it files, also with the card full and as power cuts leave it; `tests/lab-emu 50` does it with one of 50 MB. `tests/suite` then uses every service, checks that `nds.Fake` and `nds.Console.Emulated` keep the same rules, and `tests/suite/against-dsi` compares its pictures and times with those a real DSi left in `tests/suite/dsi`. For what an emulator lacks, such as WPA2, cameras and the microphone, run it on a DSi: `cd tests/suite && ../../apps/cli/blood-nds lab run HOST`. It plays sounds and listens for them, so leave the volume up.
+`nix develop .#dev --command tests/run` builds and tests the CLI, then tests the `nds` package, the examples and a new game, on this computer and in ROMs. `tests/selftest` does the same text, 64-bit, float and heap work on both and compares the results. `tests/script` tests the scripts of `emu run` and `lab play`, and `tests/play` is a program for them to play. `tests/lab` tests the computer's side of the lab against a made-up one, in a network namespace where no console can be reached. `tests/tcp` runs the console's TCP over made-up networks that lose, delay or hold packets; `tests/tcp all` compares its clock with lwIP's own. `tests/lab-emu` runs the lab app on an emulated DSi and sends it files, also with the card full and as power cuts leave it; `tests/lab-emu 50` does it with one of 50 MB. `tests/suite` then uses every service, checks that `nds.Fake` and `nds.Console.Emulated` keep the same rules, and `tests/suite/against-dsi` compares its pictures and times with those a real DSi left in `tests/suite/dsi`. For what an emulator lacks, such as WPA2, cameras and the microphone, run it on a DSi: `cd tests/suite && ../../build/blood-nds lab run HOST`. It plays sounds and listens for them, so leave the volume up.
 
 ## License
 

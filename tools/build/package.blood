@@ -1,0 +1,10 @@
+Package {
+    name: "nds_build"
+    caps: []
+    deps: [
+        Dep { name: "nds_host", caps: [] }
+        Dep { name: "nds_assets", caps: [] }
+        Dep { name: "nds_llvm", caps: [] }
+        Dep { name: "toml", source: .Blood, caps: [] }
+    ]
+}

@@ -1,0 +1,41 @@
+/// Run the game's test blocks as ARM code, one emulated console per test.
+namespace nds_testing
+
+priv fn keys(home: str, root: str, common: str) -> str
+    needs { std.sys.Process } fails { nds_host.Error, std.sys.IoError } {
+    nds_host.capture(nds_host.command(root, "perl", ["$home/tools/testing/kept", "keys", common.clone()]))?
+}
+
+pub fn rom(home: str, p: nds_build.Project, only: Option<str>)
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env }
+    fails { nds_host.Error, std.sys.IoError } {
+    let emu = nds_emulator.executable()?
+    let root = p.root
+    let runner = "$home/tools/testing/romtests"
+    let out = if only is .Some(_) { "build/rom-k" } else { "build/rom" }
+    let make = nds_host.command(root, "perl", [runner.clone(), "make", p.config.entry.clone(), out.clone()])
+    if only is .Some(filter) { make.args.push(filter.clone()) }
+    nds_host.run(make)?
+    let dir = "$root/$out"
+    for name in ["keys.tsv", "passed"] {
+        if std.sys.Fs.exists("$dir/$name")? { std.sys.Fs.remove("$dir/$name")? }
+    }
+    let common = ""
+    if only is .None && nds_host.env("BLOOD_NO_VERDICT_CACHE") == "" {
+        nds_build.need_blood(root)?
+        nds_build.sync(home, p)?
+        common = nds_host.capture(kept(home, root, "common")?)?.trim_end()
+        nds_host.put("$dir/keys.tsv", keys(home, root, common)?)?
+        if nds_host.status(nds_host.command(root, "perl", [runner.clone(), "kept", out.clone()]))? == 0 { return }
+    }
+    let tests = nds_build.Project { root: dir.clone(), config: p.config.clone() }
+    let image = nds_build.build(home, tests, .Tests)?
+    let result = nds_host.status(nds_host.command(root, "perl", [runner.clone(), "run", emu.clone(), "$out/$image", out.clone()]))?
+    // Publish only tests whose inputs still match, even when another test failed.
+    if common != "" && nds_host.is_file("$dir/passed")
+        && common == nds_host.capture(kept(home, root, "common")?)?.trim_end()
+        && keys(home, root, common)? == nds_host.read_text("$dir/keys.tsv")? {
+        nds_host.run(nds_host.command(root, "perl", [runner.clone(), "save", out.clone()]))?
+    }
+    nds_host.require_success(result)?
+}

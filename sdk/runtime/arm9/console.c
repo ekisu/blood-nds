@@ -22,7 +22,7 @@ int blood_main(int argc, char **argv, char **envp) {
         while (!*go) cothread_yield_irq(IRQ_VCOUNT);
         const u32 *next = calls->queue, *end = next + calls->words;
         while (next < end) switch (*next++) {
-#include "calls.inc" // generated from nds.Shim by tools/build/calls
+#include "calls.inc" // generated from nds.Shim by tools/build/calls.blood
         default: stop("this ROM and the nds package differ", "");
         }
         calls->pressed = nds_pressed();

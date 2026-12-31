@@ -1,0 +1,13 @@
+Workspace {
+    members: [
+        "apps/cli"
+        "tools/host"
+        "tools/build"
+        "tools/assets"
+        "tools/llvm"
+        "tools/testing"
+        "tools/emulator"
+        "tools/lab"
+    ]
+    toolchain: "0.0.26"
+}

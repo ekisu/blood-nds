@@ -1,0 +1,7 @@
+Package {
+    name: "nds_llvm"
+    caps: []
+    deps: [
+        Dep { name: "nds_host", caps: [] }
+    ]
+}

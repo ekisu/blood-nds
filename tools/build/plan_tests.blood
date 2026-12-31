@@ -1,0 +1,19 @@
+namespace nds_build
+
+test "ROM tests have their own heap and never write the game's crash log" {
+    let c = parse_config("test_heap_kb = 512\ncrash_log = '/log.txt'", "demo")?
+    let h = header(c, .Tests, "ignored", "", false)
+    assert h == "#define NDS_HEAP_KB 512\n#define NDS_SAVE_NAME \"tests\"\n#define NDS_DSI false\n#define NDS_EMU\n"
+    assert header(c, .Game, "abc", "", false).contains("#define NDS_BUILD \"abc\"")
+}
+
+test "lab, emulated, and playback ROMs use distinct names and flags" {
+    let c = parse_config("ui = true\ndsi = true\nauthor = 'me'", "demo")?
+    assert banner(c) == "demo;me"
+    let play = header(c, .Lab { seconds: "60", play: true }, "", "", false)
+    assert play.contains("demo-play") && play.ends_with("#define NDS_LAB_SECONDS 60\n#define NDS_PLAY\n")
+    assert rom_name(c, .Lab { seconds: "5", play: false }) == "demo-lab"
+    let emu = header(c, .Emulated, "", "30", false)
+    assert emu.contains("demo-emu") && emu.contains("#define NDS_STACK_KB 64")
+    assert emu.ends_with("#define NDS_LAB_SECONDS 30\n#define NDS_EMU\n")
+}

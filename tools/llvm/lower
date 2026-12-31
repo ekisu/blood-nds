@@ -4,7 +4,7 @@
 #
 # Blood has no 32-bit ARM target. Its wasm32 IR already has 32-bit pointers and the C ABI, so only
 # the target lines, the page allocator, thread-locals and the program's edges need changing.
-# This edits text the compiler prints: it is tied to the Blood version in apps/cli/blood-nds.
+# This edits text the compiler prints: it is tied to the Blood version in tools/build/toolchain.blood.
 set -euo pipefail
 # Both build/blood.sum and the shared verdicts depend on the programs that made blood.o.
 ld=$WONDERFUL_TOOLCHAIN/toolchain/gcc-arm-none-eabi/bin/arm-none-eabi-ld

@@ -1,0 +1,41 @@
+namespace blood_nds
+
+test "new accepts the flake reference on either side of the folder" {
+    let a = parse(["new", "--from", "path:my kit", "my game/demo"])?
+    assert a is .New { dir, source } && dir == "my game/demo" && source == .Some("path:my kit")
+    let b = parse(["new", "demo", "--from", "github:example/kit"])?
+    assert b is .New { source, .. } && source == .Some("github:example/kit")
+}
+
+test "Lab flags can be interleaved with the paths" {
+    let cmd = parse(["lab", "send", "--mkdir", "my file", "/save/data", "--check", "dsi"])?
+    assert cmd is .Lab { action: .Send { file, path, host, mkdir, check, replace } }
+        && file == "my file" && path == "/save/data" && host == .Some("dsi") && mkdir && check && !replace
+}
+
+test "commands and subcommands reject extra arguments" {
+    let bad: Vec<Vec<str>> = [["check", "extra"], ["emu", "live"], ["lab", "build", "--bad"], ["test", "--rom", "-k"]]
+    for words in bad {
+        assert (try parse(words)) is .Err(_)
+    }
+}
+
+test "an emulator time is optional before the path" {
+    assert timed(.None, .None)? == ("60", .None)
+    assert timed(.Some("touch keys.txt"), .None)? == ("60", .Some("touch keys.txt"))
+    assert timed(.Some("600"), .Some("more files"))? == ("600", .Some("more files"))
+    assert (try timed(.Some("bad"), .Some("extra"))) is .Err(_)
+}
+
+test "lab run takes a host or a timeout first" {
+    assert lab_time(.Some("120"), .None)? == ("", "120")
+    assert lab_time(.Some("dsi"), .None)? == ("dsi", "60")
+    assert lab_time(.Some("192.0.2.1"), .Some("15"))? == ("192.0.2.1", "15")
+    assert (try lab_time(.Some("10000"), .None)) is .Err(_)
+    assert (try lab_time(.Some("30"), .Some("40"))) is .Err(_)
+}
+
+test "the ROM test filter stays one word" {
+    let cmd = parse(["test", "--rom", "-k", "hero follows"])?
+    assert cmd is .Test { rom, filter } && rom && filter == .Some("hero follows")
+}

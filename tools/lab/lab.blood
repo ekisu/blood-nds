@@ -1,0 +1,56 @@
+/// Operations on a DSi running an FTP server or the Lab app.
+namespace nds_lab
+
+pub fn send_rom(project: nds_build.Project, rom: str, host: str, folder: str)
+    needs { std.sys.Process } fails { nds_host.Error, std.sys.IoError } {
+    let dir = folder.strip_prefix("/") ?? folder.clone()
+    if dir != "" && !dir.ends_with("/") { dir.push("/") }
+    nds_host.run(nds_host.command(project.root, "curl", ["-fsS", "--connect-timeout", "10", "-T", rom.clone(), "ftp://$host/$dir"]))?
+}
+
+pub fn install(home: str, host: str, update: bool)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process }
+    fails { nds_host.Error, std.sys.IoError } {
+    nds_build.need_blocksds()?
+    nds_build.need_wifi("the lab")?
+    let tmp = std.r#test.TempDir.with_prefix("blood-nds-lab")?
+    defer std.r#test.TempDir.close_quiet(move tmp)
+    let dir = tmp.path()
+    nds_build.link(home, dir, .Lab)?
+    if update {
+        nds_host.run(nds_host.command(".", "perl", ["$home/tools/lab/client", "update", host.clone(), "$dir/lab.nds"]))?
+    } else {
+        nds_host.run(nds_host.command(dir, "curl", ["-fsS", "--connect-timeout", "10", "--ftp-create-dirs",
+            "-T", "lab.nds", "ftp://$host/lab/lab.nds"]))?
+        nds_host.say("sent   /lab/lab.nds: open it on the DSi and leave it open")?
+    }
+}
+
+pub struct Transfer {
+    pub host: str,
+    pub file: str,
+    pub path: str,
+    pub mkdir: bool,
+    pub replace: bool,
+    pub check: bool,
+}
+
+pub fn send(home: str, request: Transfer)
+    needs { std.sys.Process } fails { nds_host.Error, std.sys.IoError } {
+    let args: Vec<str> = ["$home/tools/lab/client", "send", request.host.clone(), request.file.clone(), request.path.clone()]
+    if request.mkdir { args.push("--mkdir") }
+    if request.replace { args.push("--replace") }
+    if request.check { args.push("--check") }
+    nds_host.run(nds_host.command(".", "perl", args))?
+}
+
+pub fn run(home: str, p: nds_build.Project, host: str, seconds: str, script: Option<str>)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process }
+    fails { nds_host.Error, std.sys.IoError } {
+    let play = script is .Some(_)
+    let rom = nds_build.build(home, p, .Lab { seconds: seconds.clone(), play })?
+    let verb = if play { "play" } else { "run" }
+    let args: Vec<str> = ["$home/tools/lab/client", verb, host.clone(), rom, "build/lab", seconds.clone()]
+    if script is .Some(path) { args.push(path.clone()) }
+    nds_host.run(nds_host.command(p.root, "perl", args))?
+}

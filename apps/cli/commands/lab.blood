@@ -1,0 +1,41 @@
+namespace blood_nds
+
+fn lab_time(first: Option<str>, second: Option<str>) -> (str, str) fails { nds_host.Error } {
+    let host = first.clone() ?? ""
+    let seconds = second.clone() ?? "60"
+    if digits(host) {
+        if second is .Some(_) { fail nds_host.error("usage: blood-nds lab run [HOST] [SECONDS]") }
+        seconds = host.clone()
+        host = ""
+    }
+    if seconds.len > 4 || !digits(seconds) {
+        fail nds_host.error("SECONDS is how long the game may go without a frame")
+    }
+    (host, seconds)
+}
+
+fn lab(home: str, action: Lab)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio }
+    fails { std.sys.IoError, nds_host.Error } {
+    match action {
+        .Install { host } => nds_lab.install(home, host, false)?,
+        .Update { host } => nds_lab.install(home, host ?? "", true)?,
+        .Build { play } => {
+            let _ = nds_build.build(home, nds_build.project()?, .Lab { seconds: "60", play })?
+        },
+        .Run { host, seconds } => {
+            let (address, limit) = lab_time(host, seconds)?
+            nds_lab.run(home, nds_build.project()?, address, limit, .None)?
+        },
+        .Play { first, script } => {
+            let host = if script is .Some(_) { first.clone() } else { "" }
+            let path = script_path(script ?? first)?
+            nds_lab.run(home, nds_build.project()?, host, "60", .Some(path))?
+        },
+        .Send { file, path, host, mkdir, replace, check } => {
+            nds_lab.send(home, nds_lab.Transfer {
+                host: host.clone() ?? "", file: file.clone(), path: path.clone(), mkdir, replace, check,
+            })?
+        },
+    }
+}

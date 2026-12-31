@@ -1,0 +1,7 @@
+Package {
+    name: "nds_emulator"
+    caps: []
+    deps: [
+        Dep { name: "nds_host", caps: [] }
+    ]
+}

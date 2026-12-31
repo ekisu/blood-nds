@@ -1,0 +1,5 @@
+Package {
+    name: "nds_assets"
+    caps: []
+    deps: [Dep { name: "nds_host", caps: [] }]
+}

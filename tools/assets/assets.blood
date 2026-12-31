@@ -1,0 +1,6 @@
+namespace nds_assets
+
+pub fn generate(home: str, root: str)
+    needs { std.sys.Process } fails { std.sys.IoError, nds_host.Error } {
+    nds_host.run(nds_host.command(root, "perl", ["$home/tools/assets/generate", "assets", ".nds/assets", "build/gen"]))?
+}
