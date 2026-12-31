@@ -537,17 +537,17 @@ pub enum Travel {
 /// networks; a DSi also WPA2. HTTPS and [[nds.Net.open_secure]] need `https = true` in the game's
 /// `nds.toml`, and the right date on the console.
 pub service Net {
-    /// Try the saved networks for up to `seconds`.
+    /// Try the saved networks for up to `seconds`. Either an IPv4 or IPv6 address is enough.
     fn connect(seconds: u32) -> bool;
     /// The same while the program does other things. [[nds.Net.online]] says when it worked, and
     /// [[nds.Net.joining]] whether it is still trying.
     fn join(seconds: u32);
     fn joining() -> bool;
     /// Whether the network still answers. After a loss it takes up to 40 seconds of frames to say so;
-    /// [[nds.Net.connect]] then joins again.
+    /// [[nds.Net.connect]] then joins again. IPv6-only links track association and address loss only.
     fn online() -> bool;
     fn leave();
-    /// This console's address, such as `192.168.0.7`, or an empty text.
+    /// This console's IPv4 address, such as `192.168.0.7`, or an empty text on IPv6-only links.
     fn address() -> str;
     /// Fetch an `http://` or `https://` address. Waits for the whole answer; redirects are not
     /// followed. On `.None`, [[nds.Net.problem]] says why.

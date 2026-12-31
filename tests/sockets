@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run the game's Blood layer and the ARM9 socket code on Linux loopback.
+# Run the game's std.sys.Net layer and ARM9 socket code against Linux loopback.
 # No radio: the connection is already up and the kernel replaces lwIP.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -7,21 +7,24 @@ tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 cd "$tmp"
 cp "$root"/sdk/nds/*.blood .
 rm -f *_tests.blood
-cp "$root/tests/udp-tests.blood" udp_tests.blood
+cp "$root/tests/socket-tests.blood" socket_tests.blood
+cp "$root/sdk/runtime/arm9/sockets.h" .
 cat > emulated.c <<'C'
 #include <arpa/inet.h>
 #include <errno.h>
+#include <netinet/tcp.h>
+#include <poll.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
+#include <sys/uio.h>
 #include <unistd.h>
 
 typedef uint8_t u8;
 typedef uint32_t u32;
-static bool online(void) { return true; }
+static bool sock_online(void) { return true; }
+#include "sockets.h"
 C
-sed -n '/^\/\/ ---- nonblocking IPv4 datagrams/,/^bool ready_to(/ { /^bool ready_to(/!p; }' \
-    "$root/sdk/runtime/arm9/net.c" >> emulated.c
-blood test --offline
+blood test --offline --timeout 15

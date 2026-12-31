@@ -180,8 +180,8 @@ test "a second console starts fresh" {
     }
 }
 
-test "UDP cannot open a socket before the game joins Wi-Fi" {
-    provide { nds.Console.Emulated, nds.Udp } {
+test "sockets cannot open before the game joins Wi-Fi" {
+    provide { nds.Console.Emulated, nds.Sockets } {
         match try std.sys.Net.socket(.V4, .Datagram) {
             .Ok(fd) => { std.sys.Net.close_quiet(move fd); assert false },
             .Err(e) => { assert e.kind == std.sys.io_of(std.os.ENETUNREACH, "").kind },

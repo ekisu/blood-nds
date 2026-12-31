@@ -550,10 +550,24 @@ priv fn udp() -> bool needs { std.sys.Net } fails { std.sys.IoError } {
     defer std.sys.Net.close_quiet(move fd)
     std.sys.Net.set_nonblocking(fd, true)?
     if std.sys.Net.local_port(fd)? == 0u16 { return false }
-    let data = std.bytes.Bytes.with_capacity(8u64)
+    let data = std.bytes.Bytes.with_capacity(25u64)
     match try std.sys.Net.recv_from(fd, mut data, 1u64) {
         .Err(e) => e.kind is .WouldBlock && data.len() == 0u64,
         .Ok(_) => false,
+    }
+}
+
+/// Open a passive socket without waiting for another machine to call.
+priv fn tcp6() -> bool needs { std.sys.Net } fails { std.sys.IoError } {
+    let any = std.sys.Ipv6Addr { hi: 0u64, lo: 0u64 }
+    let options = std.sys.ListenOptions { v6_only: .Some(true), backlog: 1 }
+    let listener = std.sys.Net.listen(.V6 { ip: any, port: 0u16 }, options)?
+    defer std.sys.Net.close_quiet(move listener)
+    if std.sys.Net.local_port(listener)? == 0u16 { return false }
+    std.sys.Net.set_nonblocking(listener, true)?
+    match try std.sys.Net.accept_nonblocking(listener) {
+        .Err(e) => e.kind is .WouldBlock,
+        .Ok(fd) => { std.sys.Net.close_quiet(move fd); false },
     }
 }
 
@@ -565,6 +579,7 @@ priv fn network() needs { nds.Game, nds.Device, Tally, std.sys.Net } {
     nds.Log.line("us to connect ${nds.Clock.micros() - start}")
     if !on { return }
     check("udp", udp() ?? false)
+    check("tcp6", tcp6() ?? false)
     match nds.Net.get("http://example.com/") {
         .Some(r) => { check("http", r.status == 200u32 && r.body.len() > 100); nds.Log.line("body ${r.body.len()}") }
         .None => check("http", false),
@@ -600,7 +615,7 @@ priv fn network() needs { nds.Game, nds.Device, Tally, std.sys.Net } {
 
 /// Its big parts stay out of its frame, or `stack` has no room to go deep.
 pub fn main() -> u8 {
-    provide { nds.Console, nds.Udp, Misses, Mix } {
+    provide { nds.Console, nds.Sockets, Misses, Mix } {
         let mixed: [u16; 3] = [0u16; 3]
         let sum = Mix.mix([1u16, 2u16, 3u16, 4u16], mut mixed)
         check("own C", mixed[2] == 23129u16 && sum == 69388u32)

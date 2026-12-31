@@ -1,0 +1,136 @@
+namespace nds
+
+priv fn datagrams(addr: std.sys.SocketAddr) needs { std.sys.Net } fails { std.sys.IoError } {
+    let receiver = std.sys.bind_udp(addr)?
+    defer std.sys.Net.close_quiet(move receiver)
+    let sender = std.sys.bind_udp(addr)?
+    defer std.sys.Net.close_quiet(move sender)
+    let here = addr.with_port(std.sys.Net.local_port(receiver)?)
+    let peer = addr.with_port(std.sys.Net.local_port(sender)?)
+    assert here != peer
+    std.sys.Net.set_nonblocking(receiver, true)?
+
+    let data = std.bytes.Bytes.with_capacity(48u64)
+    data.push_bytes(b"old")
+    match try std.sys.Net.recv_from(receiver, mut data, 3u64) {
+        .Ok(_) => { assert false },
+        .Err(e) => { assert e.kind is .WouldBlock },
+    }
+    assert data.view_of() == b"old"
+    assert std.sys.Net.send_to(sender, here, b"abc")? == 3u64
+    let packet = std.sys.Net.recv_from(receiver, mut data, 3u64)?
+    assert packet.addr == peer && packet.len == 3u64
+    assert data.view_of() == b"oldabc"
+
+    // The oversized packet is consumed but its prefix cannot leak into the buffer.
+    assert std.sys.Net.send_to(sender, here, b"xyz")? == 3u64
+    match try std.sys.Net.recv_from(receiver, mut data, 2u64) {
+        .Ok(_) => { assert false },
+        .Err(e) => { assert e.kind == std.sys.io_of(std.os.EMSGSIZE, "").kind },
+    }
+    assert data.view_of() == b"oldabc"
+    data.clear()
+    assert std.sys.Net.send_to(sender, here, b"")? == 0u64
+    let empty = std.sys.Net.recv_from(receiver, mut data, 0u64)?
+    assert empty.addr == peer && empty.len == 0u64 && data.len() == 0u64
+
+    // A connected datagram socket also uses the ordinary send/recv calls.
+    let connected = std.sys.dial_udp(here)?
+    defer std.sys.Net.close_quiet(move connected)
+    std.sys.Net.send(connected, b"hello")?
+    let another = std.sys.Net.recv_from(receiver, mut data, 5u64)?
+    assert another.addr.port() == std.sys.Net.local_port(connected)?
+    assert data.view_of() == b"hello"
+    assert std.sys.Net.send_to(receiver, another.addr, b"ok")? == 2u64
+    data.clear()
+    assert std.sys.Net.recv_upto(connected, mut data, 2u64)? == 2u64
+    assert data.view_of() == b"ok"
+    assert std.sys.Net.send_vectored2(connected, b"one", b" packet")? == 10u64
+    data.clear()
+    let whole = std.sys.Net.recv_from(receiver, mut data, 10u64)?
+    assert whole.addr == another.addr && data.view_of() == b"one packet"
+}
+
+priv fn streams(addr: std.sys.SocketAddr) needs { std.sys.Net } fails { std.sys.IoError } {
+    let opts = std.sys.ListenOptions { reuse_addr: false, backlog: 2 }
+    let listener = std.sys.Net.listen(addr, opts)?
+    defer std.sys.Net.close_quiet(move listener)
+    let here = addr.with_port(std.sys.Net.local_port(listener)?)
+    std.sys.Net.set_nonblocking(listener, true)?
+    match try std.sys.Net.accept(listener) {
+        .Ok(fd) => { std.sys.Net.close_quiet(move fd); assert false },
+        .Err(e) => { assert e.kind is .WouldBlock },
+    }
+    std.sys.Net.set_nonblocking(listener, false)?
+
+    let client = std.sys.Net.connect(here, .Some(std.os.Timespec { sec: 2i64, nsec: 0i64 }))?
+    defer std.sys.Net.close_quiet(move client)
+    let server = std.sys.Net.accept_nonblocking(listener)?
+    defer std.sys.Net.close_quiet(move server)
+    let data = std.bytes.Bytes.with_capacity(32u64)
+    match try std.sys.Net.recv_upto(server, mut data, 1u64) {
+        .Ok(_) => { assert false },
+        .Err(e) => { assert e.kind is .WouldBlock },
+    }
+    std.sys.Net.set_nonblocking(server, false)?
+    data.push_bytes(b"ab")
+    assert std.sys.Net.send_from(client, data, 2u64)? == 0u64
+    assert std.sys.Net.send_from(client, data, 1u64)? == 1u64
+    std.sys.Net.send(client, b"cd")?
+    assert std.sys.Net.send_vectored2(client, b"e", b"f")? == 2u64
+    std.sys.Net.shutdown_write(client)?
+    assert std.sys.Net.recv_upto(server, mut data, 0u64)? == 0u64
+    while std.sys.Net.recv_upto(server, mut data, 2u64)? != 0u64 {}
+    assert data.view_of() == b"abbcdef"
+    std.sys.Net.send(server, b"!")?
+    data.clear()
+    assert std.sys.Net.recv_upto(client, mut data, 1u64)? == 1u64
+    assert data.view_of() == b"!"
+
+    // A local handshake may already have finished when connect_start returns.
+    let start = std.sys.Net.connect_start(here)?
+    let pending = false
+    let fd = match move start {
+        .Connected { fd } => move fd,
+        .InProgress { fd } => { pending = true; move fd },
+    }
+    defer std.sys.Net.close_quiet(move fd)
+    let other = std.sys.Net.accept(listener)?
+    defer std.sys.Net.close_quiet(move other)
+    if pending { std.sys.Net.connect_finish(fd)? }
+    assert std.sys.Net.readable(fd)? == 0u64
+}
+
+priv fn ipv4() -> std.sys.SocketAddr {
+    .V4 { ip: std.sys.Ipv4Addr { addr: 0x7f000001u32 }, port: 0u16 }
+}
+
+priv fn ipv6() -> std.sys.SocketAddr {
+    .V6 { ip: std.sys.Ipv6Addr { hi: 0u64, lo: 1u64 }, port: 0u16, scope_id: 0u32 }
+}
+
+test "UDP IPv4 keeps datagrams separate and appends only a complete payload" {
+    provide { Sockets } { assert (try datagrams(ipv4())) is .Ok(_) }
+}
+
+test "UDP IPv6 returns the sender on loopback" {
+    provide { Sockets } { assert (try datagrams(ipv6())) is .Ok(_) }
+}
+
+test "TCP IPv4 dials, accepts, transfers and half-closes" {
+    provide { Sockets } { assert (try streams(ipv4())) is .Ok(_) }
+}
+
+test "TCP IPv6 dials, accepts, transfers and half-closes" {
+    provide { Sockets } { assert (try streams(ipv6())) is .Ok(_) }
+}
+
+test "unsupported listener options fail before binding" {
+    provide { Sockets } {
+        let opts = std.sys.ListenOptions { v6_only: .Some(true) }
+        match try std.sys.Net.listen(ipv4(), opts) {
+            .Ok(fd) => { std.sys.Net.close_quiet(move fd); assert false },
+            .Err(e) => { assert e.kind == std.sys.io_of(std.os.ENOTSUP, "").kind },
+        }
+    }
+}

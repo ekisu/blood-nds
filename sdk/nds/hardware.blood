@@ -125,16 +125,26 @@ pub extern service Shim {
     fn emu_pixel(screen: u32, x: u32, y: u32) -> u32 = "nds_emu_pixel";
 }
 
-// Only these calls need to be shareable to implement std.sys.Net. The emulator
-// generator appends them after Shim. Negative results are portable status codes;
-// the last six bytes of the receive buffer are the sender's IPv4 and port.
-priv shareable extern service UdpShim {
-    fn udp_socket() -> i32 = "nds_udp_socket";
-    fn udp_bind(fd: i32, ip: u32, port: u32) -> i32 = "nds_udp_bind";
-    fn udp_local_port(fd: i32) -> i32 = "nds_udp_local_port";
-    fn udp_send_to(fd: i32, ip: u32, port: u32, data: [u8]) -> i32 = "nds_udp_send_to";
-    fn udp_recv_from(fd: i32, mut out: [u8]) -> i32 = "nds_udp_recv_from";
-    fn udp_close(fd: i32) -> i32 = "nds_udp_close";
+// std.sys.Net is shareable. Keep the rest of the console local to the game.
+// Both emulator endpoints append these calls after the original Shim IDs.
+priv shareable extern service SocketShim {
+    fn sock_open(family: u32, stream: u32) -> i32 = "nds_sock_open";
+    fn sock_nonblocking(fd: i32, on: u32) -> i32 = "nds_sock_nonblocking";
+    fn sock_bind(fd: i32, addr: [u8]) -> i32 = "nds_sock_bind";
+    fn sock_local_port(fd: i32) -> i32 = "nds_sock_local_port";
+    fn sock_v6_only(fd: i32, on: u32) -> i32 = "nds_sock_v6_only";
+    fn sock_listen(fd: i32, addr: [u8], backlog: i32, reuse_addr: u32) -> i32 = "nds_sock_listen";
+    fn sock_accept(fd: i32, nonblocking: u32) -> i32 = "nds_sock_accept";
+    fn sock_connect(fd: i32, addr: [u8], wait_ms: i32) -> i32 = "nds_sock_connect";
+    fn sock_finish(fd: i32) -> i32 = "nds_sock_finish";
+    fn sock_send_to(fd: i32, addr: [u8], data: [u8]) -> i32 = "nds_sock_send_to";
+    fn sock_recv_from(fd: i32, mut out: [u8]) -> i32 = "nds_sock_recv_from";
+    fn sock_send(fd: i32, data: [u8]) -> i32 = "nds_sock_send";
+    fn sock_send_pair(fd: i32, a: [u8], b: [u8]) -> i32 = "nds_sock_send_pair";
+    fn sock_recv(fd: i32, mut out: [u8]) -> i32 = "nds_sock_recv";
+    fn sock_readable(fd: i32) -> i32 = "nds_sock_readable";
+    fn sock_shutdown_write(fd: i32) -> i32 = "nds_sock_shutdown_write";
+    fn sock_close(fd: i32) -> i32 = "nds_sock_close";
 }
 
 /// Set in `touch` when the stylus is down; x and y take the low two bytes.

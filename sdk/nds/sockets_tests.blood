@@ -1,0 +1,27 @@
+namespace nds
+
+test "socket endpoints keep both IPv6 words, port and interface in network order" {
+    let ip = std.sys.Ipv6Addr { hi: 0xfe80000001020304u64, lo: 0x8090a0b0c0d0e0f0u64 }
+    let addr = std.sys.SocketAddr.V6 { ip, port: 0xab17u16, scope_id: 255u32 }
+    let bytes = endpoint(addr)?
+    let want: [u8; 23] = [
+        6u8, 254u8, 128u8, 0u8, 0u8, 1u8, 2u8, 3u8, 4u8,
+        128u8, 144u8, 160u8, 176u8, 192u8, 208u8, 224u8, 240u8,
+        171u8, 23u8, 0u8, 0u8, 0u8, 255u8,
+    ]
+    assert bytes == want
+    assert packet_source(bytes)? == addr
+    assert (try endpoint(.V6 { ip, port: 80u16, scope_id: 256u32 })) is .Err(_)
+}
+
+test "IPv4 has no scope and unknown sender families are rejected" {
+    let ip = std.sys.Ipv4Addr { addr: 0xc0000201u32 }
+    let addr = std.sys.SocketAddr.V4 { ip, port: 4660u16 }
+    let bytes = endpoint(addr)?
+    assert std.bytes.load_u32_be(bytes, 1u64) == ip.addr
+    assert std.bytes.load_u16_be(bytes, 17u64) == 4660u16
+    assert std.bytes.load_u32_be(bytes, 19u64) == 0u32
+    assert packet_source(bytes)? == addr
+    bytes[0] = 5u8
+    assert (try packet_source(bytes)) is .Err(_)
+}

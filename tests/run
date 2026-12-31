@@ -30,7 +30,7 @@ echo "== the keys of the Wi-Fi"; "$root/tests/keys"
 echo "== the signatures of the Wi-Fi"; "$root/tests/mic"
 echo "== scripts that play"; "$root/tests/script"
 echo "== random numbers for HTTPS"; "$root/tests/random"
-echo "== non-blocking UDP on loopback"; "$root/tests/udp"
+echo "== TCP and UDP on IPv4 and IPv6 loopback"; "$root/tests/sockets"
 echo "== what TCP does on bad networks"; "$root/tests/tcp"
 echo "== breakout"; (cd "$root/examples/breakout" && "$tool" test && "$tool" test --rom && "$tool" build)
 echo "== timer, with ui"; cd "$root/examples/timer"; "$tool" sync; blood pkg fetch; "$tool" test; "$tool" test --rom; "$tool" build; "$tool" emu run 8
