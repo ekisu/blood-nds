@@ -1,0 +1,20 @@
+/// Generate the Blood constants and the C data together, so their IDs match.
+namespace nds_assets
+
+pub fn generate(root: str)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { std.sys.IoError, nds_host.Error } {
+    let pkg = "$root/.nds/assets"
+    let gen = "$root/build/gen"
+    std.sys.Fs.make_dir_all(pkg)?
+    std.sys.Fs.make_dir_all(gen)?
+    let out = Output { blood: "/// $NOTE\nnamespace assets\n", c: "// $NOTE\n#include \"runtime.h\"\n\n" }
+    sprites(root, mut out)?
+    backgrounds(root, mut out)?
+    textures(root, mut out)?
+    fonts(root, mut out)?
+    models(root, mut out)?
+    audio(root, mut out)?
+    nds_host.put("$pkg/package.blood", "/// $NOTE\nPackage { name: \"assets\", caps: [], deps: [Dep { name: \"nds\", caps: [], allow_ffi: true }] }\n")?
+    nds_host.put("$pkg/assets.blood", out.blood)?
+    nds_host.put("$gen/assets.c", out.c)?
+}

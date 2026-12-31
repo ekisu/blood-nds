@@ -1,0 +1,40 @@
+/// Which ROM we are building. Only game builds go through Blood and the LLVM rewrite.
+namespace nds_build
+
+pub enum Mode {
+    Game,
+    Emulated,
+    Tests,
+    Lab { seconds: str, play: bool },
+}
+
+pub fn rom_name(config: Config, mode: Mode) -> str {
+    match mode {
+        .Game => config.name.clone(),
+        .Emulated => "${config.name}-emu",
+        .Tests => "tests",
+        .Lab { play, .. } => if play { "${config.name}-play" } else { "${config.name}-lab" },
+    }
+}
+
+pub fn header(c: Config, mode: Mode, build_id: str, lab_seconds: str, lab_play: bool) -> str {
+    let name = rom_name(c, mode)
+    let heap = if mode is .Tests { c.test_heap } else { c.heap }
+    let s = "#define NDS_HEAP_KB $heap\n#define NDS_SAVE_NAME \"$name\"\n#define NDS_DSI ${c.dsi}\n"
+    if c.stack is .Some(stack) { s.push("#define NDS_STACK_KB $stack\n") }
+    let (seconds, play) = match mode {
+        .Lab { seconds, play } => (seconds.clone(), play),
+        _ => (lab_seconds.clone(), lab_play),
+    }
+    if seconds != "" { s.push("#define NDS_LAB\n#define NDS_LAB_SECONDS $seconds\n") }
+    if play { s.push("#define NDS_PLAY\n") }
+    if mode is .Emulated || mode is .Tests { s.push("#define NDS_EMU\n") }
+    if c.crash_log != "" && !(mode is .Tests) {
+        s.push("#define NDS_CRASH_LOG \"${c.crash_log}\"\n#define NDS_BUILD \"$build_id\"\n")
+    }
+    s
+}
+
+pub fn banner(c: Config) -> str {
+    if c.author == "" { c.title.clone() } else { "${c.title};${c.author}" }
+}

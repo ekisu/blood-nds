@@ -1,0 +1,116 @@
+/// Compose the two displays in the order the user saw them. The main engine
+/// already captured its pixels; on the other engine draw the SDK's modes.
+namespace nds_lab
+
+priv fn inside(at: u64, edges: u64) -> bool {
+    let start = edges >> 8
+    let end = edges & 255
+    if start <= end { at >= start && at < end } else { at >= start || at < end }
+}
+
+priv fn window(data: [u8], mode: u64, x: u64, y: u64) -> u64 {
+    if mode & (3 << 13) == 0 { return 63 }
+    for n in 0..2 {
+        if (mode >> (13 + n)) & 1 != 0 && inside(y, half(data, 92 + 2 * n)) && inside(x, half(data, 88 + 2 * n)) {
+            return (half(data, 32) >> (8 * n)) & 63
+        }
+    }
+    half(data, 34) & 63
+}
+
+priv fn weight(n: u64) -> u64 { if n > 16 { 16u64 } else { n } }
+
+/// Master brightness is applied to six-bit channels after blending.
+fn bright(c: u64, how: u64) -> u8 {
+    let amount = weight(how & 31)
+    let v = if how >> 14 == 1 { c + ((63 - c) * amount >> 4) }
+        else if how >> 14 == 2 { c - ((c * amount + 15) >> 4) }
+        else { c }
+    ((v << 2) | (v >> 4)).to_u8()
+}
+
+priv fn channel(color: u64, shift: u64) -> u64 { ((color >> shift) & 31) << 1 }
+
+priv fn compose(mut rows: Vec<u8>, top: Pixel, under: Pixel, may: u64, blend: u64, weights: u64, how: u64) {
+    let a = 16u64
+    let b = 0u64
+    let second = (blend >> (8 + under.layer)) & 1 != 0
+    let first = may & 32 != 0 && ((blend >> 6) & 3) == 1 && (blend >> top.layer) & 1 != 0
+    if top.layer != 5 && second && (first || top.alpha != 0) {
+        if top.alpha > 0 && top.alpha < 16 {
+            a = top.alpha
+            b = 16 - a
+        } else {
+            a = weight(weights & 31)
+            b = weight((weights >> 8) & 31)
+        }
+    }
+    for shift in [0u64, 5, 10] {
+        let v = (channel(top.color, shift) * a + channel(under.color, shift) * b) >> 4
+        rows.push(bright(if v > 63 { 63 } else { v }, how))
+    }
+}
+
+priv fn draw_sub(data: [u8], mut rows: Vec<u8>, mut missing: Set<str>) {
+    let mode = std.bytes.load_u32_le(data, 20).to_u64()
+    let how = half(data, 18)
+    if (mode >> 16) & 3 == 0 {
+        let white = bright(63, how)
+        for _ in 0..HEIGHT {
+            rows.push(0)
+            for _ in 0..(3 * WIDTH) { rows.push(white) }
+        }
+        return
+    }
+    let layers = backgrounds(data, mode, mut missing)
+    let blend = half(data, 36)
+    let weights = half(data, 38)
+    if mode & 32768 != 0 { let _ = missing.insert("a window made of sprites") }
+    if blend & 128 != 0 && blend & 63 != 0 { let _ = missing.insert("a layer that is lighter or darker") }
+    for y in 0..HEIGHT {
+        rows.push(0)
+        let objects = sprites(data, mode, y, mut missing)
+        let sky = if half(data, 96) != 0 { half(data, 3170 + y * 2) } else { half(data, PALETTE) }
+        let backdrop = Pixel { layer: 5, rank: 32, color: sky }
+        for x in 0..WIDTH {
+            let may = window(data, mode, x, y)
+            let top = backdrop
+            let under = backdrop
+            if may & 16 != 0 && objects[x] is .Some(obj) { top = obj }
+            for layer in layers {
+                if (may >> layer.index) & 1 == 0 { continue }
+                let rank = (layer.control & 3) * 8 + layer.index + 1
+                if rank >= under.rank { continue }
+                let value = if layer.bitmap { bitmap_pixel(data, layer, x, y) } else { text_pixel(data, layer, x, y) }
+                if value is .Some(color) {
+                    let pixel = Pixel { color, rank, layer: layer.index }
+                    if rank < top.rank { under = top; top = pixel } else { under = pixel }
+                }
+            }
+            compose(mut rows, top, under, may, blend, weights, how)
+        }
+    }
+}
+
+priv fn draw_main(data: [u8], mut rows: Vec<u8>) {
+    let how = half(data, 16)
+    for i in 0..(WIDTH * HEIGHT) {
+        if i % WIDTH == 0 { rows.push(0) }
+        let color = half(data, HEADER + 2 * BANK + i * 2)
+        for shift in [0u64, 5, 10] { rows.push(bright(channel(color, shift), how)) }
+    }
+}
+
+fn both_screens(path: str, data: [u8]) -> Vec<u8> needs { std.sys.Stdio } fails { nds_host.Error } {
+    if data.len != HEADER + 2 * BANK + MAIN_BYTES || data[0..8] != b"NDSSHOT1" {
+        fail nds_host.error("$path: not a picture of both screens")
+    }
+    let rows: Vec<u8> = Vec.with_capacity(2 * ROW_BYTES * HEIGHT)
+    let missing: Set<str> = Set.new()
+    let main_first = half(data, 12) & 32768 != 0
+    if main_first { draw_main(data, mut rows) }
+    draw_sub(data, mut rows, mut missing)
+    if !main_first { draw_main(data, mut rows) }
+    for what in missing.items() { std.sys.Stdio.eprintln("screens: $path: $what is not in the picture") }
+    png(rows.view_of())
+}

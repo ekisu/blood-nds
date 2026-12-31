@@ -1,0 +1,183 @@
+/// Contact only the named Lab, or use the last working address before discovery.
+namespace nds_lab
+
+const PORT: u16 = 5050
+
+fn state_dir() -> str needs { std.sys.Env } {
+    let base = nds_host.env("XDG_STATE_HOME")
+    if base == "" {
+        let home = nds_host.env("HOME")
+        if home == "" && std.os.windows() { home = nds_host.env("USERPROFILE") }
+        base = "$home/.local/state"
+    }
+    "$base/blood-nds"
+}
+
+priv fn remember(host: str) needs { std.sys.Fs, std.sys.Env } {
+    let state = state_dir()
+    if (try std.sys.Fs.make_dir_all(state)) is .Err(_) { return }
+    if (try std.sys.Fs.write_atomic("$state/lab", host)) is .Err(_) { return }
+}
+
+fn version(reply: str) -> Option<u64> {
+    let word = reply.strip_prefix("OK lab ") ?? return .None
+    let at = 0u64
+    .Some(std.bytes.parse_u64(word, 10, mut at) ?? return .None)
+}
+
+priv fn handshake(fd: std.os.Fd) -> Option<u64> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    std.sys.Net.set_nonblocking(fd, true) ?? return .None
+    request(fd, "INFO") ?? return .None
+    version(answer(fd, 6) ?? return .None)
+}
+
+priv fn address(host: str) -> Option<std.sys.SocketAddr> needs { std.sys.Dns } {
+    if (try std.sys.Ipv4Addr.parse(host)) is .Ok(ip) { return .Some(.V4 { ip, port: PORT }) }
+    let addresses = std.sys.Dns.resolve(host) ?? return .None
+    for value in addresses {
+        if (try std.sys.Ipv4Addr.parse(value)) is .Ok(ip) { return .Some(.V4 { ip, port: PORT }) }
+    }
+    .None
+}
+
+priv fn dial(host: str) -> Option<Connection> from {}
+    needs { std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.Clock } {
+    let addr = address(host) ?? return .None
+    let timeout = std.os.Timespec { sec: 4, nsec: 0 }
+    let socket = std.sys.Net.connect(addr, .Some(timeout)) ?? return .None
+    if handshake(socket) is .Some(v) { return .Some(Connection { socket, host: host.clone(), version: v }) }
+    std.sys.Net.close_quiet(move socket)
+    .None
+}
+
+/// The DSi is on the same private IPv4 network. Only a valid Lab INFO reply counts.
+priv fn local_network() -> Option<u32> needs { std.sys.Net } {
+    let addresses = std.sys.Net.local_addrs() ?? return .None
+    for ip in addresses {
+        let a = ip.octets()
+        if a[0] == 10 || (a[0] == 172 && a[1] >= 16 && a[1] <= 31) || (a[0] == 192 && a[1] == 168) {
+            return .Some(ip.bits() & 0xffffff00u32)
+        }
+    }
+    .None
+}
+
+priv fn discover() -> Vec<str> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Dns } {
+    let network = local_network() ?? return []
+    let q = std.sys.Poll.open() ?? return []
+    defer close_queue(mut q)
+    let waiting: Vec<std.os.Fd> = Vec.new_linear()
+    let addresses: Vec<u32> = []
+    let live: Vec<u32> = []
+    for n in 1..255 {
+        let ip = std.sys.Ipv4Addr.from_bits(network | n.to_u32())
+        let start = std.sys.Net.connect_start(.V4 { ip, port: PORT }) ?? continue
+        let socket = match move start {
+            .Connected { fd } => fd,
+            .InProgress { fd } => fd,
+        }
+        let token = std.sys.Token { raw: waiting.len_linear() }
+        if (try std.sys.Poll.register_fd(mut q, socket.borrow(), token, std.sys.Interest.of(.Writable))) is .Err(_) {
+            std.sys.Net.close_quiet(move socket)
+            continue
+        }
+        addresses.push(ip.bits())
+        waiting.push_linear(move socket)
+    }
+    let start = std.time.Timer.start()
+    let events: Vec<std.sys.PollEvent> = []
+    let ready: Set<u64> = Set.new()
+    while ready.len() < waiting.len_linear() {
+        let elapsed = start.elapsed_ns()
+        if elapsed >= 4 * SECOND { break }
+        let n = std.sys.Poll.wait(mut q, mut events, .Some(4 * SECOND - elapsed)) ?? break
+        if n == 0 { break }
+        for event in events {
+            let slot = event.token.raw
+            if !ready.insert(slot) { continue }
+            let socket = waiting.view_linear()[slot]
+            if (try std.sys.Poll.deregister_fd(mut q, socket.borrow())) is .Err(_) { continue }
+            if event.error || event.hangup || !event.writable { continue }
+            if (try std.sys.Net.connect_finish(socket)) is .Ok(_) { live.push(addresses[slot]) }
+        }
+    }
+    for socket in move waiting { std.sys.Net.close_quiet(move socket) }
+    let found: Vec<str> = []
+    for bits in live {
+        let host = std.sys.Ipv4Addr.from_bits(bits).text()
+        match move dial(host) {
+            .Some(lab) => { Connection.close(move lab); found.push(host.clone()) },
+            .None => (),
+        }
+    }
+    found.sort()
+    found
+}
+
+priv fn reach(named: str, last: str) -> Option<Connection> from {}
+    needs { std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio }
+    fails { nds_host.Error, std.sys.IoError } {
+    if named != "" { return dial(named) }
+    let saved = std.sys.Fs.read_text("${state_dir()}/lab") ?? ""
+    if last != "" {
+        match move dial(last) {
+            .Some(lab) => return .Some(lab),
+            .None => (),
+        }
+    }
+    if saved != "" && saved != last {
+        match move dial(saved) {
+            .Some(lab) => return .Some(lab),
+            .None => (),
+        }
+    }
+    let found = discover()
+    if found.is_empty() { return .None }
+    if found.len() > 1 { fail nds_host.error("more than one lab here: name one of ${std.text.join(found, ", ")}") }
+    nds_host.say("found  the lab at ${found[0]}")?
+    dial(found[0])
+}
+
+fn connect(named: str) -> Connection from {}
+    needs { std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio }
+    fails { nds_host.Error, std.sys.IoError } {
+    match move reach(named, "")? {
+        .Some(lab) => { remember(lab.host); lab },
+        .None => {
+            let where = if named == "" { "on this network" } else { "at $named" }
+            fail nds_host.error("no lab $where: open lab.nds on the DSi (blood-nds lab install puts it there)")
+        },
+    }
+}
+
+/// Check the server's INFO reply without sending a file or restarting the console.
+pub fn find(host: str) -> str
+    needs { std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio }
+    fails { nds_host.Error, std.sys.IoError } {
+    let lab = connect(host)?
+    defer Connection.close(move lab)
+    lab.host.clone()
+}
+
+/// A game or a Lab update restarts the DSi. Its address may change in the meantime.
+fn reconnect(named: str, last: str, seconds: u64, restart: bool, message: str) -> Connection from {}
+    needs { std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio }
+    fails { nds_host.Error, std.sys.IoError } {
+    let start = std.time.Timer.start()
+    if restart { std.time.sleep(std.time.seconds(6)) }
+    while start.elapsed_ns() / SECOND < seconds {
+        if restart {
+            for _ in 0..8 {
+                match move dial(last) {
+                    .Some(lab) => { remember(lab.host); return lab },
+                    .None => std.time.sleep(std.time.seconds(1)),
+                }
+            }
+        } else { std.time.sleep(std.time.seconds(1)) }
+        match move reach(named, last)? {
+            .Some(lab) => { remember(lab.host); return lab },
+            .None => (),
+        }
+    }
+    fail nds_host.error(message)
+}

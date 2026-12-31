@@ -56,8 +56,20 @@ sub blocks { join '', map { my $k = pack 'N', $_ * 2654435761 % 4294967296; $blo
 put("$tmp/card/folder/k.bin", blocks(24));
 chdir "$tmp/rom" or die;
 {
+    # Exercise the checkout's lab install, intercepting the FTP upload in this namespace.
     local $ENV{BLOOD_NDS_LAB_EMU} = 1;
-    system('sh', "$root/tools/build/link.sh", 'lab') == 0 or die "the lab does not build\n";
+    local $ENV{LAB_ROM} = "$tmp/rom/lab.nds";
+    local $ENV{PATH} = "$tmp:$ENV{PATH}";
+    put("$tmp/curl", <<'END');
+#!/usr/bin/env sh
+set -eu
+while [ "$#" -gt 0 ] && [ "$1" != -T ]; do shift; done
+[ "$1" = -T ]
+[ "$3" = ftp://127.0.0.1:2121/lab/lab.nds ]
+cp "$2" "$LAB_ROM"
+END
+    chmod 0755, "$tmp/curl" or die "$tmp/curl: $!";
+    system("$root/build/blood-nds", 'lab', 'install', '127.0.0.1:2121') == 0 or die "the lab does not build\n";
 }
 
 my @children;
@@ -108,7 +120,7 @@ sub check { alarm 300; my ($ok, $what, $said) = @_; print $ok ? "ok     $what\n"
 sub run {
     unlink "$tmp/moved";
     my $start = time;
-    my $said = join '', `@{[join ' ', $^X, "$root/tools/lab/client", map { "'$_'" } @_]} 2>&1`;
+    my $said = join '', `"$root/build/blood-nds" lab @{[join ' ', map { "'$_'" } @_]} 2>&1`;
     my $code = $? >> 8;
     sleep 0.3;
     my $moved = 0;
@@ -116,7 +128,7 @@ sub run {
     print map({ "       $_\n" } split /\n/, $said) if $ENV{LAB_SAY} && $said !~ /no lab at/;
     return ($code, $said, $moved, time - $start);
 }
-sub send_it { run('send', '127.0.0.1', @_) }
+sub send_it { run('send', @_, '127.0.0.1') }
 # A connection of our own to the lab, for what the tool does not do
 sub dial { my $s = IO::Socket::INET->new(PeerAddr => '127.0.0.1', PeerPort => 5050) or die; print $s "INFO\n"; my $a = <$s>; $a =~ /^OK lab 3/ or die "no lab: $a"; return $s }
 sub ask { my ($s, $line) = @_; print $s "$line\n"; my $a = <$s> // ''; chomp $a; return $a }

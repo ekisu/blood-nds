@@ -1,0 +1,37 @@
+/// The C objects, ARM shards and test results can be shared across game workspaces.
+/// A build must still work when no user cache is available.
+namespace nds_host
+
+pub fn cache_dir(name: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    let root = env("XDG_CACHE_HOME")
+    if root == "" {
+        let home = env("HOME")
+        if home == "" { return .None }
+        root = "$home/.cache"
+    }
+    let dir = "$root/blood-nds/$name"
+    try { std.sys.Fs.make_dir_all(dir)?; .Some(dir) } catch { std.sys.IoError { .. } => .None }
+}
+
+pub fn prune(dir: str, days: i64, belongs: |std.sys.DirEntry| -> bool) needs { std.sys.Fs, std.sys.Clock } {
+    let before = std.time.wall_ns() - days * 86400 * 1000000000
+    let entries = std.sys.Fs.list(dir) ?? return
+    for entry in entries {
+        if !belongs(entry) { continue }
+        let path = "$dir/${entry.name}"
+        let stat = std.sys.Fs.stat(path) ?? continue
+        if stat.modified.ns < before {
+            try { std.sys.Fs.remove_tree(path)? } catch { std.sys.IoError { .. } => continue }
+        }
+    }
+}
+
+pub fn touch(path: str) needs { std.sys.Fs } {
+    // An old read-only cache entry can still be used until it expires.
+    if (try std.sys.Fs.set_times(path, .Now, .Now)) is .Err(_) { return }
+}
+
+pub fn digest(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let bytes = std.sys.Fs.read(path)?
+    std.enc.hex_32(std.crypto.sha256(bytes.view_of()))
+}

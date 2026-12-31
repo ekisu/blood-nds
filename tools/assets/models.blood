@@ -1,0 +1,163 @@
+/// Convert Wavefront OBJ faces to triangles and a DS geometry command list.
+namespace nds_assets
+
+struct Vertex {
+    position: [f64; 3],
+    uv: [f64; 2],
+    normal: Option<[f64; 3]>,
+}
+
+struct Mesh {
+    positions: Vec<[f64; 3]>,
+    coords: Vec<[f64; 2]>,
+    normals: Vec<[f64; 3]>,
+    triangles: Vec<[Vertex; 3]>,
+}
+
+priv fn number(word: str, location: str) -> f64 fails { nds_host.Error } {
+    let n = std.num.parse_f64(word) ?? fail nds_host.error("$location: invalid number $word")
+    if !n.is_finite() { fail nds_host.error("$location: invalid number $word") }
+    n
+}
+
+/// Positive OBJ indices start at one, negative indices count back from the last definition.
+priv fn index_of(word: str, count: u64, location: str) -> u64 fails { nds_host.Error } {
+    let n = std.num.parse_i64(word) ?? 0i64
+    if n == 0 || n > count.to_i64() || n < -count.to_i64() { fail nds_host.error("$location: no such vertex") }
+    if n > 0 { n.to_u64() - 1 } else { (count.to_i64() + n).to_u64() }
+}
+
+priv fn vertex(mesh: Mesh, spec: str, location: str) -> Vertex fails { nds_host.Error } {
+    let parts = spec.split("/")
+    let position = mesh.positions[index_of(parts[0], mesh.positions.len(), location)?]
+    let uv: [f64; 2] = if parts.len() > 1 && parts[1] != "" {
+        let t = mesh.coords[index_of(parts[1], mesh.coords.len(), location)?]
+        [t[0], 1.0 - t[1]]
+    } else { [0.0, 0.0] }
+    let normal: Option<[f64; 3]> = if parts.len() > 2 && parts[2] != "" {
+        .Some(mesh.normals[index_of(parts[2], mesh.normals.len(), location)?])
+    } else { .None }
+    Vertex { position, uv, normal }
+}
+
+fn triangles(path: str, source: str) -> Vec<[Vertex; 3]> fails { nds_host.Error } {
+    let mesh = Mesh { positions: [], coords: [], normals: [], triangles: [] }
+    let line = 0u64
+    for row in source.lines() {
+        line += 1
+        let text = if (try row.split_once("#")) is .Ok(pair) { pair.before } else { row.clone() }
+        let words = text.split_whitespace()
+        if words.is_empty() { continue }
+        let location = "$path line $line"
+        match words[0] {
+            "v" | "vn" => {
+                if words.len() < 4 { fail nds_host.error("$location: expected three coordinates") }
+                let values = [number(words[1], location)?, number(words[2], location)?, number(words[3], location)?]
+                if words[0] == "v" { mesh.positions.push(values) } else { mesh.normals.push(values) }
+            },
+            "vt" => {
+                if words.len() < 3 { fail nds_host.error("$location: expected two texture coordinates") }
+                mesh.coords.push([number(words[1], location)?, number(words[2], location)?])
+            },
+            "f" => {
+                if words.len() < 4 { fail nds_host.error("$location: a face needs three vertices") }
+                let first = vertex(mesh, words[1], location)?
+                let last = vertex(mesh, words[2], location)?
+                for i in 3..words.len() {
+                    let next = vertex(mesh, words[i], location)?
+                    mesh.triangles.push([first.clone(), last, next.clone()])
+                    last = next
+                }
+            },
+            _ => (),
+        }
+    }
+    let count = mesh.triangles.len()
+    if count == 0 { fail nds_host.error("$path has no faces") }
+    if count > 2048 { fail nds_host.error("$path has $count triangles and the DS draws 2048 a frame") }
+    mesh.triangles
+}
+
+priv fn face_normal(face: [Vertex; 3]) -> [f64; 3] {
+    let a = face[0].position
+    let b = face[1].position
+    let c = face[2].position
+    let u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]]
+    let v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]]
+    [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]]
+}
+
+priv fn fixed(n: f64, bound: i32) -> u32 {
+    let value = if n <= -bound.to_f64() { -bound } else if n >= bound.to_f64() { bound } else { n.round().to_i32() }
+    value.to_u32() & (bound.to_u32() * 2u32 + 1u32)
+}
+
+priv fn packed_normal(n: [f64; 3]) -> u32 {
+    let length = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt()
+    if length == 0.0 { return 0 }
+    let word = 0u32
+    for i in 0..3 { word |= fixed(n[i] / length * 511.0, 511) << (10 * i).to_u32() }
+    word
+}
+
+/// Four command bytes share a word, followed by their arguments. Word zero is the list length.
+struct List {
+    words: Vec<u32>,
+    group: u64,
+    shift: u32,
+}
+
+priv fn List.emit(mut list: List, op: u32, data: [u32]) {
+    if list.shift == 0 {
+        list.group = list.words.len()
+        list.words.push(0)
+    }
+    list.words[list.group] |= op << list.shift
+    list.shift = (list.shift + 8) % 32
+    for word in data { list.words.push(word) }
+}
+
+fn commands(faces: Vec<[Vertex; 3]>, scale: f64) -> Vec<u32> {
+    let list = List { words: [0], group: 0, shift: 0 }
+    let last_uv: Option<u32> = .None
+    let last_normal: Option<u32> = .None
+    for face in faces {
+        let flat = face_normal(face)
+        for v in face {
+            let uv = fixed(v.uv[0] * 4096.0, 32767) | (fixed(v.uv[1] * 4096.0, 32767) << 16)
+            let normal = packed_normal(v.normal ?? flat)
+            if last_uv != .Some(uv) { list.emit(0x22, [uv]); last_uv = .Some(uv) }
+            if last_normal != .Some(normal) { list.emit(0x21, [normal]); last_normal = .Some(normal) }
+            let x = fixed(v.position[0] / scale * 4096.0, 32767)
+            let y = fixed(v.position[1] / scale * 4096.0, 32767)
+            let z = fixed(v.position[2] / scale * 4096.0, 32767)
+            list.emit(0x23, [x | (y << 16), z])
+        }
+    }
+    let size = (list.words.len() - 1).to_u32()
+    list.words[0] = size
+    list.words
+}
+
+fn models(root: str, mut out: Output) needs { std.sys.Fs } fails { std.sys.IoError, nds_host.Error } {
+    let sources = files(root, "assets/models", ["obj"])?
+    let rows = ""
+    for id in 0..sources.len() {
+        let path = sources[id].path
+        let faces = triangles(path, nds_host.read_text("$root/$path")?)?
+        let far = 0.0f64
+        for face in faces {
+            for v in face { for n in v.position { if n.abs() > far { far = n.abs() } } }
+        }
+        // Positions fit in -8..8. The runtime scales them back when drawing.
+        let scale = if far > 7.9 { far / 7.9 } else { 1.0 }
+        if scale * 4096.0 > 4294967295.0 { fail nds_host.error("$path: model is too large to scale") }
+        let words = commands(faces, scale)
+        out.declare(sources[id], "MODEL_", "Model", "id: ${id}u32")
+        out.c.push("static const u32 model_$id[] __attribute__((aligned(32))) = {\n")
+        out.c.push(table(words.view_of(), 32))
+        out.c.push("};\n\n")
+        rows.push("    {${(scale * 4096.0).round().to_u32()}, model_$id}, // ${sources[id].name}\n")
+    }
+    out.c.push("const u32 nds_model_count = ${sources.len()};\nconst NdsModel nds_models[] = {\n$rows    {0}};\n\n")
+}

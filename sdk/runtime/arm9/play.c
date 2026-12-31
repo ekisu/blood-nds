@@ -95,8 +95,8 @@ u32 play_frame(u32 held, u32 *touch) {
 
 // ---- pictures ----
 
-// Only the main engine can capture what it shows. The other one's memory goes to the computer, and tools/lab/screens draws
-// from it what the console did. What cannot be read back from its registers comes from video.c.
+// Only the main engine can capture what it shows. tools/lab/screens.blood draws the other display from
+// the memory saved here. What cannot be read back from its registers comes from video.c.
 typedef struct {
     char magic[8];
     u32 main_mode, power;      // DISPCNT, and which engine is on the top screen

@@ -1,0 +1,54 @@
+/// Card filenames and the record of a verified file. Lab v3 timestamps are the
+/// console's own clock; compare them exactly as received.
+namespace nds_lab
+
+fn check_path(path: str) fails { nds_host.Error } {
+    let bad = nds_host.error("name the file on the card in full, from its root: /folder/name")
+    if path.len > 230 || !path.starts_with("/") { fail bad }
+    let bytes: [u8] = path
+    for ch in bytes {
+        if ch < 32 || ch == 127 || std.bytes.find_byte_opt(b"\\:*?\"<>|", ch) is .Some(_) { fail bad }
+    }
+    let rest = path.strip_prefix("/") ?? fail bad
+    let parts = rest.split("/")
+    for part in parts {
+        if part == "" || part.ends_with(".") || part.ends_with(" ") { fail bad }
+    }
+    let name = std.text.lower(path)
+    for reserved in ["/lab/patch.bin", "/lab/swap.txt"] {
+        if name == reserved || name.starts_with("$reserved/") { fail nds_host.error("the lab keeps the name $path for itself") }
+    }
+    for suffix in [".lab-part", ".lab-old", ".lab-new"] {
+        if name.ends_with(suffix) { fail nds_host.error("the lab keeps the name $path for itself") }
+    }
+}
+
+/// STAT, APPLY and MOVE return the same size and modification time.
+fn stored(reply: str) -> Option<Stored> {
+    let fields = reply.split_whitespace()
+    if fields.len() != 3 || fields[0] != "OK" { return .None }
+    let size = std.num.parse_u64(fields[1]) ?? return .None
+    let time = std.num.parse_u32(fields[2]) ?? return .None
+    if size > 0xffffffff { return .None }
+    .Some(Stored { size, time })
+}
+
+priv fn receipt(path: str) -> str needs { std.sys.Env } {
+    let digest = std.crypto.md5(path)
+    "${state_dir()}/sent-${std.enc.hex_str(digest)}"
+}
+
+fn remember_sums(path: str, file: Stored, local: [u8]) needs { std.sys.Env, std.sys.Fs } {
+    let data: Vec<u8> = []
+    data.push_bytes("${file.size} ${file.time}\n")
+    data.push_bytes(local)
+    if (try std.sys.Fs.write_atomic(receipt(path), data.view_of())) is .Err(_) { return }
+}
+
+fn remembered(path: str, file: Stored) -> Option<Vec<u8>> needs { std.sys.Env, std.sys.Fs } {
+    let head = "${file.size} ${file.time}\n"
+    let bytes: [u8] = head
+    let data = std.sys.Fs.read(receipt(path)) ?? return .None
+    if data.len() != head.len + RECORD * pieces(file.size) || data[0..head.len] != bytes { return .None }
+    .Some(data[head.len..data.len()].to_vec())
+}

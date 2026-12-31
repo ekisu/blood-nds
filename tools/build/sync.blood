@@ -1,0 +1,37 @@
+namespace nds_build
+
+priv fn sync_package(home: str, root: str, name: str)
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    let src = "$home/sdk/$name"
+    let dest = "$root/.nds/$name"
+    std.sys.Fs.make_dir_all(dest)?
+    for entry in std.sys.Fs.list(src)? {
+        let file = entry.name
+        let source = file.ends_with(".blood") && !file.ends_with("_tests.blood")
+        let native = name == "nds" && (file.ends_with(".h") || file.ends_with(".c"))
+        if source || native {
+            nds_host.put("$dest/$file", std.sys.Fs.read("$src/$file")?.view_of())?
+        }
+    }
+}
+
+pub fn console_calls(home: str) -> Calls needs { std.sys.Fs } fails { std.sys.IoError, nds_host.Error } {
+    calls(nds_host.read_text("$home/sdk/nds/hardware.blood")?)?
+}
+
+/// The SDK packages come from the same kit as the C runtime. Keep unchanged files in place.
+pub fn sync(home: str, project: Project)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env }
+    fails { std.sys.IoError, nds_host.Error } {
+    let root = project.root
+    std.sys.Fs.make_dir_all("$root/build/gen")?
+    sync_package(home, root, "nds")?
+    if project.config.ui { sync_package(home, root, "nds_ui")? }
+    for leaf in ["emu.h", "pixels.h"] {
+        nds_host.put("$root/.nds/nds/$leaf", std.sys.Fs.read("$home/sdk/runtime/shared/$leaf")?.view_of())?
+    }
+    let code = console_calls(home)?
+    nds_host.put("$root/build/gen/calls-pc.inc", code.pc)?
+    nds_host.put("$root/.nds/nds/calls.inc", code.pc)?
+    nds_assets.generate(root)?
+}

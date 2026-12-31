@@ -1,0 +1,47 @@
+namespace blood_nds
+
+fn script_path(path: str) -> str needs { std.sys.Fs } fails { nds_host.Error, std.sys.IoError } {
+    if !nds_host.is_file(path) { fail nds_host.error("no script at $path") }
+    nds_host.resolve(path)?
+}
+
+/// `run` and `replay` both accept a file or directory without a preceding time limit.
+fn timed(first: Option<str>, second: Option<str>) -> (str, Option<str>) fails { nds_host.Error } {
+    if first is .Some(value) && value.len <= 5 && digits(value) { return (value.clone(), second.clone()) }
+    if second is .Some(_) { fail nds_host.error("expected SECONDS followed by a path") }
+    ("60", first.clone())
+}
+
+fn selection(action: Emu) -> nds_emulator.Session
+    needs { std.sys.Fs } fails { nds_host.Error, std.sys.IoError } {
+    match action {
+        .Run { first, script } => {
+            let (seconds, file) = timed(first, script)?
+            let script: Option<str> = if file is .Some(path) { .Some(script_path(path)?) } else { .None }
+            .Run { seconds, script }
+        },
+        .Live { card, seconds } => {
+            let (limit, extra) = timed(seconds, .None)?
+            if extra is .Some(_) { fail nds_host.error("usage: blood-nds emu live CARD [SECONDS]") }
+            nds_emulator.control("live", card, limit, .None)?
+        },
+        .Replay { card, first, extra } => {
+            let (seconds, folder) = timed(first, extra)?
+            nds_emulator.control("replay", card, seconds, folder)?
+        },
+    }
+}
+
+fn emulate(home: str, action: Emu)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env, std.sys.ProcSys, std.sys.Clock, nds_llvm.Splitter }
+    fails { nds_host.Error, std.sys.IoError } {
+    let session = selection(action)?
+    let p = nds_build.project()?
+    let emu = nds_emulator.executable()?
+    let rom = nds_build.build(home, p, .Emulated)?
+    let cmd = nds_emulator.prepare(p.root, emu, rom, session)?
+    if session is .Control { .. } { return launch(cmd)? }
+    let code = nds_host.status(cmd)?
+    if code <= 1 { nds_host.say("saved  build/emu")? }
+    nds_host.require_success(code)?
+}

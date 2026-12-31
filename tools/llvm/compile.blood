@@ -1,0 +1,88 @@
+/// The splitter includes imported bodies and inferred attributes in each bitcode file.
+/// Cache its object and live crash IDs together, publishing the pair by one rename.
+namespace nds_llvm
+
+struct Part {
+    name: str,
+    cache: str,
+}
+
+priv fn restore(part: Part, tmp: str) -> bool needs { std.sys.Fs } {
+    if part.cache == "" { return false }
+    try {
+        let _ = std.sys.Fs.copy_file("${part.cache}/code", "$tmp/${part.name}.o")?
+        let _ = std.sys.Fs.copy_file("${part.cache}/ids", "$tmp/${part.name}.ids")?
+        nds_host.touch(part.cache)
+        true
+    } catch { std.sys.IoError { .. } => false }
+}
+
+priv fn publish(dir: str, part: Part, tmp: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let new = std.r#test.TempDir.new_in(dir, "new")?
+    defer std.r#test.TempDir.close_quiet(move new)
+    let _ = std.sys.Fs.copy_file("$tmp/${part.name}.o", "${new.path()}/code")?
+    let _ = std.sys.Fs.copy_file("$tmp/${part.name}.ids", "${new.path()}/ids")?
+    std.sys.Fs.rename(new.path(), part.cache)?
+}
+
+/// Emit assembly first so we can insert the stack check before the body uses ip or flags.
+/// Disabling shrink wrapping keeps llc from moving the prologue past a branch.
+priv fn compile(tmp: str, todo: Vec<Part>) needs { std.sys.Fs, std.sys.Process }
+    fails { std.sys.IoError, nds_host.Error } {
+    let optimize: Vec<std.sys.Command> = []
+    let emit: Vec<std.sys.Command> = []
+    let assemble: Vec<std.sys.Command> = []
+    for part in todo {
+        let i = part.name
+        optimize.push(nds_host.command(tmp, "opt", ["-mcpu=arm946e-s", "-mattr=+strict-align",
+            "-passes=function(lower-atomic),default<O2>", "$i.bc", "-o", "$i.opt"]))
+        emit.push(nds_host.command(tmp, "llc", ["-enable-shrink-wrap=false", "-mcpu=arm946e-s", "-mattr=+strict-align",
+            "-float-abi=soft", "-O2", "-function-sections", "-data-sections", "-frame-pointer=none",
+            "-asm-verbose=0", "-filetype=asm", "$i.opt", "-o", "$i.s"]))
+        emit.push(nds_host.command(tmp, "llvm-dis", ["$i.opt", "-o", "$i.dis"]))
+        assemble.push(nds_host.command(tmp, "llvm-mc", ["-triple=$TRIPLE", "-mcpu=arm946e-s", "-mattr=+strict-align",
+            "-filetype=obj", "$i.checked.s", "-o", "$i.o"]))
+    }
+    run_all(optimize, 12)?
+    run_all(emit, 12)?
+    for part in todo {
+        let base = "$tmp/${part.name}"
+        let checked = guard_stack(nds_host.read_text("$base.s")?)?
+        std.sys.Fs.write_atomic("$base.checked.s", checked)?
+        std.sys.Fs.write_atomic("$base.ids", live_ids(nds_host.read_text("$base.dis")?))?
+    }
+    run_all(assemble, 12)?
+}
+
+fn compile_parts(tmp: str, key: str) -> (Vec<str>, Set<u32>)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } fails { std.sys.IoError, nds_host.Error } {
+    let cache = nds_host.cache_dir("arm")
+    let parts = shards(tmp, ".bc")?
+    if parts.is_empty() { fail nds_host.error("LLVM produced no bitcode") }
+    let todo: Vec<Part> = []
+    let objects: Vec<str> = []
+    for file in parts {
+        let name = file[0..file.len - 3].clone()
+        let path = if cache is .Some(dir) { "$dir/$key-${nds_host.digest("$tmp/$file")?}" } else { "" }
+        let part = Part { name: name.clone(), cache: path }
+        objects.push("$name.o")
+        if !restore(part, tmp) { todo.push(part) }
+    }
+    compile(tmp, todo)?
+    if cache is .Some(dir) {
+        for part in todo {
+            // Another build may have published the same pair.
+            if (try publish(dir, part, tmp)) is .Err(_) { continue }
+        }
+        nds_host.prune(dir, 8, |e| e.kind is .Dir)
+    }
+    let ids: Set<u32> = Set.new()
+    for file in parts {
+        let path = "$tmp/${file[0..file.len - 3]}.ids"
+        for line in nds_host.read_text(path)?.lines() {
+            let id = std.num.parse_u32(line) ?? continue
+            let _ = ids.insert(id)
+        }
+    }
+    (objects, ids)
+}

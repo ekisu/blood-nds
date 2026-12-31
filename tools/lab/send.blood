@@ -1,0 +1,146 @@
+/// Upload one file to Lab v3 or a pre-v3 console. Retry broken connections
+/// separately from a mismatch or a change on the card during a transfer.
+namespace nds_lab
+
+pub struct Transfer {
+    pub host: str,
+    pub file: str,
+    pub path: str,
+    pub mkdir: bool,
+    pub replace: bool,
+    pub check: bool,
+}
+
+priv fn send_old(fd: std.os.Fd, req: Transfer, data: [u8])
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio }
+    fails { Lost, std.sys.IoError, nds_host.Error } {
+    let path = req.path
+    let name = path.strip_prefix("/lab/") ?? ""
+    if name == "" || name.contains("/") || name.contains(" ") {
+        fail nds_host.error("the lab on the DSi is an old one, which only writes in /lab, without spaces in the name: blood-nds lab update brings the new one")
+    }
+    if !req.replace {
+        let reply = ask(fd, "GET $path")?
+        if (try reply.strip_prefix("OK ")) is .Ok(n) {
+            // Let the server finish small replies so the next command need not wait.
+            let size = std.num.parse_u64(n) ?? 4194304u64
+            if size < 4194304 {
+                let _ = download(fd, size, "")?
+            }
+            fail nds_host.error("there is already a file $path: --replace writes over it")
+        }
+    }
+    let start = std.time.Timer.start()
+    put(fd, path, data)?
+    report_sent(data.len, start.elapsed_ms())?
+    nds_host.say("ok     $path; not read back, as the lab is an old one: blood-nds lab update brings the new one")?
+}
+
+@derive(Copy)
+priv struct Retry {
+    breaks: u64 = 0,
+    bad: u64 = 0,
+    distrust: bool = false,
+    whole: bool = false,
+}
+
+priv fn destination(fd: std.os.Fd, req: Transfer, again: bool) -> Option<Stored>
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Lost, nds_host.Error } {
+    let path = req.path
+    let reply = ask(fd, "STAT $path")?
+    if reply == "OK folder" { fail nds_host.error("$path is a folder: name the file too") }
+    if stored(reply) is .Some(file) {
+        if !req.replace && !again {
+            let time = std.time.format_datetime_utc(std.time.utc(std.time.Timestamp { ns: file.time.to_i64() * 1000000000 }))
+            fail nds_host.error("there is already a file $path (${size_of(file.size)}, of $time): --replace writes over it")
+        }
+        return .Some(file)
+    }
+    if reply != "NO no such file" { fail nds_host.error("$path: $reply") }
+    let slash = std.text.rfind(path, "/") ?? 0u64
+    if slash > 0 {
+        let folder = path[0..slash]
+        if ask(fd, "STAT $folder")? != "OK folder" {
+            if !req.mkdir { fail nds_host.error("there is no folder $folder on the card: --mkdir makes it") }
+            let _ = want(fd, "FOLDER $folder")?
+        }
+    }
+    .None
+}
+
+priv fn try_send(fd: std.os.Fd, req: Transfer, data: [u8], local: [u8], retry: Retry) -> Attempt
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Env, std.sys.Fs }
+    fails { Lost, std.sys.IoError, nds_host.Error } {
+    let path = req.path
+    let old = destination(fd, req, retry.breaks != 0)?
+    if old is .Some(file) {
+        let cached: Option<Vec<u8>> = if req.check || retry.distrust { .None } else { remembered(path, file) }
+        let there = cached ?? sums_there(fd, path, 0, 0, "look")?
+        if file.size == data.len && there.view_of() == local {
+            remember_sums(path, file, local)
+            let when = if retry.breaks > 0 { "" } else { " already" }
+            nds_host.say("ok     $path has all of it$when")?
+            return .Done
+        }
+        // After a lost reply the file might be ours. Never overwrite a different one.
+        if !req.replace { fail nds_host.error("there is already another file $path: --replace writes over it") }
+        if !retry.whole && file.size > 0 {
+            let kept = unchanged(data, file.size, there.view_of())
+            if choose(data.len, kept) is .Some(patch) {
+                return send_patch(fd, path, data, local, file, patch, req.check)?
+            }
+        }
+    }
+    send_whole(fd, path, data, local, old is .Some(_))?
+}
+
+priv fn transfer(fd: std.os.Fd, req: Transfer, data: [u8], local: [u8], mut retry: Retry)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Env, std.sys.Fs }
+    fails { Lost, std.sys.IoError, nds_host.Error } {
+    loop {
+        match try_send(fd, req, data, local, retry)? {
+            .Done => return,
+            .Corrupt => {
+                retry.bad += 1
+                if retry.bad > 3 { fail nds_host.error("the card does not keep what it is sent") }
+            },
+            .ReadAgain => {
+                if retry.distrust { retry.whole = true }
+                retry.distrust = true
+            },
+            .SendWhole => { retry.whole = true },
+        }
+    }
+}
+
+pub fn send(req: Transfer)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.Clock, std.sys.Stdio, std.sys.Env, std.sys.Fs }
+    fails { nds_host.Error, std.sys.IoError } {
+    check_path(req.path)?
+    if !nds_host.is_file(req.file) { fail nds_host.error("${req.file}: not a file") }
+    if std.sys.Fs.stat(req.file)?.len >= 2147483648 { fail nds_host.error("${req.file}: larger than 2 GB") }
+    let data = std.sys.Fs.read(req.file)?
+    let local = sums(data.view_of())
+    let last = req.host.clone()
+    let retry = Retry {}
+    let start = std.time.Timer.start()
+    loop {
+        let lab = if retry.breaks == 0 { connect(req.host)? }
+            else { reconnect(req.host, last, 600, false, "the lab did not come back; the same command goes on from here")? }
+        defer Connection.close(move lab)
+        last = lab.host.clone()
+        try {
+            if lab.version < 3 { return send_old(lab.socket, req, data.view_of())? }
+            transfer(lab.socket, req, data.view_of(), local.view_of(), mut retry)?
+            return nds_host.say("done   in ${tenths(start.elapsed_ms(), 1000)} s")?
+        } catch {
+            Lost { why } => {
+                if lab.version < 3 { fail nds_host.error(why) }
+                nds_host.say("break  $why")?
+                retry.breaks += 1
+                if retry.breaks > 20 { fail nds_host.error("too many breaks; the same command goes on from here") }
+            },
+            _ => ?,
+        }
+    }
+}

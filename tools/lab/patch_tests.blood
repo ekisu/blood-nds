@@ -1,0 +1,36 @@
+namespace nds_lab
+
+test "resume at the last full matching block with no prefix for a partial piece" {
+    let a = Vec.filled(PIECE + 4, 7u8)
+    let local = sums(a.view_of())
+    assert local.len() == 96 && local[16] == 7 && local[64] == 0
+    assert resume(a.len(), a.len(), local.view_of(), local.view_of()) == a.len()
+    a[PIECE] = 8
+    let remote = sums(a.view_of())
+    assert resume(a.len(), a.len(), local.view_of(), remote.view_of()) == PIECE
+    assert resume(a.len(), 250, local.view_of(), []) == 0
+}
+
+test "lab v3 patch header, path, table and bytes use the card's offsets" {
+    let data = Vec.filled(2 * PIECE + 3, 42u8)
+    let old = Stored { size: 2 * PIECE, time: 57 }
+    let patch = plan(data.len(), [Span { to: 0, len: 2 * PIECE, from: .Some(0) }], true)
+    let bytes = encode_patch(data.view_of(), "/x", old, patch)
+    assert bytes.len() == PIECE + 3 && bytes[0..8] == b"LABPAT01" && bytes[32..35] == b"/x\0"
+    assert std.bytes.load_u32_le(bytes.view_of(), 8) == 1 && std.bytes.load_u32_le(bytes.view_of(), 16) == 57
+    assert std.bytes.load_u32_le(bytes.view_of(), 288) == 131072 && std.bytes.load_u32_le(bytes.view_of(), 300) == 65536
+    assert bytes[PIECE] == 42
+}
+
+test "a shifted run is copied on the card instead of sent over Wi-Fi" {
+    provide { std.sys.Clock.Fixed } {
+        let src = Vec.from_fn(3 * PIECE, |i| (i * 19 + i / PIECE).to_u8())
+        let data: Vec<u8> = [9, 8, 7]
+        data.append_copy(src)
+        let old = sums(src.view_of())
+        let kept = unchanged(data.view_of(), src.len(), old.view_of())
+        assert kept.len() == 1 && kept[0].to == 3 && kept[0].len == src.len()
+        assert choose(data.len(), kept) is .Some(p) && !p.in_place && p.changed == 3
+        assert choose(src.len(), []) is .None
+    }
+}

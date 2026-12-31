@@ -1,0 +1,163 @@
+/// Commands that restart the console. Close the original connection before
+/// waiting for the Lab to return, possibly at a different address.
+namespace nds_lab
+
+priv fn start_lab(move lab: Connection, rom: [u8], path: str) -> str
+    needs { std.sys.Net, std.sys.Poll, std.sys.Stdio, std.sys.Clock }
+    fails { Lost, nds_host.Error, std.sys.IoError } {
+    defer Connection.close(move lab)
+    put(lab.socket, path, rom)?
+    if path == "/lab/lab.nds" { let _ = want(lab.socket, "DEL /lab/lab-new.nds")? }
+    let _ = want(lab.socket, "RUN $path")?
+    lab.host.clone()
+}
+
+fn update_lab(host: str, rom: [u8])
+    needs { std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock }
+    fails { Lost, nds_host.Error, std.sys.IoError } {
+    let first = start_lab(connect(host)?, rom, "/lab/lab-new.nds")?
+    nds_host.say("sent   the new lab, trying it")?
+    // Keep the original until the new application has booted and answered.
+    let next = reconnect(host, first, 120, true,
+        "the new lab did not answer; restart the DSi and open /lab/lab.nds, which is still the old one")?
+    let last = start_lab(move next, rom, "/lab/lab.nds")?
+    let back = reconnect(host, last, 120, true, "the lab did not come back; restart the DSi and open /lab/lab.nds")?
+    defer Connection.close(move back)
+    nds_host.say("ok     lab ${back.version} at ${back.host}")?
+}
+
+const RUN: str = "/lab/run.nds"
+const PLAY: str = "/lab/play-run.nds"
+const SCRIPT: str = "/lab/play/play.txt"
+const PLAY_LOG: str = "/lab/play/out.log"
+const RUN_LOG: str = "/lab/out.log"
+
+/// Check every reserved name before creating or replacing anything on the card.
+priv fn check_play(lab: Connection) needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
+    fails { Lost, nds_host.Error } {
+    if lab.version < 3 { fail nds_host.error("the lab on the DSi is an old one: blood-nds lab update brings the new one") }
+    let names: Vec<str> = [PLAY, "$PLAY.part", PLAY_LOG, SCRIPT, "$SCRIPT.part"]
+    for n in 1..41 { names.push("/lab/play/shot-$n.raw") }
+    for name in names {
+        let reply = ask(lab.socket, "STAT $name")?
+        if reply.starts_with("OK") {
+            fail nds_host.error("there is already a file $name on the card, perhaps of a lab play that broke off: take it away first. Nothing changed")
+        }
+        if reply != "NO no such file" { fail nds_host.error("$name: $reply") }
+    }
+    let _ = want(lab.socket, "FOLDER /lab/play")?
+}
+
+fn time_limit(steps: [u8]) -> u64 {
+    for line in std.text.from_utf8_lossy(steps).lines() {
+        let words = line.split_whitespace()
+        if words.len() >= 2 && words[0] == "limit" {
+            let n = std.num.parse_u64(words[1]) ?? continue
+            if n > 0 && n <= 36000 { return n }
+        }
+    }
+    300
+}
+
+priv fn start_game(move lab: Connection, rom: [u8], script: Option<str>) -> u64
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs }
+    fails { Lost, nds_host.Error, std.sys.IoError } {
+    defer Connection.close(move lab)
+    let seconds = 0u64
+    let started = std.time.Timer.start()
+    let target = RUN
+    if script is .Some(path) {
+        let steps = std.sys.Fs.read(path)?
+        seconds = time_limit(steps.view_of())
+        check_play(lab)?
+        started = std.time.Timer.start()
+        put(lab.socket, SCRIPT, steps.view_of())?
+        target = PLAY
+    } else {
+        let _ = want(lab.socket, "DEL $RUN_LOG")?
+    }
+    put(lab.socket, target, rom)?
+    let _ = want(lab.socket, "RUN $target")?
+    let ms = started.elapsed_ms()
+    nds_host.say("sent   ${rom.len / 1024} KB in ${tenths(ms, 1000)} s, ${speed(rom.len, ms)}, running")?
+    seconds
+}
+
+priv fn clear_shots(out: str, play: bool) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for f in std.sys.Fs.list(out)? {
+        if f.kind is .File && f.name.starts_with("shot-") && (f.name.ends_with(".png") || (play && f.name.ends_with(".raw"))) {
+            std.sys.Fs.remove("$out/${f.name}")?
+        }
+    }
+}
+
+priv fn picture(fd: std.os.Fd, out: str, n: u64, play: bool) -> bool
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs }
+    fails { Lost, nds_host.Error, std.sys.IoError } {
+    let folder = if play { "/lab/play" } else { "/lab" }
+    let there = "$folder/shot-$n.raw"
+    let here = "$out/shot-$n"
+    let raw = fetch(fd, there)? ?? {
+        if play { fail nds_host.error("$there is not on the card") }
+        return true
+    }
+    if play {
+        // A failure to decode must leave both the raw file and the card intact.
+        std.sys.Fs.write_atomic("$here.raw", raw.view_of())?
+        let png = try { both_screens("$here.raw", raw.view_of())? } catch {
+            nds_host.Error { message, .. } => { std.sys.Stdio.eprintln("blood-nds: $message"); return false },
+        }
+        std.sys.Fs.write_atomic("$here.png", png.view_of())?
+        std.sys.Fs.remove("$here.raw")?
+        let _ = want(fd, "DEL $there")?
+    } else {
+        if raw.len() != MAIN_BYTES { return true }
+        let image = single_screen(raw.view_of())
+        std.sys.Fs.write_atomic("$here.png", image.view_of())?
+    }
+    nds_host.say("saved  build/lab/shot-$n.png")?
+    true
+}
+
+priv fn collect(fd: std.os.Fd, out: str, play: bool)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs }
+    fails { Lost, nds_host.Error, std.sys.IoError } {
+    let path = if play { PLAY_LOG } else { RUN_LOG }
+    let response = fetch(fd, path)?
+    if play {
+        let _ = want(fd, "DEL $PLAY")?
+        let _ = want(fd, "DEL $SCRIPT")?
+    }
+    let log = response ?? fail nds_host.error("the program left no log: it hung before its first line")
+    std.sys.Fs.make_dir_all(out)?
+    std.sys.Fs.write_atomic("$out/out.log", log.view_of())?
+    std.sys.Stdio.write_out(log.view_of())?
+    if play { let _ = want(fd, "DEL $path")? }
+    clear_shots(out, play)?
+    let good = true
+    let done = false
+    let ended = false
+    for line in std.text.from_utf8_lossy(log.view_of()).lines() {
+        if line == "end: 0" || (play && line == "play: reset") { ended = true }
+        if line == "play: done" { done = true }
+        if (try line.strip_prefix("shot ")) is .Ok(s) {
+            let n = std.num.parse_u64(s) ?? continue
+            if !picture(fd, out, n, play)? { good = false }
+        }
+    }
+    if play && !(ended && done) { fail nds_host.error("the program did not get to the end of the script") }
+    if !ended || !good { nds_host.require_success(1)? }
+}
+
+fn run_game(host: str, rom: [u8], out: str, seconds: u64, script: Option<str>)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock }
+    fails { Lost, nds_host.Error, std.sys.IoError } {
+    let lab = connect(host)?
+    let last = lab.host.clone()
+    let limit = start_game(move lab, rom, script)?
+    let start = std.time.Timer.start()
+    let back = reconnect(host, last, seconds + 600 + limit, true, "the lab did not come back; restart the DSi and open lab.nds")?
+    defer Connection.close(move back)
+    nds_host.say("back   after ${start.elapsed_ms() / 1000} s")?
+    collect(back.socket, out, script is .Some(_))?
+}

@@ -1,0 +1,8 @@
+namespace nds_testing
+
+test "a ROM reports fresh, partial and fully cached passes" {
+    assert summary(2, 0, 0) == "2 passed, 0 failed, in a ROM"
+    assert summary(3, 1, 1) == "2 passed, 1 failed, in a ROM: 1 before, with all they use as it is now"
+    assert summary(3, 0, 3).contains("all before")
+    assert duration("hint\n1.23 s on the DS, 3 s here\n") == "1.23 s"
+}

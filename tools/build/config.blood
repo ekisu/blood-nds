@@ -1,0 +1,85 @@
+/// A game's nds.toml, independent of the machine that will build it.
+namespace nds_build
+
+pub struct Config {
+    pub name: str,
+    pub title: str,
+    pub author: str,
+    pub entry: str,
+    pub dsi: bool,
+    pub https: bool,
+    pub ui: bool,
+    pub stack: Option<i64>,
+    pub heap: i64,
+    pub test_heap: i64,
+    pub crash_log: str,
+}
+
+pub fn valid_name(name: str) -> bool {
+    if name.len < 1 || name.len > 24 { return false }
+    let bytes: [u8] = name
+    for b in bytes {
+        if !std.text.is_ascii_lower(b) && !std.text.is_ascii_digit(b) && b != '_' && b != '-' { return false }
+    }
+    true
+}
+
+priv fn valid_log(path: str) -> bool {
+    if path.len < 2 || path.len > 100 || !path.starts_with("/") { return false }
+    let bytes: [u8] = path
+    for b in bytes {
+        if !std.text.is_ascii_alnum(b) && b != '/' && b != '_' && b != '.' && b != '-' { return false }
+    }
+    true
+}
+
+priv fn text(doc: toml.Value, key: str, fallback: str) -> str fails { nds_host.Error } {
+    if doc.get(key) is .None { return fallback.clone() }
+    let .Some(value) = doc.get_str(key) else { fail nds_host.error("nds.toml: $key is a string") }
+    if value == "" { fallback.clone() } else { value }
+}
+
+priv fn flag(doc: toml.Value, key: str) -> bool fails { nds_host.Error } {
+    if doc.get(key) is .None { return false }
+    let .Some(value) = doc.get_bool(key) else { fail nds_host.error("nds.toml: $key is true or false") }
+    value
+}
+
+priv fn heap_size(doc: toml.Value, key: str, fallback: i64, most: i64) -> i64 fails { nds_host.Error } {
+    if doc.get(key) is .None { return fallback }
+    let n = doc.get_int(key) ?? 0i64
+    if n < 64 || n > most || n % 64 != 0 {
+        fail nds_host.error("nds.toml: $key is a multiple of 64, from 64 to $most")
+    }
+    n
+}
+
+pub fn parse_config(source: str, folder: str) -> Config fails { nds_host.Error } {
+    let doc = try { toml.parse(source)? } catch {
+        toml.Error { line, col, msg, .. } => fail nds_host.error("nds.toml:$line:$col: $msg"),
+    }
+    let name = text(doc, "name", folder)?
+    if !valid_name(name) { fail nds_host.error("nds.toml: name takes 1 to 24 of a-z 0-9 _ -") }
+    let title = text(doc, "title", name)?
+    let author = text(doc, "author", "")?
+    let entry = text(doc, "entry", "game.main")?
+    let dsi = flag(doc, "dsi")?
+    let https = flag(doc, "https")?
+    let ui = flag(doc, "ui")?
+    let most = if dsi { 12288i64 } else { 3072i64 }
+    let heap = heap_size(doc, "heap_kb", 2048, most)?
+    let test_heap = heap_size(doc, "test_heap_kb", heap, most)?
+    let stack: Option<i64> = if doc.get("stack_kb") is .Some(_) {
+        let n = doc.get_int("stack_kb") ?? 0i64
+        if n < 16 || n > 512 || n % 8 != 0 {
+            fail nds_host.error("nds.toml: stack_kb is a multiple of 8, from 16 to 512")
+        }
+        if ui && n < 64 { fail nds_host.error("nds.toml: ui needs a stack_kb of at least 64") }
+        .Some(n)
+    } else if ui { .Some(64i64) } else { .None }
+    let crash_log = text(doc, "crash_log", "")?
+    if crash_log != "" && !valid_log(crash_log) {
+        fail nds_host.error("nds.toml: crash_log is a file on the card, in full, as in \"/mygame/crash.txt\"")
+    }
+    Config { name, title, author, entry, dsi, https, ui, stack, heap, test_heap, crash_log }
+}

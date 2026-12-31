@@ -1,5 +1,5 @@
 #!/usr/bin/env perl
-# tests/lab-old [LAB]: blood-nds lab send with a lab of before it, made up here, in a network of its own as in tests/lab.
+# tests/lab-old [CLI]: blood-nds lab send with a lab of before it, made up here, in a network of its own as in tests/lab.
 use strict;
 use warnings;
 use Cwd 'abs_path';
@@ -18,7 +18,7 @@ socket(my $raw, 2, 2, 0) or die;
 my $up = pack 'a16 s x22', 'lo', 0x41;
 ioctl($raw, 0x8914, $up) or die "lo: $!\n"; # SIOCSIFFLAGS, up and running
 
-my $lab = abs_path($ARGV[0] // dirname(abs_path($0)) . '/../tools/lab/client');
+my $tool = abs_path($ARGV[0] // dirname(abs_path($0)) . '/../build/blood-nds');
 my $tmp = tempdir(CLEANUP => 1);
 $ENV{XDG_STATE_HOME} = "$tmp/state";
 sub put { my ($path, $text) = @_; open my $f, '>:raw', $path or die "$path: $!"; print $f $text; close $f }
@@ -45,7 +45,7 @@ END { if ($main && $$ == $main) { my $code = $?; kill 'TERM', $server; waitpid $
 
 my $bad = 0;
 sub check { my ($ok, $what, $said) = @_; print $ok ? "ok     $what\n" : "FAILED $what\n$said"; $bad ||= !$ok }
-sub send_it { unlink "$tmp/asked"; my $said = `$^X $lab send 127.0.0.1 @_ 2>&1`; return ($? >> 8, $said, get("$tmp/asked")) }
+sub send_it { unlink "$tmp/asked"; my $said = `"$tool" lab send @_ 127.0.0.1 2>&1`; return ($? >> 8, $said, get("$tmp/asked")) }
 
 my $file = join '', map { chr rand 256 } 1 .. 300000;
 put("$tmp/file", $file);

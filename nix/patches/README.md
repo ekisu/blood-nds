@@ -20,7 +20,7 @@ BlocksDS image ──► Wonderful, bin2c, grit ──► libnds + FatFs
               ARM9 applications    DSi ARM7 + Wi-Fi
 ```
 
-[link.sh](../../tools/build/link.sh) selects the Wi-Fi pair:
+[The linker](../../tools/build/link.blood) selects the Wi-Fi pair:
 
 | Build | ARM9 Wi-Fi library | ARM7 program |
 | --- | --- | --- |

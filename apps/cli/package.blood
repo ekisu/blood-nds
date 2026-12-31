@@ -1,0 +1,14 @@
+Package {
+    name: "blood_nds"
+    entry: "blood_nds.main"
+    caps: [.Fs, .Env, .Process, .Stdio, .Clock, .Net]
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "nds_lab", caps: [] }
+        Dep { name: "nds_emulator", caps: [] }
+        Dep { name: "nds_host", caps: [] }
+        Dep { name: "nds_llvm", caps: [], allow_ffi: true }
+        Dep { name: "nds_build", caps: [] }
+        Dep { name: "nds_testing", caps: [] }
+    ]
+}

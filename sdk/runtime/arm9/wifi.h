@@ -14,7 +14,7 @@
 
 // DSWifi 2.1.0 starts lwIP's thread and then adds the network without lwIP's lock. When the thread
 // runs before that is done, lwIP's own check stops the console, and it was so in most sign-ins of one
-// game. So link.sh has both come here, and the thread waits for the end of it. Look at wifi_lwip_init in
+// game. So link.blood has both come here, and the thread waits for the end of it. Look at wifi_lwip_init in
 // DSWifi when BlocksDS changes.
 static volatile bool lwip_ready;
 int __real_wifi_lwip_init(void);

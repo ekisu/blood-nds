@@ -1,4 +1,4 @@
-// MD5, to tell whether two pieces of a file are the same. It is the sum that both the console and Perl do fast.
+// MD5, the checksum that the Lab and its host use to compare pieces of a file.
 #pragma once
 #include <nds.h>
 #include <string.h>

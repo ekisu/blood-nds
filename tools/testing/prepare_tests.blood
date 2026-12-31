@@ -1,0 +1,40 @@
+namespace nds_testing
+
+test "the test build only replaces game members inside its own folder" {
+    let list = members("Workspace { members: [\"game\" // hello\n \"lib/core\", \".nds/nds\", \".nds/assets\"] }")
+    assert list == .Some(["game", "lib/core"])
+    assert members("Workspace { members: [\"game core\", \"jogos/ação\"] }") == .Some(["game core", "jogos/ação"])
+    for path in ["../other", "game/../..", "c/x", "/tmp", "build", "game//lib"] {
+        assert members("Workspace { members: [\"$path\"] }") is .None
+    }
+}
+
+test "ROM selection accepts multiline declarations and keeps each body's line number" {
+    let p = Program { space: "game", main: "main" }
+    let source = "namespace game\npub extern service Video{\n}\n/// docs\ntest \"a { case\"\n    (seed: u64)\n{\n    assert true\n}\ntest\n    \"next\"\n    { assert true }\n"
+    let result = test_source(mut p, "game core/a.blood", source, .None)
+    assert p.services == ["nds.Console", "Video"]
+    assert p.tests.len() == 2 && p.tests[0].location == "game core/a.blood:5"
+    assert p.tests[0].call.contains("seed") && p.tests[1].location == "game core/a.blood:10"
+    assert result.lines()[7] == "    assert true" && result.lines()[11].contains("nds_rom_test_1")
+}
+
+test "turn seeded cases into calls and leave line numbers for skipped tests" {
+    let p = Program { space: "game", main: "main" }
+    let source = "namespace game.sub\n/// docs\ntest \"host\" { provide { nds.Console.Emulated } {} }\ntest \"cases\" (seed: u64) {\n    assert seed < 8u64\n}\n"
+    let result = test_source(mut p, "game/a.blood", source, .None)
+    assert result.starts_with("namespace game.sub\n\n\n@inline(never) pub fn nds_rom_test_0(seed: u64) {")
+    assert p.tests.len() == 1 && p.tests[0].location == "game/a.blood:4"
+    assert p.tests[0].call == "for seed in 0u64..8u64 { game.sub.nds_rom_test_0(seed) }"
+    assert p.skipped.len() == 1 && p.skipped[0].contains("game/a.blood:3")
+}
+
+test "filtering a ROM does not carry over a main or a test's doc comment" {
+    let p = Program { space: "game", main: "main" }
+    let source = "namespace game\npub fn main() -> u8 { 0u8 }\n/// test doc\ntest \"one\" { file()? }\ntest \"two\" { let v = x ?? 0u32; assert v == 1 }\n"
+    let result = test_source(mut p, "a", source, .Some("two"))
+    assert p.found && p.skipped.is_empty() && p.tests.len() == 1 && p.tests[0].full == "game.two"
+    assert !result.contains("main") && !result.contains("test doc") && result.contains("let v = x ?? 0u32")
+    assert skip_reason("", "run()?") == "it uses ?"
+    assert skip_reason("tape: Tape", "") == "it takes a tape"
+}

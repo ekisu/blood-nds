@@ -1,6 +1,6 @@
 #!/usr/bin/env perl
-# tests/lab [LAB]: the computer's side of the lab, against a made-up lab in a network of its own, which
-# has nothing but this process: not even a broken LAB can reach a console.
+# tests/lab [CLI]: the computer's side of the lab, against a made-up lab in a network of its own.
+# Even a broken CLI cannot reach a console.
 use strict;
 use warnings;
 use Cwd 'abs_path';
@@ -20,13 +20,15 @@ socket($raw, 2, 2, 0) or die;
 my $up = pack 'a16 s x22', 'lo', 0x41;
 ioctl($raw, 0x8914, $up) or die "lo: $!\n"; # SIOCSIFFLAGS, up and running
 
-my $lab = abs_path($ARGV[0] // dirname(abs_path($0)) . '/../tools/lab/client');
+my $tool = abs_path($ARGV[0] // dirname(abs_path($0)) . '/../build/blood-nds');
 my $tmp = tempdir(CLEANUP => 1);
 $ENV{XDG_STATE_HOME} = "$tmp/state";
+$ENV{BLOOD_CACHE_DIR} = "$tmp/cache";
 my $memory = "$tmp/state/blood-nds/lab";
 sub put { my ($path, $text) = @_; open my $f, '>', $path or die "$path: $!"; print $f $text; close $f }
 sub get { my ($path) = @_; open my $f, '<', $path or return ''; local $/; <$f> // '' }
-put("$tmp/game.nds", 'a game');
+system($tool, 'new', "$tmp/game") == 0 or die "cannot create a game\n";
+chdir "$tmp/game" or die;
 
 my $door = IO::Socket::INET->new(LocalAddr => '127.0.0.1', LocalPort => 5050, Listen => 5, ReuseAddr => 1) or die "5050: $!";
 my $main = $$;
@@ -37,7 +39,7 @@ if (!$server) {
             open my $f, '>>', "$tmp/asked"; print $f $line; close $f;
             if ($line =~ /^INFO/) { print $s "OK lab 3\n" }
             elsif ($line =~ /^STAT (.+)/) { print $s index(get("$tmp/old"), "$1\n") < 0 ? "NO no such file\n" : "OK 5 1\n" }
-            elsif ($line =~ /^PUT \S+ (\d+)/) { read $s, my $data, $1; print $s "OK\n" }
+            elsif ($line =~ /^PUT \S+ (\d+)/) { read($s, my $data, $1) == $1 or die "short PUT"; print $s "OK\n" }
             elsif ($line =~ m{^GET /lab/(?:play/)?out.log}) { my $log = get("$tmp/log") || "end: 0\n"; print $s "OK " . length($log) . "\n$log" }
             elsif ($line =~ m{^GET /lab/play/shot-1.raw}) { print $s "OK 366052\n", 'NDSSHOT1' . "\0" x 366044 }
             else { print $s "OK\n" }
@@ -45,14 +47,14 @@ if (!$server) {
     }
     exit 0;
 }
-END { if ($main && $$ == $main) { my $code = $?; kill 'TERM', $server; waitpid $server, 0; $? = $code } }
+END { if ($main && $$ == $main) { my $code = $?; kill 'TERM', $server; waitpid $server, 0; chdir '/'; $? = $code } }
 
 my $bad = 0;
 sub check { my ($ok, $what) = @_; print $ok ? "ok     $what\n" : "FAILED $what\n"; $bad ||= !$ok }
-sub ask { my $said = `perl $lab @_ 2>&1`; return ($? >> 8, $said, get("$tmp/asked")) }
+sub ask { my $said = `"$tool" lab @_ 2>&1`; return ($? >> 8, $said, get("$tmp/asked")) }
 sub fresh { unlink "$tmp/asked"; system 'mkdir', '-p', dirname($memory); put($memory, $_[0]) }
 
-for my $what ("run 127.0.0.2 $tmp/game.nds $tmp/out 1", "update 127.0.0.2 $tmp/game.nds", 'find 127.0.0.2') {
+for my $what ('run 127.0.0.2 1', 'update 127.0.0.2', 'send nds.toml /lab/settings 127.0.0.2', 'find 127.0.0.2') {
     fresh('127.0.0.1');
     my ($code, $said, $asked) = ask($what);
     my ($verb) = split ' ', $what;
@@ -61,19 +63,22 @@ for my $what ("run 127.0.0.2 $tmp/game.nds $tmp/out 1", "update 127.0.0.2 $tmp/g
     check(get($memory) eq '127.0.0.1', "$verb still remembers the last address");
 }
 fresh('127.0.0.2');
-my ($code, $said, $asked) = ask("run 127.0.0.1 $tmp/game.nds $tmp/out 1");
-check($code == 0 && $asked =~ m{RUN /lab/run\.nds} && get("$tmp/out/out.log") eq "end: 0\n", 'run HOST runs there and brings the log');
+my ($code, $said, $asked) = ask('run 127.0.0.1 1');
+check($code == 0 && $asked =~ m{RUN /lab/run\.nds} && get('build/lab/out.log') eq "end: 0\n", 'run HOST runs there and brings the log');
 check(get($memory) eq '127.0.0.1', 'and remembers it');
+unlink "$tmp/asked";
+($code, $said, $asked) = ask('find');
+check($code == 0 && $said eq "127.0.0.1\n" && $asked eq "INFO\n", 'find checks the remembered Lab without changing the card');
 fresh('127.0.0.1');
-($code, $said, $asked) = ask("run '' $tmp/game.nds $tmp/out 1");
+($code, $said, $asked) = ask('run 1');
 check($code == 0 && $asked =~ m{RUN /lab/run\.nds}, 'run without HOST goes to the last address');
 put("$tmp/steps.txt", "limit 9\nreset\n");
-my $play = "play 127.0.0.1 $tmp/game.nds $tmp/out 1 $tmp/steps.txt";
+my $play = "play 127.0.0.1 $tmp/steps.txt";
 put("$tmp/log", "shot 1\nplay: done\nplay: reset\n");
 fresh('127.0.0.1');
 ($code, $said, $asked) = ask($play);
 check(scalar($asked =~ m{PUT /lab/play/play\.txt 14\n.*RUN /lab/play-run\.nds}s) && $code == 0, 'play sends the script before it runs');
-check(scalar($asked =~ m{DEL /lab/play/shot-1\.raw}) && get("$tmp/out/shot-1.png") =~ /^.PNG/, 'and brings the picture of both screens, which leaves the card');
+check(scalar($asked =~ m{DEL /lab/play/shot-1\.raw}) && get('build/lab/shot-1.png') =~ /^.PNG/, 'and brings the picture of both screens, which leaves the card');
 check($asked !~ m{^(?!STAT|INFO|FOLDER)\S+ /lab/(?!play/|play-run\.nds)}m, 'and touches no other file');
 for my $old ('/lab/play/shot-3.raw', '/lab/play/out.log', '/lab/play-run.nds') {
     put("$tmp/old", "$old\n");
@@ -88,4 +93,8 @@ for my $log ("play: over the limit of 9 s\n", "end: 0\nplay: the program ended b
     ($code) = ask($play);
     check($code == 1, "play fails after $log" =~ s/\n.*//sr);
 }
+fresh('127.0.0.1');
+($code, $said, $asked) = ask('update 127.0.0.1');
+check($code == 0 && $asked =~ m{PUT /lab/lab-new\.nds \d+\nRUN /lab/lab-new\.nds\nINFO\nPUT /lab/lab\.nds \d+\nDEL /lab/lab-new\.nds\nRUN /lab/lab\.nds\nINFO\n},
+    'update boots the new Lab before replacing the working one and verifies the restart');
 exit $bad;

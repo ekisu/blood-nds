@@ -1,0 +1,121 @@
+/// Assemble Blood's 32-bit shards in input order, then link and split them with LLVM.
+namespace nds_llvm
+
+/// split.cpp takes NUL-separated file names relative to dir. It returns the
+/// number of diagnostic bytes written, or zero on success.
+pub extern service Splitter {
+    fn split(dir: [u8], groups: [u8], mut diagnostic: [u8]) -> u32 = "nds_llvm_split";
+}
+
+fn split(dir: str, groups: Vec<str>) needs { Splitter } fails { nds_host.Error } {
+    let names = std.text.join(groups, "\0")
+    let diagnostic: [u8; 4096] = [0u8; 4096]
+    let n = Splitter.split(std.bytes.of_str(dir), std.bytes.of_str(names), mut diagnostic).to_u64()
+    if n != 0 {
+        let reason = std.text.from_utf8_lossy(diagnostic[0..n]).trim_end()
+        fail nds_host.error("LLVM: $reason")
+    }
+}
+
+fn shards(path: str, suffix: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let names: Vec<str> = []
+    for entry in std.sys.Fs.list(path)? {
+        if entry.name.ends_with(suffix) { names.push(entry.name.clone()) }
+    }
+    names
+}
+
+priv fn ld() -> str needs { std.sys.Env } {
+    "${nds_host.env("WONDERFUL_TOOLCHAIN")}/toolchain/gcc-arm-none-eabi/bin/arm-none-eabi-ld"
+}
+
+pub fn tool_key(home: str) -> str
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { nds_host.Error, std.sys.IoError } {
+    let hash = std.crypto.Sha256.new()
+    hash.update(nds_host.digest(std.sys.Process.self_path()?)?)
+    hash.update(nds_host.digest("$home/tools/llvm/utf8.ll")?)
+    for name in ["llvm-as", "llvm-link", "opt", "llc", "llvm-mc", "llvm-dis", ld()] {
+        let path = std.sys.which(name, .BinaryOnly) ?? fail nds_host.error("cannot find $name (nix develop supplies the ARM tools)")
+        let file = nds_host.resolve(path)?
+        hash.update("$file\0")
+        hash.update(nds_host.digest(file)?)
+    }
+    std.enc.hex_32(hash.finish())
+}
+
+fn run_all(jobs: Vec<std.sys.Command>, width: u64) needs { std.sys.Process }
+    fails { nds_host.Error, std.sys.IoError } {
+    if jobs.is_empty() { return }
+    for output in std.sys.run_batch(jobs, width)? { nds_host.require_success(nds_host.exit_code(output.status))? }
+}
+
+priv fn assemble(tmp: str, parts: Vec<str>) needs { std.sys.Process, Splitter } fails { nds_host.Error, std.sys.IoError } {
+    // For short lists keep the original link order even inside each batch. It affects inlining.
+    let small = parts.len() <= 40
+    let width = if small { 1u64 } else { 8u64 }
+    let program = if small { "llvm-as" } else { "llvm-link" }
+    let jobs: Vec<std.sys.Command> = []
+    let groups: Vec<str> = []
+    let i = 0u64
+    while i < parts.len() {
+        let group = "${parts[i]}.group"
+        let next = if i + width < parts.len() { i + width } else { parts.len() }
+        let args = parts[i..next].to_vec()
+        args.push("-o")
+        args.push(group.clone())
+        groups.push(group)
+        jobs.push(nds_host.command(tmp, program, args))
+        i = next
+    }
+    run_all(jobs, 10)?
+    split(tmp, groups)?
+}
+
+priv fn arm(home: str, root: str, parts: Vec<str>, key: str)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, Splitter } fails { nds_host.Error, std.sys.IoError } {
+    let scratch = std.r#test.TempDir.with_prefix("blood-nds-arm")?
+    defer std.r#test.TempDir.close_quiet(move scratch)
+    let tmp = scratch.path()
+    let template = nds_host.read_text("$home/tools/llvm/utf8.ll")?
+    let names: Map<u32, str> = Map.new()
+    for name in parts {
+        let path = "$root/build/ir/$name"
+        let lines = nds_host.read_text(path)?.lines()
+        sites(mut names, lines)
+        std.sys.Fs.write_atomic("$tmp/$name", rewrite(path, lines, template)?)?
+    }
+    assemble(tmp, parts)?
+    let (files, ids) = compile_parts(tmp, key)?
+    let args: Vec<str> = ["-r"]
+    args.append_cloned(files)
+    args.append_cloned(["-o", "$root/build/blood.o"])
+    nds_host.run(nds_host.command(tmp, ld(), args))?
+    nds_host.put("$root/build/gen/functions.h", functions(names, ids))?
+}
+
+pub fn lower(home: str, root: str) -> str
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env, std.sys.Clock, Splitter }
+    fails { std.sys.IoError, nds_host.Error } {
+    let key = tool_key(home)?
+    let hash = std.crypto.Sha256.new()
+    hash.update(key)
+    let parts = shards("$root/build/ir", ".ll")?
+    if parts.is_empty() { fail nds_host.error("blood emitted no LLVM IR") }
+    for name in parts {
+        hash.update("$name\0")
+        hash.update(nds_host.digest("$root/build/ir/$name")?)
+    }
+    let sum = std.enc.hex_32(hash.finish())
+    let receipt = "$root/build/blood.sum"
+    let stamp = "$sum  -\n"
+    if nds_host.is_file("$root/build/blood.o") && nds_host.is_file("$root/build/gen/functions.h")
+        && (std.sys.Fs.read_text(receipt) ?? "") == stamp {
+        nds_host.say("llvm   unchanged")?
+    } else {
+        nds_host.say("llvm   armv5te")?
+        if std.sys.Fs.exists(receipt)? { std.sys.Fs.remove(receipt)? }
+        arm(home, root, parts, key)?
+        std.sys.Fs.write_atomic(receipt, stamp)?
+    }
+    sum
+}

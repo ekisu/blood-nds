@@ -1,0 +1,67 @@
+namespace nds_build
+
+/// tools/llvm/rewrite.blood edits this version's exact IR. Keep the pin in step with the flake.
+pub const BLOOD_VERSION: str = "0.0.26"
+
+pub fn need_blood(root: str)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { nds_host.Error, std.sys.IoError } {
+    if std.sys.which("blood", .BinaryOnly) is .None {
+        fail nds_host.error("blood $BLOOD_VERSION is not on PATH (nix develop has it)")
+    }
+    let output = nds_host.capture(nds_host.command(root, "blood", ["--version"]))?
+    let parts = output.trim().split(" ")
+    let v = if parts.len() >= 2 { parts[1].clone() } else { output.trim() }
+    if v != BLOOD_VERSION && nds_host.env("BLOOD_NDS_ANY_VERSION") == "" {
+        fail nds_host.error("found blood $v, need $BLOOD_VERSION: the ARM step depends on that compiler's exact output (BLOOD_NDS_ANY_VERSION=1 tries anyway)")
+    }
+}
+
+pub fn need_blocksds() needs { std.sys.Env, std.sys.Fs } fails { nds_host.Error } {
+    if !nds_host.is_dir(nds_host.env("BLOCKSDS")) || !nds_host.is_dir(nds_host.env("WONDERFUL_TOOLCHAIN")) {
+        fail nds_host.error("BLOCKSDS and WONDERFUL_TOOLCHAIN must point to the BlocksDS SDK (nix develop sets them)")
+    }
+}
+
+pub fn need_wifi(what: str) needs { std.sys.Env, std.sys.Fs } fails { nds_host.Error } {
+    let wifi = nds_host.env("BLOOD_NDS_WIFI")
+    if wifi == "" || !nds_host.is_file("$wifi/arm7.elf") {
+        fail nds_host.error("$what needs its own DSWifi: point BLOOD_NDS_WIFI to this flake's dswifi package (nix develop does)")
+    }
+}
+
+priv fn compile(root: str, args: Vec<str>, log: str, host: bool)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio }
+    fails { std.sys.IoError, nds_host.Error } {
+    let cmd = nds_host.command(root, "blood", args)
+    if !host { nds_host.with_env(mut cmd, [("BLOOD_CPU", "-mno-simd128")]) }
+    cmd.stdout = .File { path: log.clone(), append: host }
+    cmd.stderr = .MergeStdout
+    if nds_host.status(cmd)? != 0 {
+        std.sys.Stdio.write_err_bytes(std.sys.Fs.read(log)?.view_of())?
+        nds_host.require_success(1)?
+    }
+}
+
+pub fn emit_ir(project: Project, out: str, log: str)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio }
+    fails { std.sys.IoError, nds_host.Error } {
+    std.sys.Fs.remove_tree("${project.root}/$out")?
+    compile(project.root, ["build", project.config.entry.clone(), "--target", "wasm32-unknown-unknown",
+        "--emit", "ir", "-o", out.clone()], log, false)?
+}
+
+pub fn locate(home: str, project: Project, name: str, expr: str)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio }
+    fails { std.sys.IoError, nds_host.Error } {
+    if !std.os.linux() || !(std.os.host_arch() is .Some(.X86_64)) {
+        fail nds_host.error("where works on Linux on x86-64 only")
+    }
+    need_blood(project.root)?
+    sync(home, project)?
+    let out = "${project.root}/build/where"
+    std.sys.Fs.remove_tree(out)?
+    std.sys.Fs.make_dir_all(out)?
+    emit_ir(project, "build/where/ir", "$out/log")?
+    compile(project.root, ["build", project.config.entry.clone(), "--dev", "--emit", "dylib", "-o", "build/where/lines.so"], "$out/log", true)?
+    nds_llvm.locate(project.root, name, expr)?
+}

@@ -1,0 +1,27 @@
+namespace nds_testing
+
+test "cache keys require a complete listing and include execution options" {
+    let compiler = "a".repeat(64)
+    let choices = "{\"name\":\"a.test\",\"engine\":\"\",\"tier\":\"\",\"limit_ms\":9,\"first\":0,\"cases\":0,\"process\":false,\"tape\":false,\"fibers\":false,\"widths\":[]}"
+    let text = "{\"ok\":true,\"listing\":true,\"scope\":\"Workspace\",\"compiler_hash\":\"$compiler\",\"source\":\"Default\",\"target\":\"x\",\"omitted\":0,\"exclusions\":[],\"refusals\":[],\"listed\":1,\"picked\":1,\"choices\":[$choices]}"
+    let doc = std.json.Doc.parse(text)?
+    let changed = std.json.Doc.parse(text.replace("ms\":9", "ms\":10"))?
+    let missing = std.json.Doc.parse(text.replace("listed\":1", "listed\":2"))?
+    assert listing(doc, "a", "b") is .Some(first) && first.contains("a.test")
+    assert listing(doc, "a", "b") != listing(changed, "a", "b")
+    assert listing(doc, "a", "b") != listing(doc, "a", "c")
+    assert listing(missing, "a", "b") is .None
+}
+
+test "source keys follow edits in package files, not their checkout path" {
+    provide { std.sys.MemFs } {
+        for dir in ["/old", "/new"] {
+            std.sys.Fs.make_dir_all("$dir/game")?
+            std.sys.Fs.write_atomic("$dir/game/main.blood", "a")?
+        }
+        let sum = sources("/old", ["game"])?
+        assert sum == sources("/new", ["game"])?
+        std.sys.Fs.write_atomic("/new/game/main.blood", "b")?
+        assert sum != sources("/new", ["game"])?
+    }
+}

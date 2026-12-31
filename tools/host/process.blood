@@ -1,0 +1,66 @@
+/// Operations shared by the host tools. Keep command arguments as separate words.
+namespace nds_host
+
+pub struct Error {
+    pub message: str,
+    pub code: u8 = 1,
+}
+
+pub fn error(message: str) -> Error { Error { message: message.clone() } }
+
+/// A child already printed its diagnostic. Preserve its exit code.
+pub fn require_success(code: u8) fails { Error } {
+    if code != 0 { fail Error { message: "", code } }
+}
+
+pub fn exit_code(status: std.sys.Exit) -> u8 {
+    match status {
+        .Code { code } => code,
+        .Signal { number } => 128u8 + number,
+        .Unknown => 1u8,
+    }
+}
+
+pub fn command(dir: str, program: str, args: Vec<str>) -> std.sys.Command {
+    let cmd = std.sys.command(program)
+    cmd.cwd = dir.clone()
+    cmd.args = args.clone()
+    cmd.stdout = .Inherit
+    cmd.stderr = .Inherit
+    cmd
+}
+
+/// Use a child environment for each stage. Cross-compilation flags must not reach host builds.
+pub fn with_env(mut cmd: std.sys.Command, overrides: [(str, str)]) needs { std.sys.Env } {
+    let vars: Vec<str> = []
+    for (key, value) in std.sys.Env.vars() {
+        let overridden = for (name, _) in overrides {
+            if key == name { break true }
+        } else { false }
+        if !overridden { vars.push("$key=$value") }
+    }
+    for (key, value) in overrides { vars.push("$key=$value") }
+    cmd.env = .Some(vars)
+}
+
+pub fn status(cmd: std.sys.Command) -> u8 needs { std.sys.Process } fails { std.sys.IoError } {
+    exit_code(std.sys.Process.run_status(cmd)?.status)
+}
+
+pub fn run(cmd: std.sys.Command) needs { std.sys.Process } fails { Error, std.sys.IoError } {
+    require_success(status(cmd)?)?
+}
+
+pub fn capture(cmd: std.sys.Command) -> str needs { std.sys.Process } fails { Error, std.sys.IoError } {
+    let child = cmd.clone()
+    child.stdout = .Capture
+    let output = std.sys.Process.run_status(child)?
+    require_success(exit_code(output.status))?
+    output.stdout
+}
+
+pub fn env(key: str) -> str needs { std.sys.Env } { std.sys.Env.var(key) ?? "" }
+
+pub fn say(line: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("$line\n")?
+}

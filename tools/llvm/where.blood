@@ -1,0 +1,169 @@
+/// A wasm32 crash knows the expression number. An unoptimized host library
+/// has source locations for the same checks, usually in the same order.
+namespace nds_llvm
+
+@derive(Copy)
+struct Segment {
+    address: u64,
+    offset: u64,
+    size: u64,
+}
+
+struct Check {
+    kind: str,
+    line: str,
+}
+
+fn segments(elf: [u8]) -> Vec<Segment> fails { nds_host.Error } {
+    let bad = nds_host.error("where: expected a little-endian ELF64 library")
+    if elf.len < 64 || elf[0] != 127 || elf[1..4] != b"ELF" || elf[4] != 2 || elf[5] != 1 { fail bad }
+    let first = std.bytes.load_u64_le(elf, 32)
+    let width = std.bytes.load_u16_le(elf, 54).to_u64()
+    let count = std.bytes.load_u16_le(elf, 56).to_u64()
+    if width < 56 || first > elf.len || count * width > elf.len - first { fail bad }
+    let parts: Vec<Segment> = []
+    for i in 0..count {
+        let at = first + i * width
+        if std.bytes.load_u32_le(elf, at) != 1 { continue } // PT_LOAD
+        let address = std.bytes.load_u64_le(elf, at + 16)
+        let offset = std.bytes.load_u64_le(elf, at + 8)
+        let size = std.bytes.load_u64_le(elf, at + 32)
+        if offset > elf.len || size > elf.len - offset { fail bad }
+        parts.push(Segment { address, offset, size })
+    }
+    parts
+}
+
+priv fn place(parts: Vec<Segment>, address: u64) -> u64 fails { nds_host.Error } {
+    for part in parts {
+        if address >= part.address && address - part.address < part.size { return part.offset + (address - part.address) }
+    }
+    fail nds_host.error("where: the library has nothing at $address")
+}
+
+/// Blood's native trap site contains three i32s: function, kind and a relative line address.
+fn line_of(elf: [u8], parts: Vec<Segment>, address: u64) -> str fails { nds_host.Error } {
+    let offset = place(parts, address)?
+    let bad = nds_host.error("where: invalid source location")
+    if elf.len - offset < 12 { fail bad }
+    if std.bytes.load_i32_le(elf, offset + 4) != -2 { return "" }
+    let delta = std.bytes.load_i32_le(elf, offset + 8).to_i64()
+    if delta < 0 && (-delta).to_u64() > address { fail bad }
+    let from = place(parts, address.wrapping_add(delta.to_u64()))?
+    let end = std.bytes.find_byte(elf, from, elf.len, 0)
+    if end == elf.len { fail bad }
+    std.bytes.to_str(elf[from..end]) ?? fail bad
+}
+
+priv fn checks(ir: str, name: str, mut asked: Map<str, Vec<Trap>>) {
+    let symbol = ""
+    let current: Vec<Trap> = []
+    for line in ir.lines() {
+        if line.starts_with("define ") {
+            if definition(line) is .Some(s) && short_name(s) == name { symbol = s }
+        } else if symbol != "" {
+            if line.starts_with("}") {
+                asked.insert(symbol, current)
+                symbol = ""
+                current = []
+            } else if trap(line) is .Some(t) { current.push(t) }
+        }
+    }
+}
+
+priv fn native(code: str, elf: [u8], asked: Map<str, Vec<Trap>>) -> Map<str, Vec<Check>> fails { nds_host.Error } {
+    let parts = segments(elf)?
+    let made: Map<str, Vec<Check>> = Map.new()
+    let symbol = ""
+    let line = ""
+    let current: Vec<Check> = []
+    for row in code.lines() {
+        if row.ends_with(">:") && (try row.split_once(" <")) is .Ok(head) {
+            if symbol != "" { made.insert(symbol, current); current = [] }
+            let fn_name = head.after[0..head.after.len - 2]
+            let key = fn_name.strip_prefix("blood$$") ?? fn_name.clone()
+            symbol = if asked.contains(key) { key } else { "" }
+            line = ""
+        }
+        if symbol == "" { continue }
+        if row.contains(" <.lsite_") && (try row.split_once("# ")) is .Ok(comment) {
+            let pos = if comment.after.starts_with("0x") { 2u64 } else { 0u64 }
+            let address = std.bytes.parse_u64(comment.after, 16, mut pos) ?? continue
+            line = line_of(elf, parts, address)?
+        }
+        if row.contains("call") && (try row.split_once("<__blood_trap_")) is .Ok(call) {
+            let target = call.after.split_once(">") ?? continue
+            let kind = target.before.strip_suffix("@plt") ?? target.before
+            current.push(Check { kind, line: line.clone() })
+        }
+    }
+    if symbol != "" { made.insert(symbol, current) }
+    made
+}
+
+/// Align the two lists by their longest common subsequence. When a target adds or
+/// removes a check, report the range between its nearest surviving neighbours.
+fn locate_checks(a: Vec<Trap>, b: Vec<Check>, name: str, expr: i64) -> Vec<str> {
+    let m = a.len()
+    let n = b.len()
+    let most = Vec.filled(m + 1, Vec.filled(n + 1, 0u64))
+    for x in 0..m {
+        let i = m - 1 - x
+        for y in 0..n {
+            let j = n - 1 - y
+            let skip_a = most[i + 1][j]
+            let skip_b = most[i][j + 1]
+            let best = if a[i].kind == b[j].kind { 1 + most[i + 1][j + 1] } else if skip_a > skip_b { skip_a } else { skip_b }
+            most[i][j] = best
+        }
+    }
+    let i = 0u64
+    let j = 0u64
+    let lines = Vec.filled(m, "")
+    while i < m && j < n {
+        if a[i].kind == b[j].kind { lines[i] = b[j].line.clone(); i += 1; j += 1 }
+        else if most[i + 1][j] >= most[i][j + 1] { i += 1 }
+        else { j += 1 }
+    }
+    let exact = m == n && most[0][0] == m
+    let answers: Vec<str> = []
+    for k in 0..m {
+        if a[k].expr != expr { continue }
+        let where = lines[k].clone()
+        if !exact || where == "" {
+            let left = k
+            while left > 0 && lines[left] == "" { left -= 1 }
+            let right = k
+            while right + 1 < m && lines[right] == "" { right += 1 }
+            let first = if lines[left] == "" { lines[right] } else { lines[left] }
+            where = if first == "" { "somewhere in $name" }
+                else if lines[right] == "" || lines[right] == first { "about $first" }
+                else { "about $first to ${lines[right]}" }
+        }
+        answers.push("$where  (${a[k].kind})")
+    }
+    answers
+}
+
+pub fn locate(root: str, name: str, expr: str)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { nds_host.Error, std.sys.IoError } {
+    let dir = "$root/build/where"
+    let asked: Map<str, Vec<Trap>> = Map.new()
+    for file in shards("$dir/ir", ".ll")? {
+        checks(nds_host.read_text("$dir/ir/$file")?, name, mut asked)
+    }
+    if asked.is_empty() { fail nds_host.error("where: no function named $name in this program: is this the source of that ROM?") }
+    let elf = std.sys.Fs.read("$dir/lines.so")?
+    let code = nds_host.capture(nds_host.command(dir, "llvm-objdump", ["-d", "--no-show-raw-insn", "lines.so"]))?
+    let made = native(code, elf.view_of(), asked)?
+    let answers: Set<str> = Set.new()
+    let number = std.num.parse_i64(expr) ?? fail nds_host.error("where: invalid expression number $expr")
+    for (symbol, wanted) in asked.entries() {
+        let found = made.get(symbol) ?? []
+        for line in locate_checks(wanted, found, name, number) { let _ = answers.insert(line.clone()) }
+    }
+    if answers.is_empty() { fail nds_host.error("where: $name has no check numbered $expr: is this the source of that ROM?") }
+    let lines = answers.items()
+    lines.sort()
+    for line in lines { nds_host.say(line)? }
+}

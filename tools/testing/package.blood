@@ -1,0 +1,10 @@
+Package {
+    name: "nds_testing"
+    caps: []
+    deps: [
+        Dep { name: "nds_host", caps: [] }
+        Dep { name: "nds_llvm", caps: [], allow_ffi: true }
+        Dep { name: "nds_build", caps: [] }
+        Dep { name: "nds_emulator", caps: [] }
+    ]
+}

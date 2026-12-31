@@ -1,0 +1,10 @@
+namespace nds_host
+
+test "new game paths accept the host's separators before the directory exists" {
+    let name = slash_path("My Games\\demo\\")
+    if std.os.windows() {
+        assert std.path.file_name(name)? == "demo"
+        assert std.path.parent(name)? == "My Games"
+    } else { assert name == "My Games\\demo\\" }
+    assert slash_path("My Games/demo") == "My Games/demo"
+}

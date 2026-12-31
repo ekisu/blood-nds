@@ -2,9 +2,23 @@
 # Every check: packages and games on this computer, then their tests and the suite on an emulated DS.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
-tool=$root/apps/cli/blood-nds
+tool=$root/build/blood-nds
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 
+echo "== host tools"
+(
+  cd "$root"
+  # Keep the host package cache local to this build. Games have their own dependencies.
+  if [ -n "${BLOOD_NDS_HOST_DEPS:-}" ]; then
+    export BLOOD_PKG_CACHE="$tmp/host-pkgs"
+    cp -r "$BLOOD_NDS_HOST_DEPS" "$BLOOD_PKG_CACHE"
+    chmod -R u+w "$BLOOD_PKG_CACHE"
+  else
+    blood pkg fetch
+  fi
+  blood test --offline --frozen
+  blood build blood_nds.main --offline --frozen --release -o "$tool"
+)
 echo "== nds package"; (cd "$root/sdk/nds" && blood test)
 echo "== the computer's side of the lab"; "$root/tests/lab"; "$root/tests/lab-old"
 echo "== the lab on an emulated DSi"; "$root/tests/lab-emu"
@@ -25,6 +39,31 @@ color=$(magick build/emu/end.png -crop 1x1+30+330 +repage -format '%[fx:r<0.3&&g
 # Remove the temporary games' stores with them, including the workspaces under build/rom.
 export BLOOD_CACHE_DIR=$tmp/blood
 echo "== new game"; "$tool" new "$tmp/fresh" --from "path:$root"; cd "$tmp/fresh"; "$tool" test; "$tool" test --rom; "$tool" build
+# A live/replay controller writes to the emulator's stdin and signals it by PID.
+# Start below the game to exercise the working directory and paths with spaces.
+(
+  mkdir -p "$tmp/controller-emu/bin" "$tmp/card input" "$tmp/extra files"
+  export BLOOD_NDS_EMU="$tmp/controller-emu" expected_root="$PWD" test_tmp="$tmp"
+  cat > "$BLOOD_NDS_EMU/bin/nds-emu" <<'END'
+#!/usr/bin/env bash
+set -eu
+[ "$PWD" = "$expected_root" ]
+[ "$$" = "$expected_pid" ]
+[ "$1" = build/fresh-emu.nds ]; [ -s "$1" ]
+[ "$2" = build/emu ]; [ -d "$2" ]
+[ "$3" = 15 ]; [ "$4" = replay ]; [ "$5" = "$test_tmp/card input" ]; [ "$6" = "$test_tmp/extra files" ]
+read -r line
+[ "$line" = ".go 0" ]
+echo "controller ok"
+exit 7
+END
+  chmod +x "$BLOOD_NDS_EMU/bin/nds-emu"
+  cd game
+  code=0
+  bash -c 'export expected_pid=$$; exec "$@"' _ "$tool" emu replay "$tmp/card input" 15 "$tmp/extra files" \
+    <<< '.go 0' > "$tmp/controlled" || code=$?
+  [ "$code" = 7 ] && grep -qx 'controller ok' "$tmp/controlled" || { cat "$tmp/controlled"; exit 1; }
+)
 echo "== tests that passed are not run again"
 old_cache=${XDG_CACHE_HOME:-}
 export XDG_CACHE_HOME=$tmp/cache # start without other games' verdicts
@@ -39,15 +78,17 @@ silent() { # WHAT IT MUST NOT SAY, THEN THE COMMAND
 }
 sed -i '/nds.Console.EmulatedControl.hold/a\        nds.Log.shot()' game/main_tests.blood
 "$tool" test; "$tool" test --rom
-# Another checkout has its own Blood store and no build/. The tool moved too.
-mkdir "$tmp/other" "$tmp/tool"
+# Another checkout has its own Blood store and no build/. A space in the kit's
+# new path must not leak into the assembler's ITCM section names.
+other_kit="$tmp/other kit"
+mkdir "$tmp/other" "$other_kit"
 cp -r game assets workspace.blood nds.toml "$tmp/other/"
-cp -r "$root"/{apps,sdk,tools} "$tmp/tool/"
-echo '# unrelated' >> "$tmp/tool/tools/lab/client"
-echo '// unrelated' >> "$tmp/tool/apps/lab/lab.c"
+cp -r "$root"/{apps,sdk,tools} "$other_kit/"
+echo '// unrelated' >> "$other_kit/tools/lab/send.blood"
+echo '// unrelated' >> "$other_kit/apps/lab/lab.c"
 (
   cd "$tmp/other"
-  export BLOOD_NDS_HOME=$tmp/tool
+  export BLOOD_NDS_HOME="$other_kit"
   # A tool with foreign services in a separate workspace has no bearing on this game.
   mkdir -p tools/helper/game
   cp workspace.blood tools/helper/
@@ -56,14 +97,14 @@ echo '// unrelated' >> "$tmp/tool/apps/lab/lab.c"
   says "did not run" "$tool" test
   cmp "$tmp/fresh"/build/shots/*.png build/shots/*.png
   says "all before" "$tool" test --rom
-  echo '// changed runtime' >> "$tmp/tool/sdk/runtime/arm9/video.c"
+  echo '// changed runtime' >> "$other_kit/sdk/runtime/arm9/video.c"
   silent "did not run" "$tool" test
   silent "before" "$tool" test --rom
   sed -i '/^test "right moves/,/^}/d' game/main_tests.blood
   "$tool" test
   for left in build/shots/*.png; do [ ! -e "$left" ] || { echo "a picture from a deleted test: $left" >&2; exit 1; }; done
 )
-cp "$root/sdk/runtime/arm9/video.c" "$tmp/tool/sdk/runtime/arm9/video.c"
+cp "$root/sdk/runtime/arm9/video.c" "$other_kit/sdk/runtime/arm9/video.c"
 cat > game/more.blood <<'END'
 namespace game
 
@@ -72,12 +113,13 @@ END
 cat > game/kept_tests.blood <<'END'
 namespace game
 
-/// A test with a doc comment.
-test "a sum" { let n = 2u32; assert twice(n) == 4u32 }
+/// A test with a doc comment and a multiline declaration.
+test "a sum"
+{ let n = 2u32; assert twice(n) == 4u32 }
 test "an emulated DS" { provide { nds.Console.Emulated } { assert nds.Console.EmulatedControl.pixel(.Top, 0u32, 0u32) == nds.Color { r: 0u32, g: 0u32, b: 0u32 } && twice(1u32) == 2u32 } }
 END
 silent "did not run" "$tool" test
-says "cached=[1-9]" env BLOOD_NDS_HOME="$tmp/tool" "$tool" test
+says "cached=[1-9]" env BLOOD_NDS_HOME="$other_kit" "$tool" test
 says "cached=[1-9]" env BLOOD_UNRELATED=1 blood test -k "a sum"
 says "executed=1" env BLOOD_TEST_TIMEOUT_MS=43210 blood test -k "a sum"
 says "2 tests on an emulated DS .* did not run" "$tool" test
@@ -131,6 +173,8 @@ says "all before" "$tool" test --rom
 set -eu
 "$real_blood" "$@"
 if [ "$1" = test ] && [ "${2:-}" = --exact ] && [ -f "$edit" ]; then mv "$edit" game/more.blood; fi
+if [ "$1" = --version ] && [ -f "$edit.rom" ]; then mv "$edit.rom" game/more.blood; fi
+if [ "$1" = --version ] && [ -f "$edit.toml" ]; then mv "$edit.toml" nds.toml; fi
 END
   chmod +x "$tmp/edit/blood"
   export PATH="$tmp/edit:$PATH"
@@ -138,6 +182,17 @@ END
   sed 's/n \* 2u32/n * 3u32/' game/more.blood > "$edit"
   if "$tool" test > "$tmp/said" 2>&1 || ! grep -q "failed=2" "$tmp/said"; then cat "$tmp/said" >&2; exit 1; fi
   sed -i 's/n \* 3u32/n * 2u32/' game/more.blood
+  # An edit during the compiler check must reach the ROM built for the new inputs.
+  sed 's/n \* 2u32/n * 5u32/' game/more.blood > "$edit.rom"
+  cp nds.toml "$tmp/old.toml"
+  { cat nds.toml; printf '\ntest_heap_kb = 1536\n'; } > "$edit.toml"
+  if "$tool" test --rom > "$tmp/said" 2>&1 || ! grep -q '1 passed, 1 failed, in a ROM' "$tmp/said"; then
+    cat "$tmp/said" >&2; exit 1
+  fi
+  cmp nds.toml build/rom/nds.toml
+  grep -qx '#define NDS_HEAP_KB 1536' build/rom/build/gen/config.h
+  mv "$tmp/old.toml" nds.toml
+  sed -i 's/n \* 5u32/n * 2u32/' game/more.blood
 )
 # Blood does not see what a test finds in a file, however far from the test it is read.
 cat >> game/more.blood <<'END'
@@ -246,7 +301,7 @@ done
 rm game/broken_tests.blood
 must_fail "wrong_tests.blood:3" "$tool" test -k "wrong color"
 must_fail "assertion failed in game" "$tool" test --rom
-# tools/llvm/lower cuts the wait for a Mutex, and with it Blood's thread pool.
+# tools/llvm/rewrite.blood cuts the wait for a Mutex, and with it Blood's thread pool.
 cat > game/lock_tests.blood <<'END'
 namespace game
 
@@ -268,7 +323,7 @@ END
 must_fail "crash: requires not met" "$tool" test --rom -k "a lock taken twice"
 says "1 passed, 0 failed" "$tool" test --rom -k "a lock taken again"
 llvm-nm build/rom-k/build/blood.o > "$tmp/names"
-grep -q 'std\.sync\.mutex_lock_slow_inner\$' "$tmp/names" || { echo "Blood locks a Mutex in another way: see no_wait in tools/llvm/lower" >&2; exit 1; }
+grep -q 'std\.sync\.mutex_lock_slow_inner\$' "$tmp/names" || { echo "Blood locks a Mutex in another way: see no_wait in tools/llvm/rewrite.blood" >&2; exit 1; }
 ! grep -E 'std\.rt\.(pool|blocking)_' "$tmp/names" >&2 || { echo "the thread pool is in the ROM" >&2; exit 1; }
 must_fail "crash: stack overflow" "$tool" test --rom -k "too deep"
 [ "$(grep -c "crash: stack overflow" "$tmp/said")" = 3 ] || { cat "$tmp/said" >&2; exit 1; }
@@ -337,7 +392,7 @@ pub fn main() -> u8 {
 END
 echo '"cut" offline 3600' > script.txt; "$tool" emu run 180 script.txt
 echo "== self-test on the DS"; cd "$root/tests/selftest"; "$tool" test; "$tool" test --rom
-# Blood's own check of UTF-8 takes 75 KB on ARM; the one of tools/llvm/lower, not 1.
+# Blood's own check of UTF-8 takes 75 KB on ARM; the one of tools/llvm/rewrite.blood, not 1.
 size=$((16#$(llvm-nm -S build/rom/build/blood.o | awk '/std\.validate_utf8_slow\$/ { print $2 }')))
 ((size > 0 && size < 1024)) || { echo "the check of UTF-8 takes $size bytes" >&2; exit 1; }
 echo "== a ROM in many parts on the card"; cd "$root/tests/parts"; "$tool" emu run 600

@@ -1,0 +1,143 @@
+/// Backgrounds use 8x8 tiles and a map when possible, or one byte per pixel otherwise.
+namespace nds_assets
+
+struct Background {
+    tiles: Vec<u32>,
+    palettes: Vec<Map<u32, u32>>,
+    data: Vec<u32>,
+    bitmap: bool,
+}
+
+/// A bitmap shares its palette with tile layers. Keep indices 0 and 15 of each row free.
+priv fn bitmap(path: str, image: Picture, why: str) -> Background fails { nds_host.Error } {
+    if image.w > 256 || image.h > 256 {
+        fail nds_host.error("$path: $why. Past that, a picture can have up to 224 colors in 256x256. Try: magick $path +dither -colors 64 $path")
+    }
+    let counts: Map<u32, u64> = Map.new()
+    for c in image.pixels {
+        if c == 0 { continue }
+        let next = (counts.get(c) ?? 0u64) + 1
+        counts.insert(c, next)
+    }
+    if counts.len() > 224 {
+        fail nds_host.error("$path has ${counts.len()} colors: $why. Past that, up to 224 fit in all; try: magick $path -colors 200 $path")
+    }
+    let colors = counts.keys()
+    colors.sort_by(|a: u32, b: u32| -> std.Ordering {
+        let n = counts.get(a) ?? 0u64
+        let m = counts.get(b) ?? 0u64
+        if n > m || (n == m && a < b) { .Less } else if a == b { .Equal } else { .Greater }
+    })
+    let palettes: Vec<Map<u32, u32>> = []
+    let index: Map<u32, u32> = Map.new()
+    for i in 0..colors.len() {
+        let row = i / 14
+        let slot = (i % 14 + 1).to_u32()
+        if row == palettes.len() { palettes.push(Map.new()) }
+        palettes[row].insert(colors[i], slot)
+        index.insert(colors[i], row.to_u32() * 16u32 + slot)
+    }
+    let data = Vec.from_fn(image.pixels.len(), |i| index.get(image.pixels[i]) ?? 0u32)
+    Background { tiles: [], palettes, data, bitmap: true }
+}
+
+priv fn tile(image: Picture, x: u64, y: u64) -> Vec<u32> {
+    let data: Vec<u32> = Vec.with_capacity(64)
+    for row in 0..8 {
+        let at = (y + row) * image.w + x
+        for i in 0..8 { data.push(image.pixels[at + i]) }
+    }
+    data
+}
+
+/// A mirrored tile can reuse the same memory. Bits 10 and 11 in the map tell the DS
+/// which axes to flip. Only the palette indices matter; colors may differ by tile.
+priv fn tile_id(mut known: Map<Vec<u32>, u32>, mut tiles: Vec<u32>, pixels: [u32]) -> u32 {
+    let original: Vec<u32> = []
+    for flip in 0..4 {
+        let mask = (if flip & 1 != 0 { 7u64 } else { 0u64 }) | (if flip & 2 != 0 { 56u64 } else { 0u64 })
+        let rows: Vec<u32> = Vec.with_capacity(8)
+        for y in 0..8 {
+            let word = 0u32
+            for x in 0..8 { word |= pixels[(8 * y + x) ^ mask] << (4 * x).to_u32() }
+            rows.push(word)
+        }
+        if known.lookup(rows) is .Some(id) { return id | (flip.to_u32() << 10) }
+        if flip == 0 { original = rows }
+    }
+    tiles.append_copy(original)
+    let id = (tiles.len() / 8).to_u32()
+    known.insert(original, id)
+    id
+}
+
+fn background(path: str, image: Picture) -> Background fails { nds_host.Error } {
+    if image.w % 8 != 0 || image.h % 8 != 0 {
+        fail nds_host.error("$path is ${image.w}x${image.h}; both sides must be multiples of 8")
+    }
+    let colors: Vec<Vec<u32>> = []
+    let width = image.w / 8
+    let count = width * (image.h / 8)
+    for i in 0..count {
+        let x = i % width * 8
+        let y = i / width * 8
+        let used = distinct(tile(image, x, y).view_of())
+        if used.len() > 14 {
+            return bitmap(path, image, "the 8x8 tile at $x,$y has ${used.len()} and 14 fit in a tile")?
+        }
+        colors.push(used)
+    }
+    let palettes: Vec<Map<u32, u32>> = []
+    let chosen = Vec.filled(count, 0u64)
+    for i in palette_order(colors) {
+        if colors[i].is_empty() { continue }
+        let .Some(p) = fit(mut palettes, 14, colors[i].view_of()) else {
+            return bitmap(path, image, "its tiles need more than 16 palettes of 14")?
+        }
+        chosen[i] = p
+    }
+    let known: Map<Vec<u32>, u32> = Map.new()
+    let tiles: Vec<u32> = []
+    let data: Vec<u32> = Vec.with_capacity(count)
+    for i in 0..count {
+        if colors[i].is_empty() { data.push(0); continue }
+        let p = chosen[i]
+        let indices = tile(image, i % width * 8, i / width * 8)
+        for k in 0..64 {
+            let color = indices[k]
+            indices[k] = palettes[p].get(color) ?? 0u32
+        }
+        let id = tile_id(mut known, mut tiles, indices.view_of())
+        data.push(id | (p.to_u32() << 12))
+    }
+    if known.len() > 1023 {
+        return bitmap(path, image, "it has ${known.len()} different 8x8 tiles and a screen holds 1023")?
+    }
+    Background { tiles, palettes, data, bitmap: false }
+}
+
+fn backgrounds(root: str, mut out: Output)
+    needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, nds_host.Error } {
+    let sources = files(root, "assets/backgrounds", ["png"])?
+    let rows = ""
+    for id in 0..sources.len() {
+        let image = picture(root, sources[id].path)?
+        let bg = background(sources[id].path, image)?
+        out.declare(sources[id], "BACKGROUND_", "Background", "id: ${id}u32, w: ${image.w}i32, h: ${image.h}i32")
+        out.c.push("static const u32 tiles_$id[] = {\n")
+        out.c.push(if bg.tiles.is_empty() { table([0], 32) } else { table(bg.tiles.view_of(), 32) })
+        out.c.push("};\nstatic const u16 colors_$id[] = {\n")
+        out.c.push(if bg.palettes.is_empty() { table([0], 16) } else { table(palette_rows(bg.palettes).view_of(), 16) })
+        if bg.bitmap {
+            out.c.push("};\nstatic const u8 pixels_$id[] = {\n")
+            out.c.push(table(bg.data.view_of(), 8))
+        } else {
+            out.c.push("};\nstatic const u16 map_$id[] = {\n")
+            out.c.push(table(bg.data.view_of(), 16))
+        }
+        out.c.push("};\n\n")
+        let pointers = if bg.bitmap { "0, pixels_$id" } else { "map_$id" }
+        rows.push("    {${image.w / 8}, ${image.h / 8}, ${bg.tiles.len() / 8}, ${bg.palettes.len()}, tiles_$id, colors_$id, $pointers}, // ${sources[id].name}\n")
+    }
+    out.c.push("const u32 nds_background_count = ${sources.len()};\nconst NdsBackground nds_backgrounds[] = {\n$rows    {0}};\n\n")
+}

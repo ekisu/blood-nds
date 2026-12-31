@@ -1,0 +1,28 @@
+namespace nds_build
+
+test "defaults come from the game folder" {
+    let c = parse_config("", "my-game")?
+    assert c.name == "my-game" && c.title == c.name
+    assert c.entry == "game.main" && c.heap == 2048 && c.test_heap == c.heap
+    assert !c.ui && !c.dsi && !c.https && c.stack is .None
+}
+
+test "TOML strings and independent ROM heap" {
+    let c = parse_config("name = 'game'\ntitle = \"Level #1\" # note\nui = true\ndsi = true\nheap_kb = 12288\ntest_heap_kb = 64", "here")?
+    assert c.title == "Level #1" && c.stack == .Some(64i64)
+    assert c.heap == 12288 && c.test_heap == 64
+}
+
+test "invalid settings fail before starting a build" {
+    for bad in ["name = '../oops'", "heap_kb = 0", "heap_kb = 65", "heap_kb = 3136",
+        "test_heap_kb = 3200", "stack_kb = 13", "stack_kb = 520", "ui = true\nstack_kb = 56",
+        "https = 1", "ui = 'false'", "dsi = yes", "crash_log = 'relative'", "crash_log = '/\"'"] {
+        assert (try parse_config(bad, "demo")) is .Err(_)
+    }
+    assert !valid_name("A") && !valid_name("a123456789012345678901234")
+    assert valid_name("a12345678901234567890123")
+}
+
+test "a flake reference is literal" {
+    assert flake_url("path:/a&b?$${name}\"") == "path:/a&b?\\$${name}\\\""
+}

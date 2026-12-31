@@ -1,0 +1,135 @@
+/// Line-oriented control and binary payloads share one Lab connection.
+namespace nds_lab
+
+/// A connection error may be retried by `send`, unlike a refusal from the card.
+struct Lost {
+    why: str,
+}
+
+struct Connection {
+    socket: std.os.Fd,
+    host: str,
+    version: u64,
+}
+
+fn Connection.close(move lab: Connection) needs { std.sys.Net } {
+    let Connection { socket, .. } = move lab
+    std.sys.Net.close_quiet(move socket)
+}
+
+fn close_queue(mut q: std.sys.Poller) needs { std.sys.Poll } {
+    if (try std.sys.Poll.close(mut q)) is .Err(_) { return }
+}
+
+const SECOND: u64 = 1000000000
+
+/// Wait for a read or write, also noticing an early reply while uploading.
+priv fn ready(fd: std.os.Fd, write: bool, ns: u64) -> bool needs { std.sys.Poll } fails { Lost } {
+    let stopped = Lost { why: if write { "the lab takes no more bytes" } else { "the lab stopped answering" } }
+    let q = std.sys.Poll.open() ?? fail stopped
+    defer close_queue(mut q)
+    let interest = std.sys.Interest.of(.Readable)
+    if write { interest = interest.with(.Writable) }
+    std.sys.Poll.register_fd(mut q, fd.borrow(), std.sys.Token { raw: 1 }, interest) ?? fail stopped
+    let events: Vec<std.sys.PollEvent> = []
+    let n = std.sys.Poll.wait(mut q, mut events, .Some(ns)) ?? fail stopped
+    if n == 0 { fail stopped }
+    events[0].readable || events[0].hangup || events[0].error
+}
+
+priv fn receive(fd: std.os.Fd, mut bytes: std.bytes.Bytes, limit: u64, ns: u64)
+    needs { std.sys.Net, std.sys.Poll } fails { Lost } {
+    let closed = Lost { why: "the lab closed the connection" }
+    let n = try { std.sys.Net.recv_upto(fd, mut bytes, limit)? } catch {
+        std.sys.IoError { kind: .WouldBlock, .. } => {
+            let _ = ready(fd, false, ns)?
+            std.sys.Net.recv_upto(fd, mut bytes, limit) ?? fail closed
+        },
+        std.sys.IoError { .. } => fail closed,
+    }
+    if n == 0 { fail closed }
+}
+
+fn answer(fd: std.os.Fd, seconds: u64) -> str
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Lost } {
+    let line = std.bytes.Bytes.new()
+    let start = std.time.Timer.start()
+    // Never consume part of a SUM or GET body along with its header.
+    while line.len() < 4096 {
+        let elapsed = start.elapsed_ns()
+        if elapsed >= seconds * SECOND { fail Lost { why: "the lab stopped answering" } }
+        receive(fd, mut line, 1, seconds * SECOND - elapsed)?
+        if line.view_of()[line.len() - 1] == '\n' {
+            return line.to_str_range(0, line.len() - 1) ?? fail Lost { why: "invalid Lab reply" }
+        }
+    }
+    fail Lost { why: "Lab reply too long" }
+}
+
+fn request(fd: std.os.Fd, line: str) needs { std.sys.Net } fails { Lost } {
+    std.sys.Net.send(fd, "$line\n") ?? fail Lost { why: "the lab closed the connection" }
+}
+
+fn ask(fd: std.os.Fd, line: str) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Lost } {
+    request(fd, line)?
+    answer(fd, 180)?
+}
+
+fn want(fd: std.os.Fd, line: str) -> str
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Lost, nds_host.Error } {
+    let response = ask(fd, line)?
+    if !response.starts_with("OK") { fail nds_host.error("$line: $response") }
+    response
+}
+
+fn download(fd: std.os.Fd, size: u64, what: str) -> Vec<u8>
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { Lost, std.sys.IoError } {
+    let data = std.bytes.Bytes.new()
+    let progress = progress_start()
+    while data.len() < size {
+        let left = size - data.len()
+        receive(fd, mut data, if left > 65536 { 65536 } else { left }, 60 * SECOND)?
+        if what != "" { progress.show(what, data.len() / RECORD * PIECE, size / RECORD * PIECE)? }
+    }
+    progress.clear()?
+    std.bytes.Bytes.into_vec(move data)
+}
+
+fn fetch(fd: std.os.Fd, path: str) -> Option<Vec<u8>>
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { Lost, std.sys.IoError } {
+    let reply = ask(fd, "GET $path")?
+    let n = reply.strip_prefix("OK ") ?? return .None
+    let size = std.num.parse_u64(n) ?? return .None
+    .Some(download(fd, size, "")?)
+}
+
+/// Upload in pieces, stopping if the Lab has already refused the rest.
+fn pour(fd: std.os.Fd, data: [u8])
+    needs { std.sys.Net, std.sys.Poll, std.sys.Stdio, std.sys.Clock } fails { Lost, std.sys.IoError } {
+    let progress = progress_start()
+    let at = 0u64
+    while at < data.len {
+        if (std.sys.Net.readable(fd) ?? 0u64) != 0 { break }
+        let end = if data.len - at > PIECE { at + PIECE } else { data.len }
+        let written = try { std.sys.Net.send_vectored2(fd, data[at..end], [])? } catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => {
+                if ready(fd, true, 30 * SECOND)? { break }
+                continue
+            },
+            std.sys.IoError { .. } => break,
+        }
+        if written == 0 { break }
+        at += written
+        progress.show("sent", at, data.len)?
+    }
+    progress.clear()?
+}
+
+fn put(fd: std.os.Fd, path: str, data: [u8])
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { Lost, std.sys.IoError, nds_host.Error } {
+    let line = "PUT $path ${data.len}"
+    request(fd, line)?
+    pour(fd, data)?
+    let response = answer(fd, 180)?
+    if !response.starts_with("OK") { fail nds_host.error("$line: $response") }
+}

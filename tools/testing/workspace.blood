@@ -1,0 +1,57 @@
+/// Only inspect packages in this game. A checkout may also contain other workspaces.
+namespace nds_testing
+
+fn word(c: u8) -> bool { std.text.is_ascii_alnum(c) || c == '_' }
+
+/// Members are paths relative to the workspace. A ROM build replaces its private
+/// copies, so a member must not escape that directory or overlap a generated link.
+priv fn valid_member(name: str) -> bool {
+    if name == "" || (!word(name.byte(0)) && name.byte(0) < 128) { return false }
+    let bytes: [u8] = name
+    for c in bytes { if c < 128 && !word(c) && c != '-' && c != '/' && c != '.' && c != ' ' { return false } }
+    let path = name.split("/")
+    let parent = if std.os.windows() { std.text.lower(path[0]) } else { path[0].clone() }
+    if parent == "build" || parent == "assets" || parent == "c" { return false }
+    for item in path {
+        if item == "" || item == "." || item == ".." { return false }
+        if std.os.windows() && (item.ends_with(".") || item.ends_with(" ")) { return false }
+    }
+    true
+}
+
+/// Blood permits comments, newlines and optional commas in a list.
+fn members(source: str) -> Option<Vec<str>> {
+    let plain = ""
+    for row in source.lines() {
+        if (try row.split_once("//")) is .Ok(p) { plain.push(p.before) } else { plain.push(row) }
+        plain.push("\n")
+    }
+    let list = plain.split_once("members") ?? return .None
+    let key = list.after.trim_start().strip_prefix(":") ?? return .None
+    let text = key.trim_start().strip_prefix("[") ?? return .None
+    let paths: Vec<str> = []
+    let at = 0u64
+    while at < text.len {
+        let c = text.byte(at)
+        if c == ']' {
+            if paths.is_empty() || text[at + 1..text.len].contains("members") { return .None }
+            return .Some(paths)
+        }
+        if c == ',' || std.text.is_ascii_space(c) { at += 1; continue }
+        if c != '"' { return .None }
+        let path = std.json.get_str(text, mut at) ?? return .None
+        if path == ".nds/nds" || path == ".nds/nds_ui" || path == ".nds/assets" { continue }
+        if !valid_member(path) { return .None }
+        paths.push(path)
+    }
+    .None
+}
+
+fn packages(root: str) -> Option<Vec<str>> needs { std.sys.Fs } {
+    let source = std.sys.Fs.read_text("$root/workspace.blood") ?? return .None
+    let paths = members(source) ?? return .None
+    for path in paths {
+        if !nds_host.is_file("$root/$path/package.blood") { return .None }
+    }
+    .Some(paths)
+}

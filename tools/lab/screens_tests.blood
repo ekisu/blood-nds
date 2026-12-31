@@ -1,0 +1,60 @@
+namespace nds_lab
+
+/// Read the first (and only) IDAT from the small RGB encoder.
+priv fn rows_of(image: Vec<u8>) -> Vec<u8> fails { std.compress.deflate.Error } {
+    assert image[0..8] == [137u8, 80, 78, 71, 13, 10, 26, 10]
+    assert image[12..16] == b"IHDR" && std.bytes.load_u32_be(image.view_of(), 16) == 256
+    let end = 41 + std.bytes.load_u32_be(image.view_of(), 33).to_u64()
+    assert image[37..41] == b"IDAT" && image[end + 8..end + 12] == b"IEND"
+    assert std.hash.crc32(image[37..end]) == std.bytes.load_u32_be(image.view_of(), end)
+    std.compress.deflate.inflate_zlib(image[41..end], std.compress.deflate.Options.default())?
+}
+
+test "a single display expands all five bits into each RGB channel" {
+    let data = Vec.filled(MAIN_BYTES, 0u8)
+    data.put_u16_le(0, 0x83ff)
+    data.put_u16_le(2, 0x7c00)
+    let rows = rows_of(single_screen(data.view_of()))?
+    assert rows.len() == HEIGHT * ROW_BYTES && rows[0..7] == [0u8, 255, 255, 0, 0, 0, 255]
+}
+
+test "play draws a sprite over a tile, blends them, then applies the display brightness" {
+    provide { std.sys.Stdio.Null } {
+        let raw = Vec.filled(HEADER + 2 * BANK + MAIN_BYTES, 0u8)
+        assert (try both_screens("old.raw", raw.view_of())) is .Err(_)
+        for i in 0..8 { raw[i] = b"NDSSHOT1"[i] }
+        raw.put_u32_le(20, 0x11110) // display BG0 and 1D sprites
+        raw.put_u16_le(24, 0x0100)  // 4bpp tiles, map at offset 2048
+        raw.put_u16_le(36, 0x0100)  // BG0 can be the second blend target
+        raw.put_u16_le(38, 0x0808)
+        raw.put_u16_le(18, 0x8008)
+        raw.put_u16_le(PALETTE + 2, 31)
+        raw.put_u16_le(PALETTE + 512 + 4, 0x7c00)
+        for i in 0..128 { raw.put_u16_le(OAM + i * 8, 512) }
+        raw.put_u16_le(OAM, 1024)
+        raw[HEADER] = 0x11
+        raw[HEADER + BANK] = 2
+        raw.put_u16_le(HEADER + 2 * BANK, 0x03e0)
+        let rows = rows_of(both_screens("play.raw", raw.view_of())?)?
+        assert rows.len() == 2 * HEIGHT * ROW_BYTES
+        assert rows[0..7] == [0u8, 60, 0, 60, 125, 0, 0]
+        let second = HEIGHT * ROW_BYTES
+        assert rows[second..second + 4] == [0u8, 0, 251, 0]
+    }
+}
+
+test "affine bitmap backgrounds clip or wrap negative positions" {
+    let data = Vec.filled(HEADER + BANK, 0u8)
+    data.put_u32_le(56, 0xffffff00)
+    data.put_u16_le(HEADER + 254, 0x83e0)
+    let layer = Layer { index: 2, control: 132, bitmap: true }
+    assert bitmap_pixel(data.view_of(), layer, 0, 0) is .None
+    layer.control = layer.control | 8192
+    assert bitmap_pixel(data.view_of(), layer, 0, 0) == .Some(0x03e0)
+}
+
+test "the replay reconnect budget includes the script time limit" {
+    assert time_limit(b"# test\n  limit 9   # comment\nreset\n") == 9
+    assert time_limit(b"reset\n") == 300
+    assert time_limit(b"limit 36001\n") == 300
+}

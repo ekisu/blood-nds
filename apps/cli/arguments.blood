@@ -1,0 +1,117 @@
+/// Options for the kit. `test` also accepts Blood's own flags without interpreting them here.
+namespace blood_nds
+
+@derive(cli.Command)
+@cli.Command(name: "blood-nds", about: "Build Nintendo DS games written in Blood.", after_help: "Run game commands in the folder with nds.toml or below it.")
+pub enum Command {
+    @cli.Command(help: "Start a game")
+    New {
+        @cli.Command(positional: true, help: "Directory for the new game")
+        dir: str,
+        @cli.Command(long: "from", value_name: "URL", help: "Use another blood-nds flake")
+        source: Option<str>,
+    },
+    @cli.Command(help: "Refresh the SDK and assets in .nds/ for the editor")
+    Sync,
+    @cli.Command(help: "Type-check the game")
+    Check,
+    @cli.Command(help: "Run blood test [ARGS], or test --rom [-k TEXT] to run ARM code on an emulated DS")
+    Test {
+        @cli.Command(help: "Run the tests themselves on an emulated DS")
+        rom: bool,
+        @cli.Command(short: "k", value_name: "TEXT", help: "Only tests whose name contains TEXT")
+        filter: Option<str>,
+    },
+    @cli.Command(help: "Make build/NAME.nds")
+    Build,
+    @cli.Command(help: "Find the source line of a crash: in FUNCTION (expr EXPR)")
+    Where {
+        @cli.Command(positional: true) function: str,
+        @cli.Command(positional: true) expr: str,
+    },
+    @cli.Command(help: "Run on an emulated DS or DSi without a window")
+    Emu { action: Emu },
+    @cli.Command(help: "Build and open in melonDS or DeSmuME")
+    Run,
+    @cli.Command(help: "Build and copy to a DS running an FTP server")
+    Send {
+        @cli.Command(positional: true, value_name: "HOST:PORT") host: str,
+        @cli.Command(positional: true) dir: Option<str>,
+    },
+    @cli.Command(help: "Install or use the Lab on a DSi")
+    Lab { action: Lab },
+    @cli.Command(help: "Remove build/ and .nds/")
+    Clean,
+}
+
+@derive(cli.Command)
+pub enum Emu {
+    @cli.Command(help: "Run as fast as possible; SCRIPT plays keys and stylus")
+    Run {
+        @cli.Command(positional: true, value_name: "SECONDS") first: Option<str>,
+        @cli.Command(positional: true) script: Option<str>,
+    },
+    @cli.Command(help: "Run offline, one frame per acknowledgment on standard input")
+    Replay {
+        @cli.Command(positional: true) card: str,
+        @cli.Command(positional: true, value_name: "SECONDS") first: Option<str>,
+        @cli.Command(positional: true) extra: Option<str>,
+    },
+    @cli.Command(help: "Run at console speed with the internet, a copy of CARD and input on stdin")
+    Live {
+        @cli.Command(positional: true) card: str,
+        @cli.Command(positional: true) seconds: Option<str>,
+    },
+}
+
+@derive(cli.Command)
+pub enum Lab {
+    @cli.Command(help: "Print the address of an open Lab, or check a specific host")
+    Find { @cli.Command(positional: true) host: Option<str> },
+    @cli.Command(help: "Install the Lab on a DSi running an FTP server")
+    Install { @cli.Command(positional: true, value_name: "HOST:PORT") host: str },
+    @cli.Command(help: "Replace an open Lab app with this version")
+    Update { @cli.Command(positional: true) host: Option<str> },
+    @cli.Command(help: "Build the ROM used by lab run or lab play")
+    Build { @cli.Command(help: "Build with playback enabled") play: bool },
+    @cli.Command(help: "Run the game on a DSi and bring back its log")
+    Run {
+        @cli.Command(positional: true) host: Option<str>,
+        @cli.Command(positional: true) seconds: Option<str>,
+    },
+    @cli.Command(help: "Play SCRIPT on the DSi and bring back its log and screen pictures")
+    Play {
+        @cli.Command(positional: true, value_name: "SCRIPT_OR_HOST", help: "Script path, or the Lab address when a second argument follows") first: str,
+        @cli.Command(positional: true, help: "Script path when a host was given") script: Option<str>,
+    },
+    @cli.Command(help: "Copy changed parts of FILE to a full PATH on the card; resume after a break")
+    Send {
+        @cli.Command(positional: true) file: str,
+        @cli.Command(positional: true) path: str,
+        @cli.Command(positional: true) host: Option<str>,
+        @cli.Command(help: "Write over an existing file") replace: bool,
+        @cli.Command(help: "Make missing folders") mkdir: bool,
+        @cli.Command(help: "Read back the entire file") check: bool,
+    },
+}
+
+fn flake_source(source: Option<str>, configured: str) -> str fails { nds_host.Error } {
+    if source is .Some(url) {
+        if url == "" { fail nds_host.error("--from needs a URL") }
+        return url.clone()
+    }
+    if configured == "" { "github:ekisu/blood-nds" } else { configured.clone() }
+}
+
+fn digits(word: str) -> bool {
+    let bytes: [u8] = word
+    for b in bytes { if !std.text.is_ascii_digit(b) { return false } }
+    word != ""
+}
+
+fn parse(words: Vec<str>) -> Command fails { cli.Usage } {
+    if words.len() == 0 || (words.len() == 1 && words[0] == "help") {
+        return cli.parse<Command>(["--help"])?
+    }
+    cli.parse<Command>(words)?
+}

@@ -1,0 +1,53 @@
+namespace nds_build
+
+priv fn git(root: str, args: Vec<str>) -> str needs { std.sys.Process } {
+    let cmd = nds_host.command(root, "git", args)
+    cmd.stderr = .Null
+    (nds_host.capture(cmd) ?? "").trim()
+}
+
+priv fn build_id(root: str, sum: str) -> str needs { std.sys.Process } {
+    let commit = git(root, ["rev-parse", "--short", "HEAD"])
+    if commit != "" {
+        if git(root, ["status", "--porcelain"]) != "" { commit.push("+") }
+        commit.push(" ")
+    }
+    "${commit}program ${sum[0..8]}"
+}
+
+/// Return the ROM path relative to the game. All children get their own working directory.
+pub fn build(home: str, project: Project, mode: Mode) -> str
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock, nds_llvm.Splitter }
+    fails { nds_host.Error, std.sys.IoError } {
+    let root = project.root
+    let c = project.config
+    need_blood(root)?
+    need_blocksds()?
+    sync(home, project)?
+    if c.https {
+        let tls = nds_host.env("BLOOD_NDS_TLS")
+        if tls == "" || !nds_host.is_file("$tls/roots.bin") {
+            fail nds_host.error("https = true needs Mbed TLS: point BLOOD_NDS_TLS to this flake's mbedtls package (nix develop does)")
+        }
+    }
+    if c.dsi { need_wifi("dsi = true")? }
+    nds_host.say("blood  ${c.entry}")?
+    emit_ir(project, "build/ir", "$root/build/blood.log")?
+    let sum = nds_llvm.lower(home, root)?
+    let gen = "$root/build/gen"
+    let id = if c.crash_log != "" && !(mode is .Tests) { build_id(root, sum) } else { "" }
+    // The emulator can also run a lab-flavoured game (tests/lines).
+    let config = header(c, mode, id, nds_host.env("lab_seconds"), nds_host.env("lab_play") != "")
+    nds_host.put("$gen/config.h", config)?
+    nds_host.put("$gen/banner.txt", banner(c))?
+    if nds_host.is_file("$root/icon.bmp") {
+        nds_host.put("$gen/icon.bmp", std.sys.Fs.read("$root/icon.bmp")?.view_of())?
+    } else if std.sys.Fs.exists("$gen/icon.bmp")? { std.sys.Fs.remove("$gen/icon.bmp")? }
+    nds_host.say("link   blocksds")?
+    link(home, "$root/build", .Game { dsi: c.dsi, https: c.https })?
+    let rom = "build/${rom_name(c, mode)}.nds"
+    if rom != "build/game.nds" { std.sys.Fs.rename("$root/build/game.nds", "$root/$rom")? }
+    let kb = std.sys.Fs.stat("$root/$rom")?.len / 1024
+    nds_host.say("ok     $rom ($kb KB)")?
+    rom
+}

@@ -9,7 +9,7 @@
 #define BOTTOM 0 // the main engine, on the touch screen
 #define TOP 1
 
-// ---- generated from assets/ by tools/assets/generate ----
+// ---- generated from assets/ by tools/assets/ ----
 
 typedef struct { u16 w, h; s16 palette; const void *pixels; } NdsImage; // palette -1: 16-bit pixels
 typedef struct { u16 w, h, tile_count, palette_count; const u32 *tiles; const u16 *palettes, *map; const u8 *pixels; } NdsBackground; // tiles and a map, or pixels when it has too many colors for that

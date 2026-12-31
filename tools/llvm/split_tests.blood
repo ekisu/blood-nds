@@ -1,0 +1,35 @@
+namespace nds_llvm
+
+test "the LLVM bridge returns parse, link and write errors without losing the next build" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, Splitter } {
+        let scratch = std.r#test.TempDir.with_prefix("llvm split")?
+        defer std.r#test.TempDir.close_quiet(move scratch)
+        let dir = scratch.path()
+        std.sys.Fs.write_atomic("$dir/first input", "define i32 @blood_main() { ret i32 42 }\n")?
+        std.sys.Fs.write_atomic("$dir/second", "invalid IR")?
+        let groups: Vec<str> = ["first input", "second"]
+        assert (try split(dir, groups)) is .Err(e) && e.message.contains("second")
+        std.sys.Fs.write_atomic("$dir/second", "define i32 @blood_main() { ret i32 7 }\n")?
+        assert (try split(dir, groups)) is .Err(e) && e.message.contains("blood_main")
+        std.sys.Fs.write_atomic("$dir/second", "define void @unused() { ret void }\n")?
+        std.sys.Fs.make_dir_all("$dir/0.bc")?
+        assert (try split(dir, groups)) is .Err(e) && e.message.contains("0.bc")
+        std.sys.Fs.remove_tree("$dir/0.bc")?
+        split(dir, groups)?
+        assert shards(dir, ".bc")? == ["0.bc"]
+        assert std.sys.Fs.read("$dir/0.bc")?.view_of()[0..4] == b"BC\xc0\xde"
+    }
+}
+
+test "the LLVM workers write every part of a large live program in the supplied directory" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, Splitter } {
+        let scratch = std.r#test.TempDir.with_prefix("llvm parts")?
+        defer std.r#test.TempDir.close_quiet(move scratch)
+        let dir = scratch.path()
+        let calls = "  call void @sink()\n".repeat(96 * 1024)
+        std.sys.Fs.write_atomic("$dir/main", "declare void @sink()\ndefine void @blood_main() {\n${calls}  ret void\n}\n")?
+        split(dir, ["main"])?
+        assert shards(dir, ".bc")?.len() == 24
+        for i in 0..24 { assert std.sys.Fs.stat("$dir/$i.bc")?.len > 0 }
+    }
+}

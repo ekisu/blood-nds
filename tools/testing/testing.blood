@@ -1,0 +1,63 @@
+/// Host tests. Only games that use nds.Console.Emulated need a console ROM.
+namespace nds_testing
+
+priv fn uses_console(root: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    for entry in std.sys.Fs.list(root)? {
+        let path = "$root/${entry.name}"
+        if entry.kind is .Dir {
+            if entry.name != ".nds" && entry.name != "build" && uses_console(path)? { return true }
+        } else if entry.kind is .File && entry.name.ends_with(".blood") {
+            if (std.sys.Fs.read_text(path) ?? "").contains("nds.Console.Emulated") { return true }
+        }
+    }
+    false
+}
+
+priv fn console(home: str, p: nds_build.Project)
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Clock }
+    fails { nds_host.Error, std.sys.IoError } {
+    nds_build.need_blocksds()?
+    let root = p.root
+    let out = "$root/build/console"
+    let sum = "${console_key(home, p)?}\n"
+    if nds_host.is_file("$out/console.nds") && (std.sys.Fs.read_text("$out/sum") ?? "") == sum { return }
+    std.sys.Fs.remove_tree(out)?
+    nds_host.copy_tree("$root/build/gen", "$out/gen")?
+    let code = nds_build.console_calls(home)?
+    nds_host.put("$out/gen/calls.inc", code.ds)?
+    nds_host.put("$out/gen/config.h", "#define NDS_HEAP_KB 64\n#define NDS_SAVE_NAME \"test\"\n#define NDS_DSI false\n#define NDS_EMU\n")?
+    nds_host.put("$out/gen/functions.h", "static const struct { u32 id; const char *name; } nds_functions[] = {{0, 0}};\n")?
+    nds_host.say("link   the console for tests")?
+    nds_build.link(home, out, .Console { https: p.config.https })?
+    nds_host.put("$out/sum", sum)?
+}
+
+pub fn host(home: str, p: nds_build.Project, args: [str])
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Clock }
+    fails { nds_host.Error, std.sys.IoError } {
+    let root = p.root
+    std.sys.Fs.remove_tree("$root/build/shots")?
+    nds_build.sync(home, p)?
+    // Blood can run other tests even after refusing one. Check the entire workspace first.
+    let check = nds_host.command(root, "blood", ["check"])
+    check.stdout = .Null
+    nds_host.run(check)?
+    let cmd = nds_host.command(root, "blood", ["test"])
+    for arg in args { cmd.args.push(arg.clone()) }
+    if !uses_console(root)? { return nds_host.run(cmd)? }
+
+    let _ = nds_emulator.executable()?
+    console(home, p)?
+    let cards = std.r#test.TempDir.with_prefix("blood-nds-cards")?
+    defer std.r#test.TempDir.close_quiet(move cards)
+    std.sys.Fs.make_dir_all("$root/build/shots")?
+    nds_host.with_env(mut cmd, [
+        ("NDS_TEST_EMU", nds_host.env("BLOOD_NDS_EMU")),
+        ("NDS_TEST_CONSOLE", "$root/build/console/console.nds"),
+        ("NDS_TEST_SHOTS", "$root/build/shots"),
+        ("NDS_TEST_CARDS", cards.path()),
+    ])
+    if args.len == 0 && nds_host.env("BLOOD_NO_VERDICT_CACHE") == "" {
+        cached_host(home, p, cmd)?
+    } else { nds_host.run(cmd)? }
+}

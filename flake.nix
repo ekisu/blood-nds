@@ -13,7 +13,7 @@
     in
     {
       packages = each (pkgs: system: release: rec {
-        # Must match BLOOD_VERSION in apps/cli/blood-nds: tools/llvm/lower depends on this compiler's output.
+        # Must match BLOOD_VERSION in tools/build/toolchain.blood: tools/llvm/rewrite.blood depends on this compiler's output.
         blood = pkgs.stdenvNoCC.mkDerivation rec {
           pname = "blood";
           version = "0.0.26";
@@ -22,6 +22,7 @@
             inherit (release) sha256;
           };
           sourceRoot = ".";
+          nativeBuildInputs = [ pkgs.patchelf ];
           dontConfigure = true;
           dontBuild = true;
           dontFixup = true;
@@ -29,6 +30,10 @@
             root=$(dirname "$(find . -name std-store -maxdepth 3 | head -1)")
             mkdir -p $out/lib $out/bin
             cp -r --preserve=timestamps "$root" $out/lib/blood
+            # The release uses the distribution's /lib loader. The CLI build and
+            # `blood pkg fetch` also run inside the Nix sandbox.
+            patchelf --set-interpreter ${pkgs.stdenv.cc.bintools.dynamicLinker} \
+              --set-rpath ${pkgs.stdenv.cc.libc}/lib $out/lib/blood/blood
             ln -s ../lib/blood/blood $out/bin/blood
           '';
         };
@@ -71,22 +76,55 @@
             $CC -O2 -Wall -Wextra -Werror -I. -I${common}/include -I${./sdk/nds} -I${./sdk/runtime/shared} -DNDS_EMU_CORE="\"$out/lib/melondsds_libretro.so\"" ${./tools/emulator/emu.c} -o $out/bin/nds-emu -ldl -lcrypto
           '';
 
-        # Link Blood's IR, remove dead code and divide the rest between LLVM workers.
-        split = pkgs.runCommandCC "blood-nds-split" { nativeBuildInputs = [ pkgs.llvmPackages_21.llvm ]; } ''
-          mkdir -p $out/bin
-          $CXX -O2 ${./tools/llvm/split.cpp} $(llvm-config --cxxflags --ldflags --libs) -o $out/bin/blood-nds-split
-        '';
+        # Blood compiles split.cpp as part of nds_llvm. Give only the host
+        # workspace's compiler the search paths for the LLVM 21 C++ API.
+        hostClang = clang.overrideAttrs (old: {
+          name = "clang-with-llvm";
+          buildCommand = old.buildCommand + ''
+            echo "-cxx-isystem ${pkgs.llvmPackages_21.llvm.dev}/include" >> $out/nix-support/libcxx-cxxflags
+            # Blood runs test binaries outside the package fixup phase, with
+            # a clean environment. They need the runtime paths at link time.
+            llvmLib=${pkgs.llvmPackages_21.llvm.lib}/lib
+            echo "-L$llvmLib -rpath $llvmLib -rpath ${pkgs.stdenv.cc.cc.lib}/lib" >> $out/nix-support/cc-ldflags
+          '';
+        });
+
+        # Let Blood verify the locked dependencies. Keep its package trees and receipts,
+        # but leave the mutable Git mirrors out of the fixed-output derivation.
+        hostDeps = pkgs.stdenvNoCC.mkDerivation {
+          name = "blood-nds-host-deps";
+          src = self;
+          nativeBuildInputs = [ blood pkgs.gitMinimal pkgs.cacert ];
+          dontConfigure = true;
+          dontBuild = true;
+          dontFixup = true;
+          installPhase = ''
+            export HOME=$TMPDIR BLOOD_PKG_CACHE=$TMPDIR/pkgs
+            blood pkg fetch
+            rm -rf "$BLOOD_PKG_CACHE/git"
+            mv "$BLOOD_PKG_CACHE" "$out"
+          '';
+          outputHashMode = "recursive";
+          outputHash = "sha256-VeXv4hDg2bl9ohWT9yvOjD3vhZUKm0vkAYoiicBpc1o=";
+        };
 
         blood-nds = pkgs.stdenvNoCC.mkDerivation {
           name = "blood-nds";
           src = self;
-          nativeBuildInputs = [ pkgs.makeWrapper pkgs.perl ];
-          dontBuild = true;
+          nativeBuildInputs = [ blood pkgs.makeWrapper ];
+          dontConfigure = true;
+          buildPhase = ''
+            export HOME=$TMPDIR BLOOD_CC=${hostClang}/bin/clang
+            # Blood requires the cache directory to belong to the user running it.
+            cp -r ${hostDeps} "$TMPDIR/host-pkgs"
+            chmod -R u+w "$TMPDIR/host-pkgs"
+            BLOOD_PKG_CACHE="$TMPDIR/host-pkgs" blood build blood_nds.main --release --offline --frozen -o build/blood-nds
+          '';
           installPhase = ''
-            mkdir -p $out/share/blood-nds $out/bin
+            mkdir -p $out/share/blood-nds $out/bin $out/libexec
             cp -r apps sdk tools template $out/share/blood-nds/
-            patchShebangs --build "$out/share/blood-nds/tools"
-            makeWrapper $out/share/blood-nds/apps/cli/blood-nds $out/bin/blood-nds \
+            cp build/blood-nds $out/libexec/
+            makeWrapper $out/libexec/blood-nds $out/bin/blood-nds \
               --set BLOOD_NDS_HOME $out/share/blood-nds \
               --set-default BLOOD_CC ${clang}/bin/clang \
               --set-default BLOCKSDS ${blocksds.variables.BLOCKSDS} \
@@ -94,7 +132,7 @@
               --set-default BLOOD_NDS_TLS ${mbedtls} \
               --set-default BLOOD_NDS_WIFI ${dswifi} \
               --set-default BLOOD_NDS_EMU ${emulator} \
-              --prefix PATH : ${pkgs.lib.makeBinPath [ blood split pkgs.llvmPackages_21.llvm pkgs.imagemagick pkgs.perl pkgs.curl pkgs.git ]}
+              --prefix PATH : ${pkgs.lib.makeBinPath [ blood pkgs.coreutils pkgs.llvmPackages_21.llvm pkgs.imagemagick pkgs.curl pkgs.git ]}
           '';
           # tests/run uses the checkout. Exercise the installed wrapper and its copy of the SDK too.
           doInstallCheck = true;
@@ -121,8 +159,9 @@
         # For tests/run in this repository: the tool from the checkout.
         dev = pkgs.mkShellNoCC {
           inputsFrom = [ self.devShells.${system}.default ];
-          packages = [ self.packages.${system}.split pkgs.llvmPackages_21.llvm pkgs.imagemagick pkgs.perl ];
-          BLOOD_CC = "${self.packages.${system}.clang}/bin/clang";
+          packages = [ pkgs.llvmPackages_21.llvm pkgs.imagemagick pkgs.perl ];
+          BLOOD_CC = "${self.packages.${system}.hostClang}/bin/clang";
+          BLOOD_NDS_HOST_DEPS = self.packages.${system}.hostDeps;
           inherit (self.packages.${system}.blocksds.variables) BLOCKSDS WONDERFUL_TOOLCHAIN;
           BLOOD_NDS_TLS = self.packages.${system}.mbedtls;
           BLOOD_NDS_WIFI = self.packages.${system}.dswifi;

@@ -1,0 +1,127 @@
+/// Determine which host tests only use the emulated DS. When Blood's caller
+/// graph is incomplete or a test can read the host, run it again.
+namespace nds_testing
+
+const CONSOLE: str = "nds.Console.Emulated"
+
+/// Raw OS bindings or linked libraries can read host state without a Host layer.
+/// Even a mention in a comment is enough to turn this optimization off.
+fn scan(text: str) -> Option<bool> {
+    let external = false
+    let bytes: [u8] = text
+    let i = 0u64
+    while i < bytes.len {
+        if !word(bytes[i]) { i += 1; continue }
+        let start = i
+        while i < bytes.len && word(bytes[i]) { i += 1 }
+        let token = text[start..i]
+        match token {
+            "Libc" | "Argv" | "ExitCleanup" | "TrapChild" | "c_sources" | "libs" | "frameworks" | "ld_flags" => return .None,
+            "extern" => { external = true },
+            _ => { if token.ends_with("Sys") { return .None } },
+        }
+    }
+    .Some(external)
+}
+
+priv fn declarations(root: str, path: str, mut out: Vec<str>) -> bool needs { std.sys.Fs } {
+    let entries = std.sys.Fs.list("$root/$path") ?? return false
+    for entry in entries {
+        let file = "$path/${entry.name}"
+        if entry.kind is .Dir {
+            if !declarations(root, file, mut out) { return false }
+        } else if entry.kind is .Symlink { return false }
+        else if file.ends_with(".blood") {
+            let text = std.sys.Fs.read_text("$root/$file") ?? return false
+            let has_extern = scan(text) ?? return false
+            if has_extern { out.push(file) }
+        }
+    }
+    true
+}
+
+/// Ask Blood for all the services in files containing extern declarations,
+/// including any private services. Unknown declarations prevent cache reuse.
+priv fn foreign(root: str, paths: Vec<str>) -> Option<Set<str>> needs { std.sys.Fs, std.sys.Process } {
+    let files: Vec<str> = []
+    for path in paths { if !declarations(root, path, mut files) { return .None } }
+    let bindings: Set<str> = Set.new()
+    if files.is_empty() { return .Some(bindings) }
+    let args: Vec<str> = ["map", "--names"]
+    for name in files { args.push("--file"); args.push(name.clone()) }
+    let text = query(root, args) ?? return .None
+    let doc = std.json.Doc.parse(text) ?? return .None
+    let list = doc.root()
+    if !list.is_array() { return .None }
+    let seen: Set<str> = Set.new()
+    let defs = list.elems()
+    while defs.next(list) is .Some(def) {
+        if string(def, "kind") != "service" { continue }
+        let name = string(def, "name")
+        if name == "" { return .None }
+        let _ = seen.insert(string(def, "file"))
+        let _ = bindings.insert(name)
+    }
+    for name in files { if !seen.contains(name) { return .None } }
+    .Some(bindings)
+}
+
+fn callers(doc: std.json.Doc, targets: Vec<str>, bindings: Set<str>, all: Map<str, str>) -> Option<Vec<str>> {
+    let reply = doc.root()
+    let items = reply.get("items") ?? return .None
+    if !yes(reply, "ok") || !items.is_array() || items.len() != targets.len() || count(reply, "count") != .Some(targets.len()) {
+        return .None
+    }
+    let on_ds: Set<str> = Set.new()
+    let reads: Set<str> = Set.new()
+    for i in 0..targets.len() {
+        let target = targets[i]
+        let item = items.at(i) ?? return .None
+        let list = item.get("callers") ?? return .None
+        if string(item, "target") != target || string(item, "binding") != target || string(item, "mode") != "all"
+            || string(item, "edges") != "all" || !list.is_array() || list.len() == 0 || count(item, "count") != .Some(list.len()) {
+            return .None
+        }
+        let complete = target == CONSOLE || bindings.contains(target)
+        let entries = list.elems()
+        while entries.next(list) is .Some(caller) {
+            let name = string(caller, "name")
+            let file = string(caller, "file")
+            let kind = string(caller, "kind")
+            if name == "" || name != string(caller, "binding") || file == "" || kind == "" { return .None }
+            if name == "std.sys.Host" { complete = true }
+            if kind == "test" {
+                if !all.contains(name) { return .None }
+                if target == CONSOLE { let _ = on_ds.insert(name) } else { let _ = reads.insert(name) }
+            } else if !file.starts_with("std/") || count(caller, "line") != .Some(0) {
+                // The source walk cannot rule out implicit calls through an impl.
+                // A layer may provide a game's own C service just in a ROM.
+                if bindings.contains(target) && kind == "layer" { continue }
+                if target == CONSOLE || kind != "fn" { return .None }
+            }
+        }
+        if !complete { return .None }
+    }
+    let names = on_ds.items()
+    if names.is_empty() { return .None }
+    for name in names { if reads.contains(name) { return .None } }
+    names.sort()
+    .Some(names)
+}
+
+fn emulated(root: str, paths: Vec<str>, all: Map<str, str>) -> Option<Vec<str>> needs { std.sys.Fs, std.sys.Process } {
+    let bindings = foreign(root, paths) ?? return .None
+    let targets: Vec<str> = [CONSOLE]
+    for layer in ["SystemFs", "SystemProcess", "SystemEnv", "Net.Live", "Clock.Live", "Unix.Live", "Dns.Live",
+        "Poll.Live", "Signals.Live", "SystemStdio", "Tty.Live", "Random.Live", "TlsRoots.Live"] {
+        targets.push("std.sys.$layer")
+    }
+    let extras = bindings.items()
+    extras.sort()
+    targets.append_cloned(extras)
+    let args: Vec<str> = ["show", "--callers", "--all"]
+    args.append_cloned(targets)
+    let text = query(root, args) ?? return .None
+    let doc = std.json.Doc.parse(text) ?? return .None
+    callers(doc, targets, bindings, all)
+}

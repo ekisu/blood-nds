@@ -70,7 +70,7 @@ static uint64_t finish_filled(void *list, size_t count, size_t each) {
 // What a list may hold: the DS has room for this much, and says how much it filled.
 static uint32_t room_for(size_t count, size_t each) { return count * each > sizeof calls->out ? sizeof calls->out / each : count; }
 
-#include "calls.inc" // generated from nds.Shim by tools/build/calls
+#include "calls.inc" // generated from nds.Shim by tools/build/calls.blood
 
 // They came back with the last frame.
 uint32_t nds_pressed(void) { return calls ? calls->pressed : 0; }

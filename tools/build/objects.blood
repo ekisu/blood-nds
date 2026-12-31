@@ -1,0 +1,97 @@
+/// Share compiled C across games. Warnings and files with .incbin are never cached.
+namespace nds_build
+
+struct Unit {
+    source: str,
+    object: str,
+    cached: str,
+}
+
+priv fn gcc(plan: Link, unit: Unit, preprocess: bool) -> std.sys.Command {
+    let cmd = nds_host.command(plan.dir, "${plan.prefix}gcc", plan.flags)
+    cmd.stdout = .Null
+    cmd.stderr = .Capture
+    if preprocess { cmd.args.append_cloned(["-E", "-P", unit.source.clone(), "-o", "${unit.object}.i"]) }
+    else { cmd.args.append_cloned(["-c", unit.source.clone(), "-o", unit.object.clone()]) }
+    cmd
+}
+
+priv fn compile_all(plan: Link, units: Vec<Unit>, preprocess: bool) -> Vec<std.sys.Output>
+    needs { std.sys.Process, std.sys.Stdio } fails { nds_host.Error, std.sys.IoError } {
+    let jobs: Vec<std.sys.Command> = []
+    for unit in units { jobs.push(gcc(plan, unit, preprocess)) }
+    let outputs = std.sys.run_batch(jobs, 12)?
+    let failed = false
+    for result in outputs {
+        if result.stderr != "" { std.sys.Stdio.write_err_bytes(result.stderr)? }
+        if nds_host.exit_code(result.status) != 0 { failed = true }
+    }
+    if failed { nds_host.require_success(1)? }
+    outputs
+}
+
+fn object_key(compiler: str, flags: Vec<str>, source: [u8]) -> str {
+    if std.bytes.find(source, 0, source.len, b"incbin") < source.len { return "" }
+    let hash = std.crypto.Sha256.new()
+    hash.update(compiler)
+    for arg in flags { hash.update(b"\0"); hash.update(arg) }
+    hash.update(b"\0")
+    hash.update(source)
+    std.enc.hex_32(hash.finish())
+}
+
+priv fn restore(file: str, dest: str) -> bool needs { std.sys.Fs } {
+    try {
+        let _ = std.sys.Fs.copy_file(file, dest)?
+        nds_host.touch(file)
+        true
+    } catch { std.sys.IoError { .. } => false }
+}
+
+priv fn missing(plan: Link, dir: str, units: Vec<Unit>) -> Vec<Unit>
+    needs { std.sys.Process, std.sys.Stdio, std.sys.Fs } fails { nds_host.Error, std.sys.IoError } {
+    let version = nds_host.capture(nds_host.command(plan.dir, "${plan.prefix}gcc", ["--version"]))?
+    let compiler = "$version${nds_host.read_text(plan.specs)?}"
+    let _ = compile_all(plan, units, true)?
+    let todo: Vec<Unit> = []
+    for unit in units {
+        let output = "${plan.dir}/${unit.object}"
+        let source = std.sys.Fs.read("$output.i")?
+        std.sys.Fs.remove("$output.i")?
+        let key = object_key(compiler, plan.flags, source.view_of())
+        let hit = if key == "" { "" } else { "$dir/$key.o" }
+        if hit != "" && restore(hit, output) { continue }
+        todo.push(Unit { source: unit.source.clone(), object: unit.object.clone(), cached: hit })
+    }
+    todo
+}
+
+fn objects(plan: Link) -> Vec<str>
+    needs { std.sys.Process, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock }
+    fails { nds_host.Error, std.sys.IoError } {
+    let dir = "${plan.dir}/objects"
+    std.sys.Fs.remove_tree(dir)?
+    std.sys.Fs.make_dir_all(dir)?
+    let inputs: Vec<str> = []
+    let units: Vec<Unit> = []
+    for file in plan.inputs {
+        if !file.ends_with(".c") { inputs.push(file.clone()); continue }
+        let object = "objects/${units.len() + 1}.o"
+        inputs.push(object.clone())
+        units.push(Unit { source: file.clone(), object, cached: "" })
+    }
+    let cache = nds_host.cache_dir("objects")
+    let todo = if cache is .Some(folder) { missing(plan, folder, units)? } else { units }
+    if !todo.is_empty() {
+        let results = compile_all(plan, todo, false)?
+        for i in 0..todo.len() {
+            if results[i].stderr != "" || todo[i].cached == "" { continue }
+            let data = std.sys.Fs.read("${plan.dir}/${todo[i].object}")?
+            try { std.sys.Fs.write_atomic(todo[i].cached, data.view_of())? } catch {
+                std.sys.IoError { .. } => continue,
+            }
+        }
+    }
+    if cache is .Some(folder) { nds_host.prune(folder, 31, |e| e.kind is .File && e.name.ends_with(".o")) }
+    inputs
+}
