@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Keep the ordinary DS example independent of the DSi-only TLS build.
+set -euo pipefail
+cd "$(dirname "$0")"
+tool=${BLOOD_NDS_TOOL:-blood-nds}
+dst=build/https
+mkdir -p "$dst/game"
+cp game/{client,official,console_tls,utc_prompt}.blood "$dst/game/"
+cp https/{main,package}.blood "$dst/game/"
+cp https/{nds.toml,workspace.blood} package.lock "$dst/"
+cd "$dst"
+"$tool" sync
+blood pkg fetch --frozen
+blood check --offline --frozen
+"$tool" build

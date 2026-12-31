@@ -41,6 +41,10 @@ echo "== TCP and UDP on IPv4 and IPv6 loopback"; "$root/tests/sockets"
 echo "== what TCP does on bad networks"; "$root/tests/tcp"
 echo "== stopwatch"; (cd "$root/examples/stopwatch" && "$tool" test && "$tool" build)
 echo "== breakout"; (cd "$root/examples/breakout" && "$tool" test && "$tool" test --rom && "$tool" build)
+echo "== HTTP/1.1 over sockets"
+(cd "$root/examples/http" && "$tool" sync && blood pkg fetch && "$tool" test && "$tool" build)
+echo "== HTTPS with the Mbed TLS client"
+BLOOD_NDS_TOOL="$tool" "$root/examples/http/build-https"
 echo "== timer, with ui"; cd "$root/examples/timer"; "$tool" sync; blood pkg fetch; "$tool" test; "$tool" test --rom; "$tool" build; "$tool" emu run 8
 # Its Start button is green.
 color=$(magick build/emu/end.png -crop 1x1+30+330 +repage -format '%[fx:r<0.3&&g>0.5&&b<0.5]' info:)

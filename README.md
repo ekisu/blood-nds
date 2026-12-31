@@ -229,7 +229,8 @@ and `accept_nonblocking`. Set the listener itself to non-blocking first;
 `accept_nonblocking` sets the mode of the accepted socket. Use `send_from`
 to track partial writes. A blocking operation can delay the next frame.
 For name resolution, add [`nds.Dns`](docs/dns.md) to provide `std.sys.Dns`.
-Use `nds.Http` for HTTP and HTTPS.
+For Blood’s `http.Client`, see the [HTTP and HTTPS examples](docs/http.md).
+Use `nds.Http` for native requests, including verified HTTPS over TLS 1.3.
 See [socket readiness and TCP migration](docs/poll.md) for `nds.Poll`,
 `nds.FramePoll`, `nds.SocketInfo` and handing streams to `nds.Transfer`.
 
@@ -276,6 +277,11 @@ Success gives a nonblocking `std.os.Fd`; use `nds.SocketInfo.peer(fd)` for
 its address. Failure returns the connection to retry or close.
 
 ### HTTP headers
+
+See the [optional HTTP/1.1 example](docs/http.md) for Blood's `http.Client`, GET and POST,
+named hosts, a frame-driven GET and a DSi HTTPS client using Mbed TLS.
+HTTP deadlines use only the monotonic counter. The HTTPS example asks you
+to confirm that the console already shows UTC before it joins Wi-Fi.
 
 `nds.Http.get` and `post` send only what HTTP needs and `User-Agent: blood-nds`. Many servers want to know what a posted body is; `get_with` and `post_with` take headers of your own:
 

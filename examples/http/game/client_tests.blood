@@ -1,0 +1,137 @@
+namespace http_demo
+
+priv fn exchange_over_tcp() needs { std.sys.Net, std.sim.NetCtrl, std.sim.TapeCtrl }
+    fails { std.sys.IoError, http.BadUrl, http.NoTls, http.BadReply, http.BodyTooLarge } {
+    let addr = std.sys.SocketAddr.localhost(8080u16)
+    let listener = std.sys.Net.listen(addr, std.sys.ListenOptions {})?
+    defer std.sys.Net.close_quiet(move listener)
+    let client = std.sys.Net.connect(addr, .None)?
+    defer std.sys.Net.close_quiet(move client)
+    std.sys.Net.set_nonblocking(client, true)?
+    let server = std.sys.Net.accept(listener)?
+    defer std.sys.Net.close_quiet(move server)
+    let tx = request(addr)?
+    let x = Exchange.new()
+    std.sim.NetCtrl.set_faults(std.sim.NetFaults { short_io: true })
+    std.sim.TapeCtrl.load([1u64]) // The first send accepts just one byte.
+    assert x.step(client, tx)? is .None && x.sent == 1
+    std.sim.NetCtrl.set_faults(std.sim.NetFaults.none())
+    assert x.step(client, tx)? is .None && x.sent == tx.len()
+    let got = std.bytes.Bytes.new()
+    while got.len() < tx.len() {
+        assert std.sys.Net.recv_upto(server, mut got, 512)? > 0
+    }
+    assert got.view_of() == b"GET / HTTP/1.1\r\nHost: 127.0.0.1:8080\r\nUser-Agent: blood\r\nAccept: */*\r\nConnection: close\r\n\r\n"
+    assert x.step(client, tx)? is .None
+    std.sys.Net.send(server, b"HTTP/1.1 200 OK\r\nContent-Le")?
+    assert x.step(client, tx)? is .None
+    std.sys.Net.send(server, b"ngth: 5\r\n\r\nhe")?
+    assert x.step(client, tx)? is .None
+    assert x.step(client, tx)? is .None
+    std.sys.Net.send(server, b"llo")?
+    let result = x.step(client, tx)?
+    assert result is .Some(r) && r.status == 200 && r.body.view_of() == b"hello"
+}
+
+test "one HTTP/1.1 GET over simulated TCP survives gaps and a split response" {
+    provide { std.sim.SimTapeStore(), std.sim.SimClockStore(), std.sim.SimNetStore(), std.sim.NetEnv } {
+        let success: Option<()> = try exchange_over_tcp()
+        assert success is .Some(_)
+        assert std.sim.NetCtrl.open_socket_count() == 0
+    }
+}
+
+test "a chunked reply split at every byte has a decoded body and trailers" {
+    let x = Exchange.new()
+    for byte in b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nhi\r\n1\r\n!\r\n0\r\nX-End: yes\r\n\r\n" {
+        x.rx.push_byte(byte)
+        assert x.reply(false)? is .None
+    }
+    let result = x.reply(true)?
+    assert result is .Some(r) && r.body.view_of() == b"hi!" && r.trailers == "X-End: yes\r\n"
+}
+
+test "only EOF finishes a close-delimited body" {
+    let x = Exchange.new()
+    x.rx.push_bytes(b"HTTP/1.0 404 Missing\r\n\r\np")
+    assert x.reply(false)? is .None
+    x.rx.push_bytes(b"age")
+    let result = x.reply(true)?
+    assert result is .Some(r) && r.status == 404 && r.body.view_of() == b"page"
+}
+
+test "a response without a body finishes without waiting for EOF" {
+    let x = Exchange.new()
+    x.rx.push_bytes(b"HTTP/1.1 204 No Content\r\n\r\n")
+    assert x.reply(false)? is .Some(r) && r.status == 204 && r.body.is_empty()
+}
+
+priv fn refused(raw: str, eof: bool) -> bool {
+    let x = Exchange.new()
+    x.rx.push_str(raw)
+    let parsed: Option<Option<http.Reply>> = try x.reply(eof)
+    parsed is .None
+}
+
+test "truncated, conflicting and informational replies fail" {
+    assert refused("HTTP/1.1 200 OK\r\n", true)
+    assert refused("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nno", true)
+    assert refused("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nx", true)
+    assert refused("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Length: 5\r\n\r\n", false)
+    assert refused("HTTP/1.1 100 Continue\r\n\r\n", false)
+}
+
+test "head, wire and decoded body limits apply separately" {
+    assert refused("x".repeat(MAX_HEAD), false)
+    assert refused("HTTP/1.1 200 OK\r\nContent-Length: 4097\r\n\r\n", false)
+    assert refused("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n1001\r\n", true)
+    let over = "HTTP/1.0 200 OK\r\n\r\n"
+    over.push("x".repeat(MAX_BODY + 1))
+    assert refused(over, false)
+    let full = Exchange.new()
+    full.rx.push_str("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\nX-Pad: ")
+    full.rx.push_str("x".repeat(MAX_WIRE - full.rx.len() - 4))
+    full.rx.push_bytes(b"\r\n\r\n")
+    assert full.reply(false)? is .None
+    assert full.reply(true)? is .Some(_)
+    full.rx.push_byte('x')
+    let too_long: Option<Option<http.Reply>> = try full.reply(true)
+    assert too_long is .None
+    let x = Exchange.new()
+    x.rx.push_str("HTTP/1.1 200 OK\r\nContent-Length: 4096\r\n\r\n")
+    x.rx.push_str("x".repeat(MAX_BODY))
+    assert x.reply(false)? is .Some(r) && r.body.len() == MAX_BODY
+}
+
+// Leave the simulated peer silent and advance the console clock by a large
+// step per frame so that a successful connect cannot mask a stuck read.
+priv layer SlowFrames: nds.Frame needs { nds.FakeMachineControl } {
+    fn next() -> nds.Input {
+        nds.FakeMachineControl.pass(4_000_000u64)
+        nds.Input {}
+    }
+}
+
+priv fn silent_peer() needs { std.sys.Net, nds.Clock, nds.Frame }
+    fails { std.sys.IoError, http.BadUrl, http.NoTls, http.BadReply, http.BodyTooLarge } {
+    let addr = std.sys.SocketAddr.localhost(8080u16)
+    let listener = std.sys.Net.listen(addr, std.sys.ListenOptions {})?
+    defer std.sys.Net.close_quiet(move listener)
+    let timed_out = try {
+        let _ = get(addr)?
+        false
+    } catch {
+        std.sys.IoError { kind: .TimedOut, .. } => true,
+        _ => ?,
+    }
+    assert timed_out
+}
+
+test "the read deadline closes a connection to a silent peer" {
+    provide { std.sim.SimTapeStore(), std.sim.SimClockStore(), std.sim.SimNetStore(), std.sim.NetEnv,
+        nds.FakeMachine, SlowFrames } {
+        let success: Option<()> = try silent_peer()
+        assert success is .Some(_)
+        assert std.sim.NetCtrl.open_socket_count() == 0
+    }
+}

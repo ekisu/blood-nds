@@ -1,0 +1,108 @@
+namespace http_demo
+
+// Never complete a handshake. Seeing this precise failure at the client proves
+// the reactor reached the injected backend with the original peer identity.
+priv layer RejectCertificate(platform: bool, expected: std.time.Timestamp): http.ClientTls {
+    fn uses_platform_roots() -> bool { platform }
+    fn open(host: http.ClientTlsHost, port: u16, alpn: [str], _roots: http.ClientTlsRoots,
+        _seed: [u8; 32], now: std.time.Timestamp) -> http.ClientTls.Conn fails { http.ClientTlsError } {
+        assert host == .Dns { name: "game.test" }
+        assert port == 8080u16 && alpn.len == 1 && alpn[0] == "http/1.1"
+        assert now == expected
+        fail http.ClientTlsError.of(.HostnameMismatch)
+    }
+    fn step(_handle: http.ClientTls.Conn, mut _rx: std.bytes.Bytes, mut _tx: std.bytes.Bytes)
+        -> http.ClientTlsStep fails { http.ClientTlsError } {
+        fail http.ClientTlsError.of(.Closed)
+    }
+    fn open_record(_handle: http.ClientTls.Conn, mut _rx: std.bytes.Bytes, mut _plain: std.bytes.Bytes,
+        mut _tx: std.bytes.Bytes) -> http.ClientTlsOpen fails { http.ClientTlsError } {
+        fail http.ClientTlsError.of(.Closed)
+    }
+    fn seal_pair(_handle: http.ClientTls.Conn, _head: [u8], _body: [u8], mut _tx: std.bytes.Bytes)
+        fails { http.ClientTlsError } {
+        fail http.ClientTlsError.of(.Closed)
+    }
+    fn close_notify(move handle: http.ClientTls.Conn, mut _tx: std.bytes.Bytes) -> bool {
+        http.ClientTls.Conn.abandon(move handle)
+        false
+    }
+    fn close(move handle: http.ClientTls.Conn) { http.ClientTls.Conn.abandon(move handle) }
+}
+
+test "HTTPS passes wall time and the DNS identity to ClientTls and propagates rejection" {
+    let utc = std.time.Timestamp { ns: 1_700_000_000_000_000_000i64 }
+    provide { TestNetwork, std.tasks.Tasks.Deterministic, RejectCertificate(true, utc) } {
+        std.sim.ClockCtrl.set_wall_base(utc.ns - 2_000_000_000i64)
+        std.sim.ClockCtrl.advance(2_000_000_000u64)
+        let listener = listen()?
+        let req = http.ClientRequest.post("https://game.test:8080/score").with_text_body("42")
+        let result = try fetch_https(move req, true)
+        let accepted = try std.sys.Net.accept(listener)
+        std.sys.Net.close_quiet(move listener)
+        std.sys.Net.close_quiet(move accepted?)
+        assert result is .Err(.Request { kind: .Tls { kind: .HostnameMismatch, .. }, .. })
+        closed()
+    }
+}
+
+test "HTTPS refuses cleartext and non-platform TLS before dialing" {
+    let utc = std.time.Timestamp { ns: 1_700_000_000_000_000_000i64 }
+    provide { TestNetwork, std.tasks.Tasks.Deterministic, RejectCertificate(true, utc) } {
+        let result = try fetch_https(http.ClientRequest.get("http://game.test/"), true)
+        assert result is .Err(.Request { kind: .Insecure, .. })
+        closed()
+    }
+    provide { TestNetwork, std.tasks.Tasks.Deterministic, RejectCertificate(false, utc) } {
+        let result = try fetch_https(http.ClientRequest.get("https://game.test/"), true)
+        assert result is .Err(.Request { kind: .Tls { kind: .Disabled, .. }, .. })
+        closed()
+    }
+}
+
+// A synchronous lookup can consume the connect budget while the calendar
+// jumps backwards. Only the monotonic counter should decide the timeout.
+priv layer SlowLookup: std.sys.Dns needs { std.sys.Dns, std.sim.ClockCtrl } {
+    fn resolve(host: str) -> Vec<str> fails { std.sys.DnsError } {
+        std.sim.ClockCtrl.advance(7_000_000u64)
+        std.sim.ClockCtrl.set_wall_skew(-3_600_000_000_000i64)
+        std.sys.Dns.resolve(host)?
+    }
+}
+
+test "HTTPS connect deadline includes DNS and ignores changes to wall time" {
+    let utc = std.time.Timestamp { ns: 1_700_000_000_000_000_000i64 }
+    provide { TestNetwork, SlowLookup, std.tasks.Tasks.Deterministic, RejectCertificate(true, utc) } {
+        std.sim.ClockCtrl.set_wall_base(utc.ns)
+        std.sys.DnsTable.set("game.test", ["127.0.0.1"])
+        let timeout = http.ClientTimeout { connect_ms: 7 }
+        let req = http.ClientRequest.get("https://game.test:8080/").with_timeout(timeout)
+        let result = try fetch_https(move req, true)
+        assert result is .Err(.Request { kind: .Timeout { phase: .Connect }, .. })
+        assert std.sys.Clock.now() == 7_000_000u64
+        assert std.sys.Clock.wall() < utc
+        closed()
+    }
+}
+
+test "HTTPS shows the configured date and waits for explicit UTC confirmation" {
+    let a = nds.Key.A.bit()
+    provide { nds.Fake([nds.Input { held: a }, nds.Input { pressed: a }]), nds.FakeMachine } {
+        nds.FakeMachineControl.set_time(nds.Time {
+            year: 2026, month: 8, day: 9, hour: 3, minute: 4, second: 5, weekday: 0,
+        })
+        assert confirm_utc()
+        assert nds.FakeControl.frames() == 2
+        assert nds.FakeControl.row(3u32) == " 2026-08-09 03:04:05"
+        assert nds.FakeControl.row(5u32).contains("UTC")
+    }
+}
+
+test "B cancels UTC confirmation even when A is pressed at the same time" {
+    for keys in [nds.Key.B.bit(), nds.Key.B.bit() | nds.Key.A.bit()] {
+        provide { nds.Fake([nds.Input { pressed: keys }]), nds.FakeMachine } {
+            assert !confirm_utc()
+            assert nds.FakeControl.frames() == 1
+        }
+    }
+}

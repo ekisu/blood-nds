@@ -1,0 +1,68 @@
+namespace http_demo
+
+// Add alongside nds.Console after joining Wi-Fi. The caller supplies
+// std.sys.Random and std.sys.TlsRoots separately.
+pub layer ConsoleNetwork = { nds.Sockets, nds.Poll, nds.TimeSource, nds.Dns }
+
+priv fn budget(ms: u64, ceiling: u64) -> u64 {
+    if ms == 0 || ms > ceiling { ceiling } else { ms }
+}
+
+// Keep smaller caller limits. A zero timeout in Blood disables the deadline.
+priv fn bounded(move req: http.ClientRequest) -> http.ClientRequest {
+    let t = req.timeout
+    req.timeout = http.ClientTimeout {
+        connect_ms: budget(t.connect_ms, 3000),
+        headers_ms: budget(t.headers_ms, 5000),
+        idle_ms: budget(t.idle_ms, 5000),
+        total_ms: budget(t.total_ms, 10000),
+    }
+    if req.max_response_bytes > MAX_BODY { req.max_response_bytes = MAX_BODY }
+    req
+}
+
+/// One explicit cleartext request. ClientFetch hardwires pkg/tls, so reject
+/// HTTPS before entering its scope. No redirect middleware.
+pub fn fetch_http(move req: http.ClientRequest, allow_private_ips: bool) -> http.ClientResponse
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Dns, std.sys.Random, std.sys.TlsRoots }
+    fails { http.ClientError } {
+    let parsed = http.parse_url(req.url) catch {
+        _ => fail http.ClientError.Request {
+            method: req.method, url: req.url.clone(), kind: .InvalidUrl { detail: "invalid HTTP URL" },
+        },
+    }
+    if parsed.scheme != .Http {
+        fail http.ClientError.Request {
+            method: req.method, url: req.url.clone(),
+            kind: .Tls { kind: .Disabled, detail: "use fetch_https with mbedTLS" },
+        }
+    }
+    let config = http.ClientFetchConfig { allow_http: true, allow_private_ips }
+    provide { http.DnsLookup, http.ClientFetch(config) } {
+        let request = bounded(move req)
+        http.Client.execute(request)?
+    }
+}
+
+/// One HTTPS request using the caller's mbedTLS ClientTls provider. It must
+/// load and verify its own roots: Blood's ClientTlsRoots is opaque outside http.
+priv fn fetch_https(move req: http.ClientRequest, allow_private_ips: bool)
+    -> http.ClientResponse
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Dns, std.sys.Random, std.sys.TlsRoots, std.tasks.Tasks, http.ClientTls }
+    fails { http.ClientError } {
+    if !http.ClientTls.uses_platform_roots() {
+        fail http.ClientError.Request {
+            method: req.method, url: req.url.clone(),
+            kind: .Tls { kind: .Disabled, detail: "mbedTLS with platform roots required" },
+        }
+    }
+    let config = http.ClientReactorConfig {
+        allow_http: false, allow_private_ips, max_idle_per_host: 0, max_idle_total: 0,
+        max_in_flight: .Some(1), read_chunk_bytes: 512, max_head_bytes: MAX_HEAD,
+        max_stream_body_bytes: .Some(MAX_BODY),
+    }
+    provide { http.DnsLookup, http.Client.ReactorWithTls(config) } {
+        let request = bounded(move req)
+        http.Client.execute(request)?
+    }
+}

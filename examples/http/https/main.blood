@@ -1,0 +1,39 @@
+namespace http_demo
+
+// Set this to a server you control. The console has no time zone setting.
+const URL: str = "https://game.test:8443/"
+
+pub fn main() -> u8 {
+    provide { nds.Console, ConsoleNetwork, nds.Random, nds.TlsRoots } {
+        if !confirm_utc() { return 1u8 }
+        nds.Text.clear()
+        nds.Text.print(1u32, 1u32, "Joining Wi-Fi...")
+        let _ = nds.Frame.next()
+        if !nds.Wifi.connect(20u32) { return 2u8 }
+        defer nds.Wifi.leave()
+        let issuer = tls.Conn.Issuer.next()
+        let result = provide {
+            nds.Clock.AssumeUtc, std.tasks.Tasks.Deterministic,
+            nds_tls.WithIssuer(issuer), nds_tls.MbedTlsCore, ConsoleClientTls(issuer),
+        } {
+            try fetch_https(http.ClientRequest.get(URL), false)
+        }
+        let ok = false
+        let message = match result {
+            .Ok(reply) => {
+                ok = true
+                "HTTPS ${reply.status}: ${reply.body.len()} bytes"
+            },
+            .Err(.Request { kind: .Tls { kind, .. }, .. }) => "TLS: $kind",
+            .Err(.Request { kind: .Dns { .. }, .. }) => "Name lookup failed",
+            .Err(.Request { kind: .Timeout { .. }, .. }) => "Timed out",
+            .Err(.Request { .. }) => "Request failed",
+            .Err(.Response { .. }) => "Invalid response",
+        }
+        nds.Text.clear()
+        nds.Text.print(1u32, 1u32, message)
+        nds.Log.line(message)
+        for _ in 0..180 { let _ = nds.Frame.next() }
+        if ok { 0u8 } else { 3u8 }
+    }
+}
