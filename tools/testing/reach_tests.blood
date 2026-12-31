@@ -37,8 +37,7 @@ test "the SDK socket, clock and poll declarations do not make an unrelated emula
         ("std.sys.Poll.Live", "poll.blood", "layer", "nds.ConsoleFramePoll"),
         ("std.sys.Poll.Live", "poll.blood", "layer", "nds.FakeFramePoll"),
         ("std.sys.Net.Live", "sockets.blood", "bundle", "nds.Sockets"),
-        ("std.sys.Clock.Live", "system_clock.blood", "bundle", "nds.SystemClock"),
-        ("std.sys.Clock.Live", "system_clock.blood", "layer", "nds.ConsoleClock"),
+        ("std.sys.Clock.Live", "system_clock.blood", "layer", "nds.Clock.AssumeUtc"),
     ] {
         let targets: Vec<str> = [CONSOLE, target.clone()]
         let sdk = "{\"name\":\"$name\",\"binding\":\"$name\",\"kind\":\"$kind\",\"file\":\".nds/nds/$file\",\"line\":99}"
