@@ -27,7 +27,8 @@ static u64 ticks;
 static u32 lines;
 static u64 systemCounterGetTicks(void) { return ticks += 1000; }
 #define REG_VCOUNT (lines++ % 263)
-uint32_t Wifi_Random(void) { return 7; }
+static bool Wifi_CheckInit(void) { return false; }
+uint32_t Wifi_Random(void) { abort(); } // No shared state until Wi-Fi starts.
 static struct { u8 name[20]; } owner = {"console"};
 #define PersonalData (&owner)
 #define time(p) ((time_t)1800000000)
