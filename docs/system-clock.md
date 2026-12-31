@@ -12,7 +12,7 @@ Leave the console set to local time. Choose the smallest interface you need:
 | `std.sys.Clock` with a known constant offset from UTC | `nds.Clock.FixedOffset(seconds_east)` |
 
 `nds.TimeSource` works with `nds.Console` and `nds.Console.Emulated`. It
-does not install `std.sys.Clock`. Blood 0.0.26 requires a complete clock
+does not install `std.sys.Clock`. Blood 0.0.28 requires a complete clock
 even for `std.time.Timer`. The [stopwatch](../examples/stopwatch/game/main.blood)
 uses only the counter. Press A to measure a 125 ms pause, B to restart and
 Start to leave.

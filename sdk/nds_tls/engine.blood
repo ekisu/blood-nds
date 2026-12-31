@@ -1,4 +1,4 @@
-/// Opt-in TLS 1.3 client for Blood 0.0.26. See docs/tls-provider.md for
+/// Opt-in TLS 1.3 client for Blood 0.0.28. See docs/tls-provider.md for
 /// the supported profile and the single, process-wide connection limit.
 namespace nds_tls
 
@@ -328,22 +328,8 @@ priv fn notify(move entry: Slot, mut tx: Vec<u8>) -> bool needs { Native } {
     sent
 }
 
-// Only the adapter that supplied the capability may also inspect or mint
-// handles. No public service exposes the issuer of a live connection.
-priv shareable service Identity { fn key() -> tls.Conn.Issuer }
-priv layer Fresh: Identity { fn key() -> tls.Conn.Issuer { tls.Conn.Issuer.next() } }
-
-/// Pair with MbedTlsCore in the same provide scope as the trusted adapter.
-/// Supply a fresh issuer per scope and keep it private to the adapter.
-pub layer WithIssuer(key: tls.Conn.Issuer): Identity {
-    let held: tls.Conn.Issuer = key
-    fn key() -> tls.Conn.Issuer { held }
-}
-
-priv fn owner() -> tls.Conn.Issuer needs { Identity } { Identity.key() }
-
-priv layer Engine: tls.Tls needs { Native, Identity } {
-    let issuer: tls.Conn.Issuer = owner()
+priv layer Engine: tls.Tls needs { Native } {
+    let issuer: tls.Conn.Issuer = tls.Conn.Issuer.next()
     let state: std.sync.Mutex<Slot> = std.sync.Mutex.new<Slot>(Slot.Empty)
     defer shutdown(move state)
 
@@ -351,6 +337,15 @@ priv layer Engine: tls.Tls needs { Native, Identity } {
                    sig_schemes: [tls.SigScheme], _seed: [u8; 32], now: std.time.Timestamp) -> tls.Conn fails { tls.Error } {
         start(state, issuer, server_name, roots, alpn, sig_schemes, now)?
     }
+    // Client only. Consume the caller's private material even on refusal.
+    fn open_server(move config: tls.ServerConfig) -> tls.Server fails { tls.Error, tls.ServerConfigError } {
+        config.wipe()
+        fail tls.Error.Disabled
+    }
+    fn accept(_server: tls.Server, _seed: [u8; 32]) -> tls.Conn fails { tls.Error } {
+        fail tls.Error.Disabled
+    }
+    fn close_server(move server: tls.Server) { tls.Server.abandon(move server) }
     fn step(c: tls.Conn, mut rx: Vec<u8>, mut tx: Vec<u8>) -> tls.Step fails { tls.Error } {
         let client = claim(state, issuer, c, false)?
         let result = try handshake(mut client, mut rx, mut tx)
@@ -390,8 +385,5 @@ priv layer Engine: tls.Tls needs { Native, Identity } {
     fn close(move c: tls.Conn) { dispose(take_for_close(state, issuer, move c)) }
 }
 
-/// For adapters only: provide together with `WithIssuer(issuer)`.
-pub layer MbedTlsCore = { Native, Engine }
-
 /// Client-only TLS 1.3 over memory buffers. Opt in with `provide { nds_tls.MbedTls }`.
-pub layer MbedTls = { Fresh, MbedTlsCore }
+pub layer MbedTls = { Native, Engine }
