@@ -36,7 +36,9 @@ static int Wifi_InitDefault(int x) { (void)x; return 1; }
 static void wifi_watch_end(WifiWatch *w) { (void)w; }
 static void watch_wifi(void) {}
 static void keep_name_servers(void) {}
-static u32 Wifi_GetIP(void) { return link || keeps_address; }
+static bool v6_only;
+static u32 Wifi_GetIP(void) { return !v6_only && (link || keeps_address); }
+static bool Wifi_GetIPv6(void *unused) { (void)unused; return v6_only && link; }
 static void Wifi_DisconnectAP(void) { trying_now = false; on_at = 0; if (link && !off_at) off_at = now_at + slow_off + 1; }
 static void Wifi_AutoConnect(void) { trying_now = true; tried_at = now_at; if (refuses_after < 0) on_at = now_at + joins_in; }
 static int Wifi_AssocStatus(void) {
@@ -71,6 +73,14 @@ int main(void) {
         snprintf(name, sizeof(name), "left, and the old link stays for %d frames: a new one after %.1f s", slow_off, (now_at - start) / 60.0);
         check(name, off && got && link && link != old && online());
     }
+    slow_off = 0;
+    nds_net_leave();
+    v6_only = true;
+    check("a network with an IPv6 address only", join(20, NULL) && !Wifi_GetIP() && online());
+    nds_net_leave();
+    check("leaving IPv6 invalidates the old address", !online());
+    v6_only = false;
+    check("IPv4 again", join(20, NULL) && online());
     slow_off = 5000;
     int old = link;
     nds_net_leave();

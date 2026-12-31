@@ -17,6 +17,7 @@ static bool gone;
 #define Wifi_CheckInit() 1
 #define Wifi_InitDefault(x) 1
 u32 Wifi_GetIP(void);
+#define Wifi_GetIPv6(addr) false
 static void alive(void) {}
 static void cothread_yield_irq(int x) { turn(); }
 static void wifi_watch_end(WifiWatch *w) {}

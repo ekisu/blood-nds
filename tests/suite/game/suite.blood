@@ -468,10 +468,10 @@ priv fn storage() needs { nds.Game, nds.Device, Tally } {
     check("free space", free > 0)
     check("count", nds.Files.count("/").to_u64() == nds.Files.list("/").len())
     pieces_of_folders()
-    let copying = nds.Files.copy("/blood-suite/big.bin", "/blood-suite/twin.bin")
+    let copying = nds.Transfer.copy("/blood-suite/big.bin", "/blood-suite/twin.bin")
     let frames = 0u32
-    while frames < 600u32 && nds.Files.copied() is .Some(p) && p.state == .Moving { let _ = nds.Frame.next(); frames += 1u32 }
-    check("copy in the background", copying && nds.Files.copied() is .Some(p) && p.state == .Done && nds.Files.read("/blood-suite/twin.bin") == .Some(big.clone()) && nds.Files.remove("/blood-suite/twin.bin"))
+    while frames < 600u32 && nds.Transfer.copied() is .Some(p) && p.state == .Moving { let _ = nds.Frame.next(); frames += 1u32 }
+    check("copy in the background", copying && nds.Transfer.copied() is .Some(p) && p.state == .Done && nds.Files.read("/blood-suite/twin.bin") == .Some(big.clone()) && nds.Files.remove("/blood-suite/twin.bin"))
     nds.Log.line("frames copying $frames")
     check("remove", nds.Files.remove("/blood-suite/a.txt") && nds.Files.remove("/blood-suite/big.bin") && nds.Files.remove("/blood-suite"))
     check("save", nds.Save.write(b"kept") && nds.Save.read() == b"kept".to_vec())
@@ -543,13 +543,43 @@ priv fn secure() needs { nds.Game, nds.Device, Tally } {
     }
 }
 
+/// A fresh UDP socket has a port but no datagram. It must not stall the game.
+priv fn udp() -> bool needs { std.sys.Net } fails { std.sys.IoError } {
+    let ip = std.sys.Ipv4Addr { addr: 0u32 }
+    let fd = std.sys.bind_udp(.V4 { ip, port: 0u16 })?
+    defer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.set_nonblocking(fd, true)?
+    if std.sys.Net.local_port(fd)? == 0u16 { return false }
+    let data = std.bytes.Bytes.with_capacity(25u64)
+    match try std.sys.Net.recv_from(fd, mut data, 1u64) {
+        .Err(e) => e.kind is .WouldBlock && data.len() == 0u64,
+        .Ok(_) => false,
+    }
+}
+
+/// Open a passive socket without waiting for another machine to call.
+priv fn tcp6() -> bool needs { std.sys.Net } fails { std.sys.IoError } {
+    let any = std.sys.Ipv6Addr { hi: 0u64, lo: 0u64 }
+    let options = std.sys.ListenOptions { v6_only: .Some(true), backlog: 1 }
+    let listener = std.sys.Net.listen(.V6 { ip: any, port: 0u16 }, options)?
+    defer std.sys.Net.close_quiet(move listener)
+    if std.sys.Net.local_port(listener)? == 0u16 { return false }
+    std.sys.Net.set_nonblocking(listener, true)?
+    match try std.sys.Net.accept_nonblocking(listener) {
+        .Err(e) => e.kind is .WouldBlock,
+        .Ok(fd) => { std.sys.Net.close_quiet(move fd); false },
+    }
+}
+
 @inline(never)
-priv fn network() needs { nds.Game, nds.Device, Tally } {
+priv fn network() needs { nds.Game, nds.Device, Tally, std.sys.Net } {
     let start = nds.Clock.micros()
-    let on = nds.Net.connect(50u32)
+    let on = nds.Wifi.connect(50u32)
     check("wifi", on)
     nds.Log.line("us to connect ${nds.Clock.micros() - start}")
     if !on { return }
+    check("udp", udp() ?? false)
+    check("tcp6", tcp6() ?? false)
     match nds.Net.get("http://example.com/") {
         .Some(r) => { check("http", r.status == 200u32 && r.body.len() > 100); nds.Log.line("body ${r.body.len()}") }
         .None => check("http", false),
@@ -565,11 +595,11 @@ priv fn network() needs { nds.Game, nds.Device, Tally } {
     check("http refuses a line break", nds.Net.get_with("http://example.com/", [nds.Header { name: "X", value: "a\r\nY: b" }]) is .None && nds.Net.problem().starts_with("a header"))
     check("http missing host", nds.Net.get("http://nothing.invalid/") is .None)
     secure()
-    match nds.Net.open_soon("example.com", 80u32, 10u32) {
+    match nds.Transfer.open_soon("example.com", 80u32, 10u32) {
         .Some(c) => {
             let waited = 0u32
-            while waited < 1200u32 && nds.Net.progress(c) is .Some(p) && p.state == .Moving { let _ = nds.Frame.next(); waited += 1u32 }
-            check("opens in the background", waited > 0u32 && nds.Net.progress(c) is .Some(p) && p.state == .Done)
+            while waited < 1200u32 && nds.Transfer.progress(c) is .Some(p) && p.state == .Moving { let _ = nds.Frame.next(); waited += 1u32 }
+            check("opens in the background", waited > 0u32 && nds.Transfer.progress(c) is .Some(p) && p.state == .Done)
             let _ = nds.Net.send_some(c, b"HEAD / HTTP/1.0\r\nHost: example.com\r\n\r\n")
             let got: Vec<u8> = Vec.new()
             for _ in 0u32..600u32 {
@@ -585,7 +615,7 @@ priv fn network() needs { nds.Game, nds.Device, Tally } {
 
 /// Its big parts stay out of its frame, or `stack` has no room to go deep.
 pub fn main() -> u8 {
-    provide { nds.Console, Misses, Mix } {
+    provide { nds.Console, nds.Sockets, Misses, Mix } {
         let mixed: [u16; 3] = [0u16; 3]
         let sum = Mix.mix([1u16, 2u16, 3u16, 4u16], mut mixed)
         check("own C", mixed[2] == 23129u16 && sum == 69388u32)

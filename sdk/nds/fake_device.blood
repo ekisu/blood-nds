@@ -40,13 +40,13 @@ pub service FakeNetControl {
     fn hang_up(connection: u32);
     /// `connection` breaks, with a file halfway.
     fn cut(connection: u32);
-    /// What becomes of each [[nds.Net.open_soon]] from now on: `Done`, as at the start, `Broken` when
+    /// What becomes of each [[nds.Transfer.open_soon]] from now on: `Done`, as at the start, `Broken` when
     /// nobody is there, or `Moving` for ever.
     fn answer_calls(how: Travel);
-    /// What becomes of [[nds.Net.join]]: `Done` at once, as at the start, `Broken`, or `Moving` until
+    /// What becomes of [[nds.Wifi.join]]: `Done` at once, as at the start, `Broken`, or `Moving` until
     /// this is called again.
     fn answer_join(how: Travel);
-    /// From now on, files are sent `bytes` at each [[nds.Net.progress]], not all at once.
+    /// From now on, files are sent `bytes` at each [[nds.Transfer.progress]], not all at once.
     fn set_pace(bytes: u32);
     /// The other side takes only `bytes` more of what [[nds.Net.send_some]] sends on `connection`, until
     /// this is called again.
@@ -229,8 +229,9 @@ priv fn moved(path: str, from: str, to: str) -> str {
 @inline(never)
 priv fn new_files() -> std.sync.Shared<std.sync.Mutex<FilesState>> { std.sync.Shared.new_mutex<FilesState>(FilesState { files: Map.new(), folders: Vec.new(), dates: Map.new(), room: .None, copy: .None, lists: Map.new(), last_list: 0u32, written: 0u32, open: Vec.filled<str>(OPEN_FILES, "") }) }
 
-pub layer FakeFiles: Files, FakeFilesControl {
+pub layer FakeFiles: Files, FakeFilesControl, FakeCard {
     let state: std.sync.Shared<std.sync.Mutex<FilesState>> = new_files()
+    fn card() -> std.sync.Shared<std.sync.Mutex<FilesState>> { state.share() }
     fn size(path: str) -> Option<u64> {
         state.with_mutex<FilesState, Option<u64>>(|mut s: FilesState| { match s.files.get_cloned(path) { .Some(d) => .Some(d.len()), .None => .None } })
     }
@@ -294,30 +295,12 @@ pub layer FakeFiles: Files, FakeFilesControl {
     fn append(path: str, data: [u8]) -> bool {
         state.with_mutex<FilesState, bool>(|mut s: FilesState| { fake_add(mut s, path, data) })
     }
-    fn copy(from: str, to: str) -> bool {
-        state.with_mutex<FilesState, bool>(|mut s: FilesState| {
-            let busy = match s.copy { .Some(c) => c.state == .Moving, .None => false }
-            if busy || !s.files.contains(from) || fake_about(s, to) is .Some(_) { return false }
-            s.files.insert(to.clone(), Vec.new())
-            s.copy = .Some(FakeCopy { from: from.clone(), to: to.clone(), bytes: 0u32, state: .Moving })
-            true
-        })
-    }
-    fn copied() -> Option<Progress> { state.with_mutex<FilesState, Option<Progress>>(|mut s: FilesState| { fake_copy_on(mut s) }) }
     fn room() -> Option<u64> {
         state.with_mutex<FilesState, Option<u64>>(|mut s: FilesState| {
             let used = 0u64
             for f in s.files.keys() { used += match s.files.get_cloned(f) { .Some(d) => d.len(), .None => 0 } }
             let whole = s.room ?? 2000000000
             .Some(if whole > used { whole - used } else { 0 })
-        })
-    }
-    fn stop_copy() {
-        state.with_mutex<FilesState, ()>(|mut s: FilesState| {
-            match std.mem.replace(mut s.copy, .None) {
-                .Some(c) => { if c.state == .Moving { c.state = .Broken }; s.copy = .Some(c) }
-                .None => {}
-            }
         })
     }
     fn set_room(bytes: u64) { state.with_mutex<FilesState, ()>(|mut s: FilesState| { s.room = .Some(bytes) }) }
@@ -486,7 +469,7 @@ pub layer FakeCamera: Camera {
     fn close() {}
 }
 
-priv struct Wire { open: bool, waiting: Vec<u8>, sent: Vec<u8>, port: u32, ended: bool, going: Option<Progress>, into: Option<(str, Place)>, pair: u32, left: Vec<u8>, takes: Option<u32> }
+priv struct Wire { open: bool, secure: bool, waiting: Vec<u8>, sent: Vec<u8>, port: u32, ended: bool, going: Option<Progress>, into: Option<(str, Place)>, pair: u32, left: Vec<u8>, takes: Option<u32> }
 priv struct NetState { online: bool, pages: Map<str, Vec<u8>>, statuses: Map<str, u32>, posted: Vec<Vec<u8>>, headers: str, refused: bool, wires: Vec<Wire>, ports: Vec<u32>, calls: Travel, pace: u64, joins: Travel, joining: bool, problem: str }
 
 priv fn fake_page(mut s: NetState, url: str, headers: [Header]) -> Option<Reply> {
@@ -510,7 +493,7 @@ priv fn wire_at(s: NetState, connection: u32) -> Option<u64> {
 
 priv fn fake_wire(mut s: NetState) -> Option<u32> {
     if !s.online { return .None }
-    s.wires.push(Wire { open: true, waiting: Vec.new(), sent: Vec.new(), port: 0u32, ended: false, going: .None, into: .None, pair: 0u32, left: Vec.new(), takes: .None })
+    s.wires.push(Wire { open: true, secure: false, waiting: Vec.new(), sent: Vec.new(), port: 0u32, ended: false, going: .None, into: .None, pair: 0u32, left: Vec.new(), takes: .None })
     .Some(s.wires.len().to_u32())
 }
 // The program can open a connection to itself: two wires, each the other side of the other.
@@ -597,9 +580,9 @@ priv fn new_net() -> std.sync.Shared<std.sync.Mutex<NetState>> {
     })
 }
 
-/// Files that travel come from and go to [[nds.Files]].
-pub layer FakeNet: Net, FakeNetControl needs { Files } {
+pub layer FakeNet: Wifi, Net, FakeNetControl, FakeLinks needs { Files } {
     let state: std.sync.Shared<std.sync.Mutex<NetState>> = new_net()
+    fn links() -> std.sync.Shared<std.sync.Mutex<NetState>> { state.share() }
     fn connect(seconds: u32) -> bool {
         let _ = seconds
         state.with_mutex<NetState, ()>(|mut s: NetState| { s.online = true })
@@ -630,19 +613,13 @@ pub layer FakeNet: Net, FakeNetControl needs { Files } {
             c
         })
     }
-    fn open_soon(host: str, port: u32, seconds: u32) -> Option<u32> {
-        let _ = seconds
-        state.with_mutex<NetState, Option<u32>>(|mut s: NetState| {
-            let how = s.calls
-            let c: Option<u32> = if how == .Done { fake_open(mut s, host, port) } else { .None }
-            if c is .None { c = fake_wire(mut s); if how == .Done { how = .Broken } }
-            if c is .Some(n) { s.wires[n.to_u64() - 1].going = .Some(Progress { bytes: 0u32, state: how }) }
-            c
-        })
-    }
     fn open_secure(host: str, port: u32) -> Option<u32> {
         let _ = (host.len(), port)
-        state.with_mutex<NetState, Option<u32>>(|mut s: NetState| { fake_wire(mut s) })
+        state.with_mutex<NetState, Option<u32>>(|mut s: NetState| {
+            let c = fake_wire(mut s)
+            if c is .Some(n) { s.wires[n.to_u64() - 1].secure = true }
+            c
+        })
     }
     fn problem() -> str { state.with_mutex<NetState, str>(|mut s: NetState| { if s.refused { "a header has a line break, no name, or a name the console fills in" } else if s.online { s.problem.clone() } else { "not connected to Wi-Fi" } }) }
     fn send(connection: u32, data: [u8]) -> bool {
@@ -703,48 +680,6 @@ pub layer FakeNet: Net, FakeNetControl needs { Files } {
             match wire_at(s, connection) { .Some(i) => if s.wires[i].pair != 0u32 { "192.168.0.2" } else { "192.168.0.9" }, .None => "" }
         })
     }
-    fn send_file(connection: u32, path: str, start: u32) -> bool {
-        let .Some(data) = rest_of_file(path, start) else { return false }
-        state.with_mutex<NetState, bool>(|mut s: NetState| {
-            match wire_at(s, connection) {
-                .Some(i) => {
-                    if s.pace == 0 || data.is_empty() {
-                        fake_send(mut s, i, data)
-                        s.wires[i].going = .Some(Progress { bytes: data.len().to_u32(), state: .Done })
-                    } else {
-                        s.wires[i].left = data
-                        s.wires[i].going = .Some(Progress { bytes: 0u32, state: .Moving })
-                    }
-                    true
-                }
-                .None => false,
-            }
-        })
-    }
-    fn receive_file(connection: u32, path: str, place: Place) -> bool {
-        if !make_place(path, place) { return false }
-        let ended = state.with_mutex<NetState, Option<bool>>(|mut s: NetState| {
-            match wire_at(s, connection) {
-                .Some(i) => {
-                    s.wires[i].going = .Some(Progress { bytes: 0u32, state: .Moving })
-                    s.wires[i].into = .Some((path.clone(), place))
-                    .Some(s.wires[i].ended)
-                }
-                .None => .None,
-            }
-        })
-        match ended { .Some(true) => { end_wire(state, connection, .Done); true }, .Some(false) => true, .None => false }
-    }
-    fn progress(connection: u32) -> Option<Progress> {
-        state.with_mutex<NetState, Option<Progress>>(|mut s: NetState| {
-            let now: Option<Progress> = match wire_at(s, connection) { .Some(i) => travel_on(mut s, i), .None => .None }
-            if now is .Some(p) {
-                if p.state == .Broken { s.problem = "the connection broke" }
-                if p.state == .Full { s.problem = "the card is full, or refused the file" }
-            }
-            now
-        })
-    }
     fn wait() -> bool { false }
     fn knock(port: u32) -> Option<u32> {
         state.with_mutex<NetState, Option<u32>>(|mut s: NetState| {
@@ -776,6 +711,107 @@ pub layer FakeNet: Net, FakeNetControl needs { Files } {
         state.with_mutex<NetState, Vec<u8>>(|mut s: NetState| {
             let i = connection.to_u64()
             if i >= 1 && i <= s.wires.len() { s.wires[i - 1].sent.clone() } else { Vec.new() }
+        })
+    }
+}
+
+// Share the same card and connections as Files and Net, including cancellation and errors.
+priv service FakeCard { fn card() -> std.sync.Shared<std.sync.Mutex<FilesState>>; }
+priv service FakeLinks { fn links() -> std.sync.Shared<std.sync.Mutex<NetState>>; }
+priv fn fake_card() -> std.sync.Shared<std.sync.Mutex<FilesState>> needs { FakeCard } { FakeCard.card() }
+priv fn fake_links() -> std.sync.Shared<std.sync.Mutex<NetState>> needs { FakeLinks } { FakeLinks.links() }
+
+// Check the connection before opening or truncating a destination file.
+priv fn can_transfer(state: std.sync.Shared<std.sync.Mutex<NetState>>, connection: u32) -> bool {
+    state.with_mutex<NetState, bool>(|mut s: NetState| {
+        s.refused = false
+        s.problem = "no such connection, or it is busy"
+        let .Some(i) = wire_at(s, connection) else { return false }
+        if s.wires[i].going is .Some(p) && p.state == .Moving { return false }
+        if s.wires[i].secure { s.problem = "files do not travel through TLS"; return false }
+        s.problem = "cannot open the file"
+        true
+    })
+}
+
+/// Use with [[nds.FakeFiles]] and [[nds.FakeNet]], or provide [[nds.FakeDevice]].
+pub layer FakeTransfer: Transfer needs { FakeCard, FakeLinks, Files } {
+    let files: std.sync.Shared<std.sync.Mutex<FilesState>> = fake_card()
+    let state: std.sync.Shared<std.sync.Mutex<NetState>> = fake_links()
+    fn copy(from: str, to: str) -> bool {
+        files.with_mutex<FilesState, bool>(|mut s: FilesState| {
+            let busy = match s.copy { .Some(c) => c.state == .Moving, .None => false }
+            if busy || !s.files.contains(from) || fake_about(s, to) is .Some(_) { return false }
+            s.files.insert(to.clone(), Vec.new())
+            s.copy = .Some(FakeCopy { from: from.clone(), to: to.clone(), bytes: 0u32, state: .Moving })
+            true
+        })
+    }
+    fn copied() -> Option<Progress> { files.with_mutex<FilesState, Option<Progress>>(|mut s: FilesState| { fake_copy_on(mut s) }) }
+    fn stop_copy() {
+        files.with_mutex<FilesState, ()>(|mut s: FilesState| {
+            match std.mem.replace(mut s.copy, .None) {
+                .Some(c) => { if c.state == .Moving { c.state = .Broken }; s.copy = .Some(c) }
+                .None => {}
+            }
+        })
+    }
+    fn open_soon(host: str, port: u32, seconds: u32) -> Option<u32> {
+        let _ = seconds
+        state.with_mutex<NetState, Option<u32>>(|mut s: NetState| {
+            s.refused = false
+            s.problem = ""
+            let how = s.calls
+            let c: Option<u32> = if how == .Done { fake_open(mut s, host, port) } else { .None }
+            if c is .None { c = fake_wire(mut s); if how == .Done { how = .Broken } }
+            if c is .Some(n) { s.wires[n.to_u64() - 1].going = .Some(Progress { bytes: 0u32, state: how }) }
+            c
+        })
+    }
+    fn send_file(connection: u32, path: str, start: u32) -> bool {
+        if !can_transfer(state, connection) { return false }
+        let .Some(data) = rest_of_file(path, start) else { return false }
+        state.with_mutex<NetState, bool>(|mut s: NetState| {
+            match wire_at(s, connection) {
+                .Some(i) => {
+                    s.problem = ""
+                    if s.pace == 0 || data.is_empty() {
+                        fake_send(mut s, i, data)
+                        s.wires[i].going = .Some(Progress { bytes: data.len().to_u32(), state: .Done })
+                    } else {
+                        s.wires[i].left = data
+                        s.wires[i].going = .Some(Progress { bytes: 0u32, state: .Moving })
+                    }
+                    true
+                }
+                .None => false,
+            }
+        })
+    }
+    fn receive_file(connection: u32, path: str, place: Place) -> bool {
+        if !can_transfer(state, connection) || !make_place(path, place) { return false }
+        let ended = state.with_mutex<NetState, Option<bool>>(|mut s: NetState| {
+            match wire_at(s, connection) {
+                .Some(i) => {
+                    s.wires[i].going = .Some(Progress { bytes: 0u32, state: .Moving })
+                    s.problem = ""
+                    s.wires[i].into = .Some((path.clone(), place))
+                    .Some(s.wires[i].ended)
+                }
+                .None => .None,
+            }
+        })
+        match ended { .Some(true) => { end_wire(state, connection, .Done); true }, .Some(false) => true, .None => false }
+    }
+    fn progress(connection: u32) -> Option<Progress> {
+        state.with_mutex<NetState, Option<Progress>>(|mut s: NetState| {
+            let now: Option<Progress> = match wire_at(s, connection) { .Some(i) => travel_on(mut s, i), .None => .None }
+            if now is .Some(p) {
+                if p.state == .Broken || p.state == .Full { s.refused = false }
+                if p.state == .Broken { s.problem = "the connection broke" }
+                if p.state == .Full { s.problem = "the card is full, or refused the file" }
+            }
+            now
         })
     }
 }
@@ -848,4 +884,4 @@ pub layer FakeMemory: Memory {
 }
 
 /// Everything beyond [[nds.Fake]].
-pub layer FakeDevice = { FakeCanvas, FakePixels, FakeSurface, FakeFiles, FakeMachine, FakeMemory, FakeStream, FakeMic, FakeCamera, FakeNet }
+pub layer FakeDevice = { FakeCanvas, FakePixels, FakeSurface, FakeFiles, FakeMachine, FakeMemory, FakeStream, FakeMic, FakeCamera, FakeNet, FakeTransfer }

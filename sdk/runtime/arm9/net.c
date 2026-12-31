@@ -1,4 +1,4 @@
-// Wi-Fi: the console's saved networks, TCP connections and HTTP. tls.c adds HTTPS.
+// Wi-Fi: the console's saved networks, UDP, TCP connections and HTTP. tls.c adds HTTPS.
 #include <dswifi9.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -28,6 +28,12 @@ static void keep_name_servers(void);
 static WifiWatch watch;
 static bool gone; // what DSWifi may still call "connected" is over: nobody answers, or the program left
 static void watch_wifi(void) {
+    // The router probe is IPv4-only. On a v6-only link, follow association
+    // and address lifetime instead of declaring the radio lost every frame.
+    if (!Wifi_GetIP() && Wifi_AssocStatus() == ASSOCSTATUS_ASSOCIATED && Wifi_GetIPv6(NULL)) {
+        if (watch.open) wifi_watch_end(&watch);
+        return;
+    }
     // The time to miss an answer is the console's: a program busy with news shows few pictures
     static u32 seen;
     u32 now = frame_count(), passed = now - seen;
@@ -40,7 +46,9 @@ static void watch_wifi(void) {
     wifi_watch_end(&watch);
     Wifi_DisconnectAP();
 }
-static bool online(void) { return !gone && Wifi_CheckInit() && Wifi_AssocStatus() == ASSOCSTATUS_ASSOCIATED && Wifi_GetIP(); }
+static bool online(void) {
+    return !gone && Wifi_CheckInit() && Wifi_AssocStatus() == ASSOCSTATUS_ASSOCIATED && (Wifi_GetIP() || Wifi_GetIPv6(NULL));
+}
 
 static void rest(void) { alive(); cothread_yield_irq(IRQ_VBLANK); }
 // End what there is of a connection. DSWifi takes a moment for it, and takes the old one for the new
@@ -48,7 +56,7 @@ static void rest(void) { alive(); cothread_yield_irq(IRQ_VBLANK); }
 // takes from the frames there are, and says whether it is off.
 static bool let_go(const volatile bool *leave, u32 *frames) {
     Wifi_DisconnectAP();
-    for (int i = 0; i < 60 || (Wifi_GetIP() && i < 600); i++) {
+    for (int i = 0; i < 60 || ((Wifi_GetIP() || Wifi_GetIPv6(NULL)) && i < 600); i++) {
         if (!*frames || (leave && *leave)) return false;
         --*frames;
         rest();
@@ -129,6 +137,10 @@ void nds_net_leave(void) {
     Wifi_DisconnectAP();
 }
 u32 nds_net_address(void) { return online() ? ntohl(Wifi_GetIP()) : 0; }
+
+// Standard Blood sockets have their own descriptor ownership, separate from nds.Net.
+static bool sock_online(void) { return online(); }
+#include "sockets.h"
 
 bool ready_to(int fd, short what, int ms) {
     struct pollfd p = {.fd = fd, .events = what};
