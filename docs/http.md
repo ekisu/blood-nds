@@ -95,6 +95,10 @@ provide { nds.Clock.AssumeUtc } {
 
 ## HTTPS and mbedTLS
 
+If the RTC shows local time, see the separate [SNTP demo](sntp.md).
+It uses `nds.Clock.FromUtc` with a one-shot, unauthenticated time sample
+and is suitable only for a controlled test network.
+
 `fetch_http` rejects HTTPS using `http.parse_url` before it provides
 `ClientFetch`. In 0.0.26 [its handshake](https://github.com/anomalyco/blood/blob/v0.0.26/pkg/http/h1/fetch.blood#L1023)
 calls `tls.io.Handshake.from_client_manual` and `tls.Client.handshake`

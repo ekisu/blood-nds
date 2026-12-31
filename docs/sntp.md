@@ -92,8 +92,8 @@ passed to the HTTPS backend, including propagation of certificate rejection.
   time and pair that UTC estimate with the counter at receipt. This assumes
   symmetric travel time; a single packet cannot measure clock drift.
 - `nds.Clock.FromUtc(sample)` advances UTC from the same monotonic counter.
-  The reactor passes `now` to `tls.Tls.open_client`. Use a provider that
-  checks certificate dates against that per-connection time. Older native
-  builds also check the console RTC and can reject a valid sample. The
-  example never overrides those checks or uses the RTC to recover from a
-  failed sample. See [clock adapters](system-clock.md).
+  The reactor reads `std.sys.Clock.wall()` and passes the result to
+  `tls.Tls.open_client`. Mbed TLS uses that same instant to build and
+  verify the chain, and Blood rechecks the selected path. No step needs
+  the console calendar. A failed time sample stops the request before
+  HTTPS. See [clock adapters](system-clock.md).

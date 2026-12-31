@@ -1,5 +1,10 @@
 namespace http_demo
 
+priv layer SimulatedTicks: nds.Monotonic needs { std.sys.Clock } {
+    fn now() -> u64 { std.sys.Clock.now() }
+    fn sleep(d: std.time.Duration) { std.sys.Clock.sleep(d) }
+}
+
 priv const TEST_NONCE: u64 = 0x0102_0304_0506_0708u64
 priv const BEFORE_WRAP: u64 = 0xffff_ffff_c000_0000u64 // 2036-02-07 06:28:15.75
 priv const AFTER_WRAP: u64 = 0x0000_0000_4000_0000u64  // 2036-02-07 06:28:16.25
