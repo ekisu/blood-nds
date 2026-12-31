@@ -9,7 +9,13 @@ echo "== host tools"
 (
   cd "$root"
   # Keep the host package cache local to this build. Games have their own dependencies.
-  if [ -n "${BLOOD_NDS_HOST_DEPS:-}" ]; then export BLOOD_PKG_CACHE=$BLOOD_NDS_HOST_DEPS; else blood pkg fetch; fi
+  if [ -n "${BLOOD_NDS_HOST_DEPS:-}" ]; then
+    export BLOOD_PKG_CACHE="$tmp/host-pkgs"
+    cp -r "$BLOOD_NDS_HOST_DEPS" "$BLOOD_PKG_CACHE"
+    chmod -R u+w "$BLOOD_PKG_CACHE"
+  else
+    blood pkg fetch
+  fi
   blood test --offline --frozen
   blood build blood_nds.main --offline --frozen --release -o "$tool"
 )

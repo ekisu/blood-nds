@@ -108,7 +108,10 @@
           dontConfigure = true;
           buildPhase = ''
             export HOME=$TMPDIR BLOOD_CC=${clang}/bin/clang
-            BLOOD_PKG_CACHE=${hostDeps} blood build blood_nds.main --release --offline --frozen -o build/blood-nds
+            # Blood requires the cache directory to belong to the user running it.
+            cp -r ${hostDeps} "$TMPDIR/host-pkgs"
+            chmod -R u+w "$TMPDIR/host-pkgs"
+            BLOOD_PKG_CACHE="$TMPDIR/host-pkgs" blood build blood_nds.main --release --offline --frozen -o build/blood-nds
           '';
           installPhase = ''
             mkdir -p $out/share/blood-nds $out/bin $out/libexec

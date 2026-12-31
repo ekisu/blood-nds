@@ -32,8 +32,9 @@
 From the repository root, use `nix develop .#dev` on Linux. Inside the shell:
 
 ```sh
-BLOOD_PKG_CACHE="$BLOOD_NDS_HOST_DEPS" blood test --offline
-BLOOD_PKG_CACHE="$BLOOD_NDS_HOST_DEPS" blood build blood_nds.main --offline --release -o build/blood-nds
+blood pkg fetch
+blood test --offline
+blood build blood_nds.main --offline --release -o build/blood-nds
 (cd sdk/nds && blood test)
 (cd examples/breakout && ../../build/blood-nds check)
 tests/run

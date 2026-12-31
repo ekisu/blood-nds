@@ -383,12 +383,13 @@ The `blood-nds` executable is a Blood package in `apps/cli/`. The workspace at t
 To run the checkout, enter `nix develop .#dev`, then:
 
 ```sh
-BLOOD_PKG_CACHE="$BLOOD_NDS_HOST_DEPS" blood test --offline
-BLOOD_PKG_CACHE="$BLOOD_NDS_HOST_DEPS" blood build blood_nds.main --release --offline -o build/blood-nds
+blood pkg fetch
+blood test --offline
+blood build blood_nds.main --release --offline -o build/blood-nds
 (cd examples/breakout && ../../build/blood-nds check)
 ```
 
-The development shell supplies the locked host packages. Outside it, run `blood pkg fetch` at the root once and omit `BLOOD_PKG_CACHE`. Keep the executable in `build/` so it can find the SDK and template, or set `BLOOD_NDS_HOME` to the checkout. The Nix package installs the command as `blood-nds` and sets that path for you.
+Run `blood pkg fetch` once and again when `package.lock` changes. Keep the executable in `build/` so it can find the SDK and template, or set `BLOOD_NDS_HOME` to the checkout. The Nix package installs the command as `blood-nds` and sets that path for you.
 
 Blood has no 32-bit ARM target. It does have wasm32, whose LLVM IR already has 32-bit pointers. `tools/llvm/lower` rewrites the wasm parts of that IR for ARM; no WebAssembly is involved. `blood-nds-split` links the program, drops unused code and divides large programs into parts. LLVM compiles them in parallel. After an edit, only the parts that changed need compiling again. The C in `sdk/runtime/` boots the console and implements the services over libnds, Maxmod and DSWifi; what a game does not use is left out of its ROM.
 
