@@ -3,7 +3,7 @@
 #   lab run HOST ROM OUTDIR SECONDS   run ROM; print its log and leave it in OUTDIR, with its screens.
 #                                     Exits 1 on a crash or no answer.
 #   lab play HOST ROM OUTDIR SECONDS SCRIPT
-#                                     the same with a ROM that plays SCRIPT (sdk/runtime/arm9/play.h). Exits 1 when it
+#                                     the same with a ROM that plays SCRIPT (sdk/runtime/shared/play.h). Exits 1 when it
 #                                     did not get to the end of it, too.
 #   lab update HOST ROM               replace the lab app with ROM
 #   lab send HOST FILE PATH [--replace] [--mkdir] [--check]
