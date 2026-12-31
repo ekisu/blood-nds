@@ -14,6 +14,7 @@ stdenvNoCC.mkDerivation rec {
   dontFixup = true;
   buildPhase = ''
     cp ${./mbedtls_nds.h} include/mbedtls_nds.h
+    cp ${./tls13.h} include/tls13.h
     cd library
     printf '%s\n' *.c | xargs -P $NIX_BUILD_CORES -n 1 \
       ${blocksds.variables.WONDERFUL_TOOLCHAIN}/toolchain/gcc-arm-none-eabi/bin/arm-none-eabi-gcc \
@@ -24,7 +25,7 @@ stdenvNoCC.mkDerivation rec {
     # Reject an upstream config change that brings the old protocol back.
     ${blocksds.variables.WONDERFUL_TOOLCHAIN}/toolchain/gcc-arm-none-eabi/bin/arm-none-eabi-nm --defined-only libmbedtls.a > symbols
     grep -q ' T mbedtls_ssl_tls13_handshake_client_step$' symbols
-    if grep -Eq ' T mbedtls_ssl_(tls12_|handshake_client_step$)' symbols; then
+    if grep -Eq ' [tT] .*tls(12|1_2)| T mbedtls_ssl_handshake_client_step$' symbols; then
       echo "unexpected legacy TLS client in ARM9 library" >&2
       exit 1
     fi
