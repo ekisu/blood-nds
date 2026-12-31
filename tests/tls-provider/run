@@ -4,7 +4,7 @@
 set -euo pipefail
 if (( $# > 1 )); then echo "usage: $0 [path/to/mbedtls-3.6.8]" >&2; exit 2; fi
 root=$(cd "$(dirname "$0")/../.." && pwd)
-blood --version | grep -Eq '^blood 0\.0\.26 ' || { echo "expected Blood 0.0.26" >&2; exit 1; }
+blood --version | grep -Eq '^blood 0\.0\.28 ' || { echo "expected Blood 0.0.28" >&2; exit 1; }
 if (( $# )); then "$root/tests/tls-provider/host/run" "$1"; fi
 cd "$root/tests/tls-provider"
 export BLOOD_NDS_HOME="$root"
