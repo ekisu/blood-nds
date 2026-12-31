@@ -1,5 +1,6 @@
 // TLS for nds_http, in games with https = true. Mbed TLS does the protocol; this
 // file supplies what a console lacks: random numbers, a clock and a place for the trusted roots.
+#include <dswifi9.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
@@ -57,7 +58,8 @@ static void noise_heard(void *data, int bytes) {
 static void stir(mbedtls_sha512_context *h, const void *data, size_t len) { mbedtls_sha512_update(h, data, len); }
 static void stir_moment(mbedtls_sha512_context *h) {
     u64 now = systemCounterGetTicks();
-    u32 more[2] = {Wifi_Random(), REG_VCOUNT};
+    // std.sys.Random is available before Wi-Fi allocates its shared state.
+    u32 more[2] = {Wifi_CheckInit() ? Wifi_Random() : 0, REG_VCOUNT};
     stir(h, &now, sizeof(now));
     stir(h, more, sizeof(more));
 }
@@ -368,3 +370,29 @@ Tls *tls_open(int fd, const char *host) {
 bool tls_send(Tls *t, const u8 *data, u32 len) { return deeply(send_now, &(Call){.t = t, .data = (u8 *)data, .len = len}); }
 int tls_receive(Tls *t, u8 *out, u32 room) { return deeply(receive_now, &(Call){.t = t, .data = out, .len = room}); }
 void tls_close(Tls *t) { deeply(close_now, &(Call){.t = t}); say_depth(); }
+
+// std.sys.TlsRoots reads the same immutable store used by find_issuer.
+// The end symbol is supplied by the ROM link, not by a length in the bundle.
+#include "roots.h"
+extern const u8 nds_roots_end[];
+int32_t nds_root_der(u32 index, u8 *out, u32 room) {
+    return root_der(nds_roots, (uintptr_t)nds_roots_end - (uintptr_t)nds_roots, index, out, room);
+}
+
+// Keep the initial PSA seed collection on the Mbed TLS stack too. There
+// is one game thread on ARM9; transfer workers never enter TLS or PSA.
+#ifndef NDS_EMU
+static int random_now(void *with) {
+    Call *c = with;
+    return psa_crypto_init() == PSA_SUCCESS && psa_generate_random(c->data, c->len) == PSA_SUCCESS;
+}
+#endif
+
+u32 nds_random_bytes(u8 *out, u32 room) {
+    // The emulator's microphone and saved state are reproducible.
+#ifndef NDS_EMU
+    if (room && room <= 256 && deeply(random_now, &(Call){.data = out, .len = room})) return room;
+#endif
+    if (room) mbedtls_platform_zeroize(out, room);
+    return 0;
+}

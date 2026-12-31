@@ -1,0 +1,25 @@
+namespace nds
+
+test "random bytes never return partial output" {
+    assert random_bytes(0, |mut _out: [u8]| { assert false; 0u32 })?.is_empty()
+    let sample = random_bytes(513, |mut out: [u8]| {
+        assert out.len <= 256 && out.len != 0
+        out[0] = 7u8
+        out.len.to_u32()
+    })?
+    assert sample.len() == 513 && sample[0] == 7u8 && sample[256] == 7u8 && sample[512] == 7u8
+    assert (try random_bytes(257, |mut out: [u8]| if out.len == 1 { 0u32 } else { 256u32 })) is .Err(e) && e.code == std.os.EIO
+    assert (try random_bytes(0x100000000u64, |mut _out: [u8]| { assert false; 0u32 })) is .Err(e) && e.code == std.os.ENOMEM
+}
+
+test "the ROM store returns ordered DER and rejects missing or partial bundles" {
+    let roots = load_roots(|index: u32, mut out: [u8]| {
+        if index == 2u32 { return 0i32 }
+        if out.len != 0 { out[0] = (2u32 - index).to_u8() }
+        1i32
+    })?
+    assert roots == std.sys.RootSource.Der { certs: [[1u8], [2u8]], ca_only: false, denied: [] }
+    assert (try load_roots(|_index: u32, mut _out: [u8]| 0i32)) is .Err(e) && e.kind == .NotFound
+    assert (try load_roots(|_index: u32, mut _out: [u8]| -1i32)) is .Err(e) && e.kind == .Invalid
+    assert (try load_roots(|_index: u32, mut out: [u8]| if out.len == 0 { 2i32 } else { 1i32 })) is .Err(e) && e.kind == .Invalid
+}

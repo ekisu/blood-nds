@@ -69,9 +69,9 @@ fn link_plan(home: str, dir: str, target: Target) -> Link
     ]
     let tls = nds_host.env("BLOOD_NDS_TLS")
     if https && tls != "" {
-        let roots = ".section .rodata.nds_roots, \"a\"\n.balign 4\n.global nds_roots\nnds_roots:\n.incbin \"$tls/roots.bin\"\n"
+        let roots = ".section .rodata.nds_roots, \"a\"\n.balign 4\n.global nds_roots\nnds_roots:\n.incbin \"$tls/roots.bin\"\n.global nds_roots_end\nnds_roots_end:\n"
         nds_host.put("$dir/gen/roots.s", roots)?
-        inputs.append_cloned(["$src/tls.c", "gen/roots.s", "$tls/lib/libmbedtls.a"])
+        inputs.append_cloned(["$src/tls.c", "$src/mbed.c", "gen/roots.s", "$tls/lib/libmbedtls.a"])
         flags.append_cloned(["-DNDS_HTTPS", "-I$tls/include", "-DMBEDTLS_USER_CONFIG_FILE=\"mbedtls_nds.h\""])
     }
     if nds_host.env("BLOOD_NDS_LAB_EMU") != "" { flags.push("-DNDS_EMU") }
