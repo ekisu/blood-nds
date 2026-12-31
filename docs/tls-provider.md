@@ -7,8 +7,8 @@ opt in explicitly; [the fixture](../tests/tls-provider/workspace.blood) is a sep
 workspace. `nds_tls.MbedTls` takes bytes in memory. Use `tls.Tls` for
 records and let the caller or `tls.io` own transport and deadlines.
 Use `std.sys.Net` for TCP.
-The native runtime also handles whole HTTPS requests. Both paths support
-only TLS 1.3; a peer that cannot negotiate it fails the connection.
+The provider requires TLS 1.3; a peer that cannot negotiate it fails
+the connection.
 
 ## Opt in
 
@@ -81,8 +81,8 @@ touching its owner's state or the active client.
   time. Its implementation reads a thread-local value only while executing
   that client's `mbedtls_ssl_handshake_step`. Every return restores the
   previous context, including partial input and failures. There is no RTC
-  write or process-wide clock change. Other threads and native HTTPS keep
-  the platform clock. A time outside `time_t` fails the open.
+  write or process-wide clock change. Other threads keep the platform
+  clock. A time outside `time_t` fails the open.
 - Mbed TLS requires verification and the DNS hostname. The verification
   callback copies the selected path without clearing flags. Before allowing
   the client's `Finished`, Blood checks each certificate including the anchor
