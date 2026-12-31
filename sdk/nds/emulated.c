@@ -6,7 +6,14 @@
 #include "emulator.h"
 #include "pixels.h"
 
+#include <pthread.h>
 #include <unistd.h>
+
+// A shareable service can run alongside ordinary console calls. Serialise the
+// whole transaction, including any frames the core runs to produce its answer.
+static pthread_mutex_t console_lock = PTHREAD_MUTEX_INITIALIZER;
+static void lock_console(void) { pthread_mutex_lock(&console_lock); }
+static void unlock_console(void) { pthread_mutex_unlock(&console_lock); }
 
 static uint32_t queue[CALL_WORDS], words; // calls that wait until one has an answer
 static CallBox *calls;
@@ -73,8 +80,18 @@ static uint32_t room_for(size_t count, size_t each) { return count * each > size
 #include "calls.inc" // generated from nds.Shim by tools/build/calls.blood
 
 // They came back with the last frame.
-uint32_t nds_pressed(void) { return calls ? calls->pressed : 0; }
-uint32_t nds_touch(void) { return calls ? calls->touch : 0; }
+uint32_t nds_pressed(void) {
+    lock_console();
+    uint32_t keys = calls ? calls->pressed : 0;
+    unlock_console();
+    return keys;
+}
+uint32_t nds_touch(void) {
+    lock_console();
+    uint32_t touch = calls ? calls->touch : 0;
+    unlock_console();
+    return touch;
+}
 
 // Neither list leaves this computer.
 void nds_paste(const uint16_t *from, size_t count, int32_t wide, int32_t cx, int32_t cy, int32_t w, int32_t h,
@@ -92,6 +109,7 @@ void nds_canvas_paste(uint32_t screen, const uint16_t *from, size_t count, int32
 }
 
 uint32_t nds_emu_on(void) {
+    lock_console();
     static char path[1024], temporary[1024];
     const char *emulator = getenv("NDS_TEST_EMU"), *rom_path = getenv("NDS_TEST_CONSOLE"), *cards = getenv("NDS_TEST_CARDS");
     if (!emulator || !rom_path || !cards) give_up("run this test with `blood-nds test`, which builds the ROM it needs");
@@ -108,12 +126,15 @@ uint32_t nds_emu_on(void) {
     for (int i = 0; i < 600 && !box->calls; i++) run_frame();
     if (!box->calls) give_up("the console ROM did not start");
     calls = (CallBox *)(memory + (box->calls & 0x3FFFFF));
+    unlock_console();
     return 1;
 }
 void nds_emu_off(void) {
+    lock_console();
     send_calls();
     console_off();
     remove_folder(folder);
     calls = NULL;
+    unlock_console();
 }
 #endif

@@ -20,6 +20,9 @@ echo "== host tools"
   blood build blood_nds.main --offline --frozen --release -o "$tool"
 )
 echo "== nds package"; (cd "$root/sdk/nds" && blood test)
+echo "== DS system counter"
+cc -std=c11 -Wall -Wextra "$root/tests/counter.c" -o "$tmp/counter"
+"$tmp/counter"
 echo "== the computer's side of the lab"; "$root/tests/lab"; "$root/tests/lab-old"
 echo "== the lab on an emulated DSi"; "$root/tests/lab-emu"
 echo "== joining a network"; "$root/tests/join"
@@ -32,6 +35,7 @@ echo "== scripts that play"; "$root/tests/script"
 echo "== random numbers for HTTPS"; "$root/tests/random"
 echo "== TCP and UDP on IPv4 and IPv6 loopback"; "$root/tests/sockets"
 echo "== what TCP does on bad networks"; "$root/tests/tcp"
+echo "== stopwatch"; (cd "$root/examples/stopwatch" && "$tool" test && "$tool" build)
 echo "== breakout"; (cd "$root/examples/breakout" && "$tool" test && "$tool" test --rom && "$tool" build)
 echo "== timer, with ui"; cd "$root/examples/timer"; "$tool" sync; blood pkg fetch; "$tool" test; "$tool" test --rom; "$tool" build; "$tool" emu run 8
 # Its Start button is green.
