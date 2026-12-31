@@ -1,6 +1,6 @@
 namespace nds
 
-priv fn datagrams(addr: std.sys.SocketAddr) needs { std.sys.Net } fails { std.sys.IoError } {
+priv fn datagrams(addr: std.sys.SocketAddr) needs { std.sys.Net, SocketInfo } fails { std.sys.IoError } {
     let receiver = std.sys.bind_udp(addr)?
     defer std.sys.Net.close_quiet(move receiver)
     let sender = std.sys.bind_udp(addr)?
@@ -37,6 +37,7 @@ priv fn datagrams(addr: std.sys.SocketAddr) needs { std.sys.Net } fails { std.sy
     // A connected datagram socket also uses the ordinary send/recv calls.
     let connected = std.sys.dial_udp(here)?
     defer std.sys.Net.close_quiet(move connected)
+    assert (try SocketInfo.peer(connected)) is .Err(_)
     std.sys.Net.send(connected, b"hello")?
     let another = std.sys.Net.recv_from(receiver, mut data, 5u64)?
     assert another.addr.port() == std.sys.Net.local_port(connected)?
@@ -51,11 +52,12 @@ priv fn datagrams(addr: std.sys.SocketAddr) needs { std.sys.Net } fails { std.sy
     assert whole.addr == another.addr && data.view_of() == b"one packet"
 }
 
-priv fn streams(addr: std.sys.SocketAddr) needs { std.sys.Net } fails { std.sys.IoError } {
+priv fn streams(addr: std.sys.SocketAddr) needs { std.sys.Net, SocketInfo } fails { std.sys.IoError } {
     let opts = std.sys.ListenOptions { reuse_addr: false, backlog: 2 }
     let listener = std.sys.Net.listen(addr, opts)?
     defer std.sys.Net.close_quiet(move listener)
     let here = addr.with_port(std.sys.Net.local_port(listener)?)
+    assert (try SocketInfo.peer(listener)) is .Err(_)
     std.sys.Net.set_nonblocking(listener, true)?
     match try std.sys.Net.accept(listener) {
         .Ok(fd) => { std.sys.Net.close_quiet(move fd); assert false },
@@ -67,6 +69,8 @@ priv fn streams(addr: std.sys.SocketAddr) needs { std.sys.Net } fails { std.sys.
     defer std.sys.Net.close_quiet(move client)
     let server = std.sys.Net.accept_nonblocking(listener)?
     defer std.sys.Net.close_quiet(move server)
+    assert SocketInfo.peer(client)? == here
+    assert SocketInfo.peer(server)? == addr.with_port(std.sys.Net.local_port(client)?)
     let data = std.bytes.Bytes.with_capacity(32u64)
     match try std.sys.Net.recv_upto(server, mut data, 1u64) {
         .Ok(_) => { assert false },
@@ -98,6 +102,8 @@ priv fn streams(addr: std.sys.SocketAddr) needs { std.sys.Net } fails { std.sys.
     let other = std.sys.Net.accept(listener)?
     defer std.sys.Net.close_quiet(move other)
     if pending { std.sys.Net.connect_finish(fd)? }
+    assert SocketInfo.peer(fd)? == here
+    assert SocketInfo.peer(other)? == addr.with_port(std.sys.Net.local_port(fd)?)
     assert std.sys.Net.readable(fd)? == 0u64
 }
 

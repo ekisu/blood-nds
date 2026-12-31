@@ -7,6 +7,8 @@ test "console calls use stable ids and wait only for replies or shots" {
     source.push("\npriv shareable extern service RandomShim {\nfn random(mut out: [u8]) -> u32 = \"nds_random_bytes\";\n}")
     source.push("\npriv shareable extern service RootShim {\nfn der(index: u32, mut out: [u8]) -> i32 = \"nds_root_der\";\n}")
     source.push("\npriv shareable extern service DnsShim {\nfn dns_lookup(host: [u8], family: u32, mut out: [u8]) -> i32 = \"nds_dns_lookup\";\n}")
+    source.push("\npriv shareable extern service PollShim {\nfn wait(id: i32, ms: u32, mut events: [u32]) -> i32 = \"nds_poll_wait\";\nfn scan() -> u64 = \"nds_poll_scan\";\n}")
+    source.push("\npriv extern service SocketInfoShim {\nfn peer(fd: i32, mut out: [u8]) -> i32 = \"nds_sock_peer\";\n}")
     let code = calls(source)?
     assert code.pc.contains("uint32_t nds_random_bytes(uint8_t *a_out, size_t n_out) {\n    lock_console();\n    begin(8);")
     assert code.ds.contains("case 9: {\n        extern int32_t nds_root_der(uint32_t, uint8_t *, uint32_t);")
@@ -21,8 +23,14 @@ test "console calls use stable ids and wait only for replies or shots" {
     assert code.ds.contains("case 7: {\n        extern uint32_t nds_clock_seconds(void);")
     assert code.pc.contains("int32_t nds_dns_lookup(const uint8_t *a_host, size_t n_host, uint32_t a_family, uint8_t *a_out, size_t n_out) {\n    lock_console();\n    begin(10);")
     assert code.ds.contains("calls->answer = (uint64_t)nds_dns_lookup(a_host, n_host, a_family, (uint8_t *)calls->out, n_out);")
+    assert code.pc.contains("int32_t nds_poll_wait(int32_t a_id, uint32_t a_ms, uint32_t *a_events, size_t n_events) {\n    lock_console();\n    begin(11);")
+    assert code.ds.contains("calls->answer = (uint64_t)nds_poll_wait(a_id, a_ms, (uint32_t *)calls->out, n_events);")
+    assert code.pc.contains("uint64_t nds_poll_scan(void) {\n    lock_console();\n    begin(12);")
+    assert code.ds.contains("calls->answer = (uint64_t)nds_poll_scan();")
+    assert code.pc.contains("int32_t nds_sock_peer(int32_t a_fd, uint8_t *a_out, size_t n_out) {\n    lock_console();\n    begin(13);")
+    assert code.ds.contains("calls->answer = (uint64_t)nds_sock_peer(a_fd, (uint8_t *)calls->out, n_out);")
 }
 
 test "an unsupported signature cannot shift subsequent calls" {
-    assert (try calls("extern service Shim {\nfn bad(a: tuple) = \"bad\";\n}\nextern service SocketShim {\n}\nextern service ClockShim {\n}\nextern service RandomShim {\n}\nextern service RootShim {\n}\nextern service DnsShim {\n}")) is .Err(_)
+    assert (try calls("extern service Shim {\nfn bad(a: tuple) = \"bad\";\n}\nextern service SocketShim {\n}\nextern service ClockShim {\n}\nextern service RandomShim {\n}\nextern service RootShim {\n}\nextern service DnsShim {\n}\nextern service PollShim {\n}\nextern service SocketInfoShim {\n}")) is .Err(_)
 }

@@ -83,8 +83,8 @@ test "right moves the hero" {
 | [`nds.TimeSource`](docs/system-clock.md) | Monotonic timing and waits. Add `nds.Clock.AssumeUtc` for `std.sys.Clock` only when the RTC shows UTC. |
 | `nds.Camera` | The DSi's two cameras, onto the canvas |
 | `nds.Wifi` | Join saved networks, check the connection and leave |
-| `nds.Net` | HTTP, HTTPS, TCP, TLS and connection management |
-| `nds.Transfer` | Background file copies, TCP connections and file transfers |
+| `nds.Http` | Whole HTTP and HTTPS requests with optional headers |
+| `nds.Transfer` | Background copies, TCP dialing, file transfers, cancellation and combined wait |
 | `nds.Sockets` | IPv4 and IPv6 TCP streams and UDP datagrams through `std.sys.Net` |
 | [`nds.Random`, `nds.TlsRoots`](docs/security.md) | Optional `std.sys.Random` and `std.sys.TlsRoots` over Mbed TLS and the ROM trust store (`https = true`) |
 | `nds.Log` | Notes and screenshots for you while developing |
@@ -153,10 +153,10 @@ priv fn join() -> bool needs { nds.Wifi, nds.Frame } {
 }
 ```
 
-`nds.Wifi` controls the connection used by sockets and the built-in
-`nds.Net` client. Use `nds.Wifi.leave()` to disconnect. `nds.FakeDevice`
-provides `nds.Wifi`, `nds.Net` and `nds.Transfer` for tests. `nds.Console.Emulated`
-provides the same services through the emulated DS.
+`nds.Wifi`, `nds.Http` and `nds.Transfer` share the console's
+network. `nds.Console.Emulated` runs these services on the emulated DS.
+`nds.FakeDevice` simulates them in memory. Close connections and sockets
+before calling `nds.Wifi.leave()`.
 
 ### TCP and UDP with the Blood standard library
 
@@ -229,7 +229,9 @@ and `accept_nonblocking`. Set the listener itself to non-blocking first;
 `accept_nonblocking` sets the mode of the accepted socket. Use `send_from`
 to track partial writes. A blocking operation can delay the next frame.
 For name resolution, add [`nds.Dns`](docs/dns.md) to provide `std.sys.Dns`.
-Use `nds.Net` for HTTP and HTTPS.
+Use `nds.Http` for HTTP and HTTPS.
+See [socket readiness and TCP migration](docs/poll.md) for `nds.Poll`,
+`nds.FramePoll`, `nds.SocketInfo` and handing streams to `nds.Transfer`.
 
 ### Background transfers
 
@@ -238,13 +240,13 @@ Use `nds.Net` for HTTP and HTTPS.
 `copied()` reports `Done`, `Broken` or `Full`. `stop_copy()` keeps the bytes
 already written. A game that only copies files can use `needs { nds.Transfer }`.
 
-After joining with `nds.Wifi`, request `nds.Transfer` and `nds.Net` together.
-This example sends a file over TCP. Press B to cancel.
+After joining with `nds.Wifi`, use `nds.Transfer` to send a file over TCP.
+Press B to cancel.
 
 ```blood
-priv fn upload(host: str, path: str) -> bool needs { nds.Transfer, nds.Net, nds.Frame } {
+priv fn upload(host: str, path: str) -> bool needs { nds.Transfer, nds.Frame } {
     let .Some(c) = nds.Transfer.open_soon(host, 9000u32, 10u32) else { return false }
-    defer nds.Net.close(c)
+    defer nds.Transfer.close(move c)
     let sending = false
     loop {
         let .Some(p) = nds.Transfer.progress(c) else { return false }
@@ -260,22 +262,29 @@ priv fn upload(host: str, path: str) -> bool needs { nds.Transfer, nds.Net, nds.
 
 `open_soon` runs DNS lookup and the TCP handshake in the background. The
 timeout starts after lookup. `send_file` and `receive_file` use plain TCP
-connections from `nds.Net` or `open_soon`. `receive_file` runs until the peer
+connections from `attach_socket` or `open_soon`. `receive_file` runs until the peer
 closes. `progress(c)` reports the current job on that connection. Check
-`nds.Net.problem()` on failure, including `Broken` or `Full`. `nds.Net.close(c)`
-cancels a pending job and releases the connection. `nds.Net.wait()` lets the
-game wake for network activity or completion before the next frame.
+`nds.Transfer.problem()` immediately after a failed start or a `Broken`
+or `Full` result. `nds.Transfer.close(move c)` cancels a pending job and
+releases the connection. `nds.Transfer.wait()` wakes for completed network
+jobs, idle transfer streams, TCP sockets and listeners. On `false`, draw the next
+frame. For individual socket events use [`nds.Poll`](docs/poll.md).
+
+`nds.TransferConnection` is linear. Close it or return the stream to
+`nds.Sockets` with `nds.Transfer.detach_socket(move c)`.
+Success gives a nonblocking `std.os.Fd`; use `nds.SocketInfo.peer(fd)` for
+its address. Failure returns the connection to retry or close.
 
 ### HTTP headers
 
-`nds.Net.get` and `post` send only what HTTP needs and `User-Agent: blood-nds`. Many servers want to know what a posted body is; `get_with` and `post_with` take headers of your own:
+`nds.Http.get` and `post` send only what HTTP needs and `User-Agent: blood-nds`. Many servers want to know what a posted body is; `get_with` and `post_with` take headers of your own:
 
 ```blood
 let headers = [nds.Header { name: "Content-Type", value: "application/json" }, nds.Header { name: "User-Agent", value: "mygame/1.0" }]
-let answer = nds.Net.post_with("https://example.com/scores", headers, body)
+let answer = nds.Http.post_with("https://example.com/scores", headers, body)
 ```
 
-A header with a line break, or with a name the console fills in (`Host`, `Connection`, `Content-Length`, `Transfer-Encoding`), is refused: the answer is `.None` and nothing is sent. In tests, `nds.FakeNetControl.headers` gives the headers of the last request.
+A header with a line break, or with a name the console fills in (`Host`, `Connection`, `Content-Length`, `Transfer-Encoding`), is refused: the answer is `.None` and nothing is sent. In tests, `nds.FakeHttpControl.headers` gives the headers of the last request.
 
 ### Faster Wi-Fi with `dsi = true`
 
@@ -285,13 +294,18 @@ A DSi has memory to spare, so its programs get their own build of [DSWifi](https
 
 For a socket-independent TLS 1.3 client, [opt in to `nds_tls.MbedTls`](docs/tls-provider.md). It implements Blood 0.0.28’s `tls.Tls` using Mbed TLS and accepts the caller’s trust store and verification time.
 
-With `https = true`, `nds.Net.get` and `post` take `https://` addresses and `nds.Net.open_secure` opens TCP through TLS 1.3. When something fails, `nds.Net.problem` says why.
+With `https = true`, `nds.Http` accepts `https://` addresses. The runtime
+requires TLS 1.3 and uses Mbed TLS to verify the server certificate and hostname before sending
+the request. Each connection belongs to that request and closes when it
+ends. `nds.Http` and `nds.Transfer`
+share a network diagnostic. Read `problem()` on the service that failed
+before another operation overwrites it.
 
 - Native HTTPS checks the console date and fails if the clock is unset. The optional `tls.Tls` provider checks the caller’s UTC timestamp in both Mbed TLS and Blood.
 - A request keeps the game waiting: 1 to 2.5 seconds on a DSi, 2 to 5 in an emulated DS. Show a message first.
 - Hosts are checked against Mozilla's trusted roots, as they were when you last updated blood-nds. There is no way to skip the check.
 - The console has no random number generator. The runtime makes keys from microphone noise, and stirs in timing and a seed it keeps in `/_nds/blood-nds.seed`. The first request for random bytes or HTTPS in each run listens for a quarter of a second. If the game is recording, it uses the game's samples instead: don't send that recording to anyone.
-- Without that noise there is no HTTPS: `get`, `post` and `open_secure` fail, and `nds.Net.problem` says `no noise from the microphone to make keys from`. The next call listens again. The seed on the card is not enough, because cards are copied and restored. `http://`, `nds.Net.open` and the Wi-Fi do not need noise.
+- Without that noise there is no HTTPS: `nds.Http.get` and `nds.Http.post` fail, and `problem()` says `no noise from the microphone to make keys from`. The next call listens again. The seed on the card is not enough, because cards are copied and restored. `http://`, plain TCP and Wi-Fi do not need noise.
 - The runtime refuses a microphone that is absent, silent or stuck, or that repeats a short loop. It cannot prove that the rest is good noise. That is fine for scores and public data. Do not trust it with payments or important passwords.
 
 ## Interfaces with `ui`

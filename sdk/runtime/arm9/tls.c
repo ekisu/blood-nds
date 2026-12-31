@@ -1,4 +1,4 @@
-// TLS under nds_net_* and nds_http, in games with https = true. Mbed TLS does the protocol; this
+// TLS for nds_http, in games with https = true. Mbed TLS does the protocol; this
 // file supplies what a console lacks: random numbers, a clock and a place for the trusted roots.
 #include <dswifi9.h>
 #include <stdlib.h>

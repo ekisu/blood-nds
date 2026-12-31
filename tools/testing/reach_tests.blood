@@ -24,7 +24,7 @@ test "an incomplete caller walk cannot exclude a host read" {
     assert callers(both, [CONSOLE, "game.Read"], bindings, all) is .None
 }
 
-test "the SDK socket and clock declarations do not make an unrelated emulator test read the host" {
+test "the SDK socket, clock and poll declarations do not make an unrelated emulator test read the host" {
     let game = "{\"name\":\"game.a\",\"binding\":\"game.a\",\"kind\":\"test\",\"file\":\"game/a.blood\",\"line\":2}"
     let emulator = "{\"target\":\"$CONSOLE\",\"binding\":\"$CONSOLE\",\"mode\":\"all\",\"edges\":\"all\",\"count\":1,\"callers\":[$game]}"
     let host = "{\"name\":\"std.sys.Host\",\"binding\":\"std.sys.Host\",\"kind\":\"bundle\",\"file\":\"std/sys.blood\",\"line\":0}"
@@ -38,6 +38,10 @@ test "the SDK socket and clock declarations do not make an unrelated emulator te
         ("std.sys.SystemFs", "security.blood", "layer", "nds.ConsoleRoots"),
         ("std.sys.TlsRoots.Live", "security.blood", "bundle", "nds.TlsRoots"),
         ("std.sys.TlsRoots.Live", "security.blood", "layer", "nds.ConsoleRoots"),
+        ("std.sys.Poll.Live", "poll.blood", "bundle", "nds.Poll"),
+        ("std.sys.Poll.Live", "poll.blood", "layer", "nds.ConsolePoll"),
+        ("std.sys.Poll.Live", "poll.blood", "layer", "nds.ConsoleFramePoll"),
+        ("std.sys.Poll.Live", "poll.blood", "layer", "nds.FakeFramePoll"),
         ("std.sys.Net.Live", "sockets.blood", "bundle", "nds.Sockets"),
         ("std.sys.Clock.Live", "system_clock.blood", "layer", "nds.Clock.AssumeUtc"),
     ] {
