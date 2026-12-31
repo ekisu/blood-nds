@@ -8,5 +8,8 @@ priv fn file_bytes(count: u32, whole: bool, read: |mut [u8]| -> u32) -> Option<V
     let used = read(mut bytes).to_u64()
     if used == bytes.len() { return .Some(bytes) }
     if whole || used > bytes.len() { return .None }
-    .Some(bytes[0..used].to_vec())
+    if used == 0 { return .Some(Vec.new()) }
+    // Keep the requested capacity to avoid allocating a second buffer on ARM9.
+    bytes.truncate(used)
+    .Some(bytes)
 }

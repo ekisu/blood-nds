@@ -4,9 +4,20 @@ test "an empty file is a successful whole read" {
     assert file_bytes(0u32, true, |mut out: [u8]| { assert out.is_empty(); 0u32 }) == .Some(Vec.new<u8>())
 }
 
+test "a full path read returns the filled buffer in either mode" {
+    for whole in [true, false] {
+        assert file_bytes(2u32, whole, |mut out: [u8]| {
+            out[0] = 65u8
+            out[1] = 66u8
+            2u32
+        }) == .Some(b"AB".to_vec())
+    }
+}
+
 test "only a partial read can return a prefix after EOF or an error" {
     assert file_bytes(4u32, true, |mut out: [u8]| { out[0] = 42u8; 1u32 }) is .None
     assert file_bytes(4u32, false, |mut out: [u8]| { out[0] = 42u8; 1u32 }) == .Some(b"*".to_vec())
+    assert file_bytes(4u32, false, |mut out: [u8]| { assert out.len() == 4; 0u32 }) == .Some(Vec.new<u8>())
     assert file_bytes(4u32, false, |mut out: [u8]| { out.len().to_u32() + 1u32 }) is .None
 }
 
