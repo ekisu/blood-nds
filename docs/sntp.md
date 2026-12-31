@@ -48,7 +48,22 @@ before building. These defaults target the kit's melonDS networking:
    input, such as the kit's `emu live`. The emulator test shim (`NDS_EMU`)
    refuses random bytes. Keep the network isolated. After A, look for
    `SNTP UTC ns: ...` followed by `HTTPS 200: 6 bytes` for the response above.
-   With the time server silent, expect `SNTP: Timeout` and no HTTPS request.
+   With the time server silent, expect `SNTP: SntpError.Timeout` and no HTTPS request.
+
+### Local emulator check
+
+With melonDS in DSi mode, the calendar showed 2026. A local time
+responder supplied January 3, 2040, and the leaf was valid from January 2
+to January 4 of that year. The client negotiated TLS 1.3 and `http/1.1`,
+then received `HTTPS 200: 6 bytes`. A different DNS name yielded
+`HostnameMismatch`; January 5 yielded `Expired`. Neither case sent HTTP.
+A silent time server stopped the client before TLS.
+
+The instrumented ROM used test DNS, an additional test CA, simulated
+microphone noise and a result file. The host blocked UDP 123, so the
+test copy changed the port in `sntp_exchange` and the prompt to 12300
+and used the same port on the responder. The example uses UDP 123.
+These observations do not measure performance on physical hardware.
 
 ## Build and test
 
