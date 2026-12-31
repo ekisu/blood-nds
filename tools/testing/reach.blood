@@ -74,7 +74,7 @@ priv fn console_declaration(target: str, caller: std.json.DocNode) -> bool {
     let file = string(caller, "file")
     let kind = string(caller, "kind")
     if target == "std.sys.Clock.Live" && file == ".nds/nds/system_clock.blood" {
-        return kind == "layer" && name == "nds.Clock.AssumeUtc"
+        return kind == "layer" && (name == "nds.Clock.AssumeUtc" || name == "nds.Clock.FromUtc" || name == "nds.Clock.FixedOffset")
     }
     if target == "std.sys.Random.Live" && file == ".nds/nds/security.blood" {
         return (kind == "layer" && name == "nds.ConsoleRandom") || (kind == "bundle" && name == "nds.Random")
