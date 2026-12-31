@@ -76,6 +76,7 @@ u32 Wifi_GetStats(int k) { return WifiData->stats[k]; }
 u32 Wifi_GetIP(void) { return with_address > 6 ? 0x0201a8c0 : 0; }
 void wifi_netif_set_up(void) {}
 bool wifi_using_dhcp(void) { return true; }
+void sim_address(bool present) { with_address = present ? 7 : 0; }
 u32 wifi_get_ip(void) { return Wifi_GetIP(); }
 u32 wifi_get_dns(int i) { return Wifi_GetIP(); }
 bool wifi_get_ip6(void *a) { return false; }

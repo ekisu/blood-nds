@@ -15,12 +15,13 @@ priv struct HeardAp {
 @derive(Copy, std.Eq)
 priv enum WifiStep { Wait, Try(u64), Stop }
 
-/// Score the attempt once, when leaving it. Times are seconds. A connection
-/// with an address that the game left voluntarily is not a drop.
-priv fn wifi_strikes(previous: u32, elapsed: u32, held: Option<u32>, refused: bool, online: bool) -> u32 {
+/// Score an attempt once, when leaving it. Times are seconds. Match
+/// DSWifi's `wifi_judge`: it treats a voluntary leave as successful when
+/// still associated with an IPv4 address. `nds.Wifi.online` also accepts IPv6.
+priv fn wifi_strikes(previous: u32, elapsed: u32, held: Option<u32>, refused: bool, connected_with_ipv4: bool) -> u32 {
     let extra = match held {
         .Some(seconds) => {
-            if seconds >= 60u32 || online { return 0u32 }
+            if seconds >= 60u32 || connected_with_ipv4 { return 0u32 }
             1u32
         }
         .None => {

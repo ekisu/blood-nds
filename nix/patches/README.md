@@ -65,8 +65,9 @@ runs the card handler in Undefined mode. Its 8 KiB stack is separate from
 the System stack of the interrupted thread. During WPA2, `data_handle_auth`
 in `wmi.twl.c` checks the message through `wpa.twl.c`. Mbed TLS routes SHA-1
 through `mbedtls/library/sha1_alt.twl.c` to `swiSHA1Init`, `swiSHA1Update`
-and `swiSHA1Final`. A branch to one of these routines tells us nothing about
-stack use inside the BIOS.
+and `swiSHA1Final`. The report can also show `swiSHA1Calc` from
+`nandCrypt_Init`, which is unrelated to WPA2. Branches through linker
+veneers identify callers but cannot measure stack use inside the BIOS.
 
 | System context | Bounds in the pinned sources |
 | --- | --- |
@@ -82,13 +83,27 @@ the first guard violation. Never paint live frames. An emulator's replacement
 BIOS cannot establish a hardware margin. Keep the normal BIOS calls until
 measurements justify a change.
 
-### Moving access point selection to Blood
+### Comparing DSi access point selection
 
-[The pure decision](../../sdk/nds/wifi.blood) takes a fresh scan, history
-and time. [tests/loose](../../tests/loose) compares it with the patched
-driver using the same inputs. Games and the Lab still use `Wifi_AutoConnect`.
-Before switching either, preserve saved IP settings, scan completion,
-cancellation and background progress. Repeat join, loss and recovery on a DSi.
+[The private Blood policy](../../sdk/nds/wifi.blood) takes a scan, per-BSSID
+history and elapsed seconds. [tests/loose](../../tests/loose) runs the patched
+driver on simulated inputs, then [generates assertions](../../tests/wifi-choice.h)
+for the same inputs in a temporary package with the workspace's Blood version.
+The comparison covers scan freshness, profile preference, signal strength,
+retry delays and failure counts. Cancellation and expiry belong to the
+caller and are tested [in Blood](../../sdk/nds/wifi_tests.blood).
+
+Games and the Lab still call `Wifi_AutoConnect`. The driver's `wifi_judge`
+checks for an IPv4 address when scoring a voluntary disconnect. The game
+runtime also accepts IPv6-only links in `nds.Wifi.online`. Keep that distinction
+visible when comparing results. Radio association is independent of
+`nds.Sockets`, [nds.Dns](../../docs/dns.md) and [nds.Poll](../../docs/poll.md),
+which provide `std.sys.Net`, `std.sys.Dns` and `std.sys.Poll` respectively.
+
+Before switching either caller, preserve SSID matching, saved IP settings,
+fresh scan detection, cancellation and progress while the game is busy.
+Use [monotonic time](../../docs/system-clock.md) for retry delays. Repeat
+join, loss and recovery on a DSi, including an IPv6-only network.
 
 ## Other changes in the build
 
