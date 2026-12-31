@@ -1,0 +1,8 @@
+namespace nds_assets
+
+test "font sizes are the trailing numbers in a file name" {
+    let (name, sizes) = font_sizes(Asset { path: "title.ttf", name: "big_1_title_16_28" })?
+    assert name == "big_1_title" && sizes == ["16", "28"]
+    assert (try font_sizes(Asset { path: "bad.ttf", name: "bad" })) is .Err(_)
+    assert (try font_sizes(Asset { path: "big.ttf", name: "face_97" })) is .Err(_)
+}

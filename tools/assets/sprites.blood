@@ -1,0 +1,125 @@
+namespace nds_assets
+
+priv fn sprite_size(w: u64, h: u64) -> bool {
+    match (w, h) {
+        (8, 8) | (16, 16) | (32, 32) | (64, 64) | (16, 8) | (32, 8) | (32, 16) | (64, 32)
+        | (8, 16) | (8, 32) | (16, 32) | (32, 64) => true,
+        _ => false,
+    }
+}
+
+/// A 4-bit sprite stores the 8x8 tiles in order, four pixels per halfword.
+priv fn pack_sprite(image: Picture, palette: Map<u32, u32>) -> Vec<u32> {
+    let data: Vec<u32> = Vec.with_capacity(image.pixels.len() / 4)
+    for ty in 0..(image.h / 8) {
+        for tx in 0..(image.w / 8) {
+            for y in 0..8 {
+                for half in 0..2 {
+                    let start = (ty * 8 + y) * image.w + tx * 8 + half * 4
+                    let word = 0u32
+                    for k in 0..4 {
+                        let color = image.pixels[start + k]
+                        word |= (palette.get(color) ?? 0u32) << (4 * k).to_u32()
+                    }
+                    data.push(word)
+                }
+            }
+        }
+    }
+    data
+}
+
+fn sprites(root: str, mut out: Output)
+    needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, nds_host.Error } {
+    let sources = files(root, "assets", ["png"])?
+    let images: Vec<Picture> = []
+    let colors: Vec<Vec<u32>> = []
+    for src in sources {
+        let image = picture(root, src.path)?
+        if !sprite_size(image.w, image.h) {
+            fail nds_host.error("${src.path} is ${image.w}x${image.h}; a DS sprite is 8x8, 16x8, 8x16, 16x16, 32x8, 8x32, 32x16, 16x32, 32x32, 64x32, 32x64 or 64x64")
+        }
+        colors.push(distinct(image.pixels.view_of()))
+        images.push(image)
+    }
+    let palettes: Vec<Map<u32, u32>> = []
+    let chosen: Vec<Option<u64>> = Vec.filled(sources.len(), .None)
+    for i in palette_order(colors) { chosen[i] = fit(mut palettes, 15, colors[i].view_of()) }
+    let count = sources.len()
+    let rows = ""
+    for id in 0..count {
+        let w = images[id].w
+        let h = images[id].h
+        out.declare(sources[id], "", "Image", "id: ${id}u32, w: ${w}i32, h: ${h}i32")
+        out.c.push("static const u16 sprite_$id[] __attribute__((aligned(4))) = {\n")
+        let index = if chosen[id] is .Some(p) {
+            let packed = pack_sprite(images[id], palettes[p])
+            out.c.push(table(packed.view_of(), 16))
+            p.to_i64()
+        } else {
+            // When the colors do not fit, use direct pixels in scanline order.
+            out.c.push(table(images[id].pixels.view_of(), 16))
+            -1i64
+        }
+        out.c.push("};\n\n")
+        rows.push("    {$w, $h, $index, sprite_$id}, // ${sources[id].name}\n")
+    }
+    if palettes.is_empty() { palettes.push(Map.new()) }
+    out.c.push("const u32 nds_image_count = $count, nds_sprite_palette_count = ${palettes.len()};\nconst NdsImage nds_images[] = {\n$rows    {0}};\n")
+    out.c.push("const u16 nds_sprite_palettes[] = {\n")
+    out.c.push(table(palette_rows(palettes).view_of(), 16))
+    out.c.push("};\n\n")
+}
+
+priv fn texture_side(n: u64) -> bool { n >= 8 && n <= 256 && (n & (n - 1)) == 0 }
+
+/// Texture index zero is transparent. Choose the smallest format that fits all colors.
+fn pack_texture(pixels: [u32]) -> (Vec<u32>, Vec<u32>) {
+    let index: Map<u32, u32> = Map.new()
+    for color in pixels {
+        if color == 0 || index.contains(color) { continue }
+        if index.len() == 255 { return ([], pixels.to_vec()) }
+        let slot = index.len().to_u32() + 1u32
+        index.insert(color, slot)
+    }
+    let bits = if index.len() < 4 { 2u64 } else if index.len() < 16 { 4u64 } else { 8u64 }
+    let palette = Vec.filled(1u64 << bits, 0u32)
+    for (color, slot) in index.entries() { palette[slot.to_u64()] = color & 0x7fffu32 }
+    let each = 16 / bits
+    let packed: Vec<u32> = Vec.with_capacity(pixels.len / each)
+    for i in 0..(pixels.len / each) {
+        let word = 0u32
+        for k in 0..each {
+            let slot = index.get(pixels[i * each + k]) ?? 0u32
+            word |= slot << (k * bits).to_u32()
+        }
+        packed.push(word)
+    }
+    (palette, packed)
+}
+
+fn textures(root: str, mut out: Output)
+    needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, nds_host.Error } {
+    let sources = files(root, "assets/textures", ["png"])?
+    let count = sources.len()
+    let rows = ""
+    for id in 0..count {
+        let image = picture(root, sources[id].path)?
+        if !texture_side(image.w) || !texture_side(image.h) {
+            fail nds_host.error("${sources[id].path} is ${image.w}x${image.h}; a texture's sides are 8, 16, 32, 64, 128 or 256")
+        }
+        out.declare(sources[id], "TEXTURE_", "Texture", "id: ${id}u32")
+        let (palette, pixels) = pack_texture(image.pixels.view_of())
+        let name = if palette.is_empty() { "0" } else { "texture_colors_$id" }
+        if !palette.is_empty() {
+            out.c.push("static const u16 $name[] __attribute__((aligned(4))) = {\n")
+            out.c.push(table(palette.view_of(), 16))
+            out.c.push("};\n")
+        }
+        out.c.push("static const u16 texture_$id[] __attribute__((aligned(4))) = {\n")
+        out.c.push(table(pixels.view_of(), 16))
+        out.c.push("};\n\n")
+        rows.push("    {${image.w}, ${image.h}, texture_$id, $name, ${palette.len()}}, // ${sources[id].name}\n")
+    }
+    out.c.push("const u32 nds_texture_count = $count;\nconst NdsTexture nds_textures[] = {\n$rows    {0}};\n\n")
+}

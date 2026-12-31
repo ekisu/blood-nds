@@ -21,7 +21,7 @@ pub fn console_calls(home: str) -> Calls needs { std.sys.Fs } fails { std.sys.Io
 
 /// The SDK packages come from the same kit as the C runtime. Keep unchanged files in place.
 pub fn sync(home: str, project: Project)
-    needs { std.sys.Fs, std.sys.Process }
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env }
     fails { std.sys.IoError, nds_host.Error } {
     let root = project.root
     std.sys.Fs.make_dir_all("$root/build/gen")?
@@ -33,5 +33,5 @@ pub fn sync(home: str, project: Project)
     let code = console_calls(home)?
     nds_host.put("$root/build/gen/calls-pc.inc", code.pc)?
     nds_host.put("$root/.nds/nds/calls.inc", code.pc)?
-    nds_assets.generate(home, root)?
+    nds_assets.generate(root)?
 }

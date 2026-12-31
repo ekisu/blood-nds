@@ -1,0 +1,25 @@
+namespace nds_assets
+
+test "WAV duration skips padded chunks and respects sample loops" {
+    let bytes = std.bytes.of_str("RIFF....WAVEJUNK")
+    bytes.push_u32_le(1)
+    bytes.push(1)
+    bytes.push(0)
+    bytes.append_copy(std.bytes.of_str("fmt "))
+    bytes.push_u32_le(16)
+    bytes.push_u32_le(0)
+    bytes.push_u32_le(0)
+    bytes.push_u32_le(8000)
+    bytes.push_u32_le(0)
+    bytes.append_copy(std.bytes.of_str("data"))
+    bytes.push_u32_le(16)
+    bytes.append_copy(Vec.filled(16, 0u8))
+    assert duration_ms(bytes.view_of()) == 3
+    bytes.append_copy(std.bytes.of_str("smpl"))
+    bytes.push_u32_le(36)
+    bytes.append_copy(Vec.filled(28, 0u8))
+    bytes.push_u32_le(1)
+    assert duration_ms(bytes.view_of()) == 3
+    bytes.push_u32_le(0)
+    assert duration_ms(bytes.view_of()) == 0
+}

@@ -1,0 +1,102 @@
+/// ImageMagick supplies raw channels. The console uses 15-bit color and a single alpha bit.
+namespace nds_assets
+
+struct Picture {
+    w: u64,
+    h: u64,
+    pixels: Vec<u32>,
+}
+
+fn magick(root: str, args: Vec<str>, path: str) -> Vec<u8>
+    needs { std.sys.Process } fails { nds_host.Error, std.sys.IoError } {
+    let cmd = nds_host.command(root, "magick", args)
+    cmd.stdout = .Capture
+    cmd.stderr = .Capture
+    let output = std.sys.run_bytes(cmd, 64 * 1024 * 1024)?
+    if output.truncated { fail nds_host.error("$path: ImageMagick output exceeds 64 MiB") }
+    if nds_host.exit_code(output.status) != 0 {
+        let message = output.stderr.to_str() ?? "cannot decode image"
+        fail nds_host.error("$path: ${message.trim_end()}")
+    }
+    output.stdout
+}
+
+fn dimensions(size: str, path: str) -> (u64, u64) fails { nds_host.Error } {
+    let words = size.split_whitespace()
+    let bad = nds_host.error("$path: expected image dimensions")
+    if words.len() != 2 { fail bad }
+    let w = std.num.parse_u64(words[0]) ?? fail bad
+    let h = std.num.parse_u64(words[1]) ?? fail bad
+    if w == 0 || h == 0 || w > 65535 || h > 65535 { fail bad }
+    (w, h)
+}
+
+fn picture(root: str, path: str) -> Picture
+    needs { std.sys.Process } fails { nds_host.Error, std.sys.IoError } {
+    let raw = magick(root, [path.clone(), "-print", "%w %h\\n", "-depth", "8", "rgba:-"], path)?
+    let end = for i in 0..raw.len() { if raw[i] == '\n' { break i } } else { fail nds_host.error("$path: not a picture") }
+    let size = std.bytes.to_str(raw[0..end]) ?? fail nds_host.error("$path: not a picture")
+    let (w, h) = dimensions(size, path)?
+    if raw.len() != end + 1 + 4 * w * h { fail nds_host.error("$path: cannot read it") }
+    let pixels: Vec<u32> = Vec.with_capacity(w * h)
+    for i in 0..(w * h) {
+        let rgba = std.bytes.load_u32_le(raw.view_of(), end + 1 + i * 4)
+        pixels.push(if rgba >> 24 < 128 { 0u32 } else {
+            0x8000u32 | ((rgba >> 3) & 31) | (((rgba >> 11) & 31) << 5) | (((rgba >> 19) & 31) << 10)
+        })
+    }
+    Picture { w, h, pixels }
+}
+
+/// Place the most colorful sprites or tiles first, keeping ties in file or tile order.
+fn palette_order(colors: Vec<Vec<u32>>) -> Vec<u64> {
+    let order: Vec<u64> = Vec.from_fn(colors.len(), |i| i)
+    order.sort_by(|a: u64, b: u64| -> std.Ordering {
+        let n = colors[a].len()
+        let m = colors[b].len()
+        if n > m || (n == m && a < b) { .Less }
+        else if n == m && a == b { .Equal }
+        else { .Greater }
+    })
+    order
+}
+
+fn distinct(pixels: [u32]) -> Vec<u32> {
+    let colors: Vec<u32> = []
+    for c in pixels { if c != 0 { colors.push(c) } }
+    colors.sort()
+    colors.dedup()
+    colors
+}
+
+/// A palette always reserves index 0 for transparent pixels. Prefer the existing
+/// palette needing the fewest new colors; use a fresh one only if it fits better.
+fn fit(mut palettes: Vec<Map<u32, u32>>, room: u64, colors: [u32]) -> Option<u64> {
+    if colors.len > room { return .None }
+    let best = palettes.len()
+    let extra = room + 1
+    for i in 0..palettes.len() {
+        let n = 0u64
+        for c in colors { if !palettes[i].contains(c) { n += 1 } }
+        if palettes[i].len() + n <= room && n < extra { best = i; extra = n }
+    }
+    if best == palettes.len() {
+        if best == 16 { return .None }
+        palettes.push(Map.new())
+    }
+    for c in colors {
+        if !palettes[best].contains(c) {
+            let index = palettes[best].len().to_u32() + 1u32
+            palettes[best].insert(c, index)
+        }
+    }
+    .Some(best)
+}
+
+fn palette_rows(palettes: Vec<Map<u32, u32>>) -> Vec<u32> {
+    let rows = Vec.filled(palettes.len() * 16, 0u32)
+    for i in 0..palettes.len() {
+        for (color, index) in palettes[i].entries() { rows[i * 16 + index.to_u64()] = color & 0x7fffu32 }
+    }
+    rows
+}

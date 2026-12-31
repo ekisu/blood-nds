@@ -1,0 +1,156 @@
+/// Rasterize ASCII 32..126. Each glyph starts on a byte boundary, at two bits per pixel.
+namespace nds_assets
+
+struct Glyph {
+    w: u64,
+    h: u64,
+    pixels: Vec<u8>,
+    step: u64,
+    ink: u64,
+}
+
+struct Font {
+    glyphs: Vec<Glyph>,
+    top: u64,
+    bottom: u64,
+    base: u64,
+}
+
+fn font_sizes(file: Asset) -> (str, Vec<str>) fails { nds_host.Error } {
+    let words = file.name.split("_")
+    let first = words.len()
+    while first > 1 {
+        let word = words[first - 1]
+        if word == "" { break }
+        let bytes: [u8] = word
+        let numeric = for c in bytes { if !std.text.is_ascii_digit(c) { break false } } else { true }
+        if !numeric { break }
+        let size = std.num.parse_u64(word) ?? 0u64
+        if size < 6 || size > 96 { fail nds_host.error("${file.path}: a font size goes from 6 to 96") }
+        first -= 1
+    }
+    if first == words.len() {
+        fail nds_host.error("${file.path}: end the name with its sizes in pixels, as in title_16_28.ttf")
+    }
+    (std.text.join(words[0..first].to_vec(), "_"), words[first..words.len()].to_vec())
+}
+
+priv fn label(code: u64) -> str {
+    match code {
+        37 => "%%",
+        64 => "\\@",
+        92 => "\\\\",
+        _ => { let s = ""; s.push_scalar(code.to_u32()); s },
+    }
+}
+
+priv fn rasterize(root: str, path: str, size: str) -> Font
+    needs { std.sys.Process } fails { nds_host.Error, std.sys.IoError } {
+    let pen: Vec<str> = ["-background", "black", "-fill", "white", "-font", path.clone(), "-pointsize", size.clone()]
+    let pairs = pen.clone()
+    let draw = pen.clone()
+    draw.push("label:n n")
+    for code in 33..127 {
+        let c = label(code)
+        pairs.push("label:$c$c")
+        draw.push("label:$c")
+    }
+    pairs.append_cloned(["-format", "%w\\n", "info:-"])
+    draw.append_cloned(["label:nn", "-depth", "8"])
+    let boxes = draw.clone()
+    boxes.append_cloned(["-format", "%w %h\\n", "info:-"])
+    draw.push("gray:-")
+
+    // The width of a pair minus that of one glyph gives the pen advance.
+    let bad = nds_host.error("$path: not a font ImageMagick can read")
+    let pair_text = magick(root, pairs, path)?.to_str() ?? fail bad
+    let widths: Vec<u64> = [0]
+    for word in pair_text.split_whitespace() { widths.push(std.num.parse_u64(word) ?? fail bad) }
+    let metrics = magick(root, boxes, path)?.to_str() ?? fail bad
+    let sizes: Vec<(u64, u64)> = []
+    for line in metrics.lines() { if line != "" { sizes.push(dimensions(line, path)?) } }
+    if sizes.len() != 96 || widths.len() != 95 { fail bad }
+    let raw = magick(root, draw, path)?
+    // A space is what it adds between two letters, measured with "n n" and "nn".
+    let gap = if sizes[0].0 > sizes[95].0 { sizes[0].0 - sizes[95].0 } else { 1u64 }
+    let height = sizes[1].1
+    let blank = Glyph { w: gap, h: height, pixels: Vec.filled(gap * height, 0u8), step: gap, ink: 0 }
+    let font = Font { top: 65535, bottom: 0, base: 0, glyphs: [blank] }
+    let at = sizes[0].0 * sizes[0].1
+    for i in 1..95 {
+        let (w, h) = sizes[i]
+        let end = at + w * h
+        if end > raw.len() { fail bad }
+        let step = if widths[i] > w { widths[i] - w } else { 0u64 }
+        if w >= 256 || step >= 256 { fail nds_host.error("$path: size $size is too wide") }
+        let ink = 0u64
+        for y in 0..h {
+            for x in 0..w {
+                if raw[at + y * w + x] < 64 { continue }
+                if y < font.top { font.top = y }
+                if y + 1 > font.bottom { font.bottom = y + 1 }
+                if i == 40 { font.base = y + 1 } // H
+                if x + 1 > ink { ink = x + 1 }
+            }
+        }
+        font.glyphs.push(Glyph { w, h, step, ink, pixels: raw[at..end].to_vec() })
+        at = end
+    }
+    if font.top >= font.bottom { fail nds_host.error("$path: size $size draws nothing") }
+    font
+}
+
+priv fn write_font(mut out: Output, id: u64, path: str, name: str, size: str, font: Font) {
+    let data: Vec<u32> = []
+    let offsets: Vec<str> = []
+    let advances: Vec<str> = []
+    let widths: Vec<str> = []
+    let blood: Vec<str> = []
+    for glyph in font.glyphs {
+        offsets.push("${data.len()}")
+        let keep = if glyph.step > glyph.ink { glyph.step } else { glyph.ink }
+        if keep > glyph.w || keep == 0 { keep = glyph.w }
+        let advance = if glyph.step == 0 { keep } else { glyph.step }
+        widths.push("$keep")
+        advances.push("$advance")
+        blood.push("${advance}u8")
+        for y in font.top..font.bottom {
+            for group in 0..((keep + 3) / 4) {
+                let b = 0u32
+                for k in 0..4 {
+                    let x = group * 4 + k
+                    if x < glyph.w && y < glyph.h {
+                        let pixel = glyph.pixels[y * glyph.w + x] >> 6
+                        b |= pixel.to_u32() << (2 * k).to_u32()
+                    }
+                }
+                data.push(b)
+            }
+        }
+    }
+    let tall = font.bottom - font.top
+    let base = font.base.to_i64() - font.top.to_i64()
+    out.blood.push("\n/// $path at $size pixels\npub const FONT_${name.upper()}: nds.Font = nds.Font {\n")
+    out.blood.push("    id: ${id}u32, tall: ${tall}i32, base: ${base}i32\n    wide: [${std.text.join(blood, ", ")}]\n}\n")
+    out.c.push("static const u8 font_$id[] = {\n")
+    out.c.push(table(data.view_of(), 8))
+    out.c.push("}, font_wide_$id[] = {${std.text.join(advances, ",")}}, font_cell_$id[] = {${std.text.join(widths, ",")}};\n")
+    out.c.push("static const u32 font_at_$id[] = {${std.text.join(offsets, ",")}};\n\n")
+}
+
+fn fonts(root: str, mut out: Output)
+    needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, nds_host.Error } {
+    let rows = ""
+    let id = 0u64
+    for src in files(root, "assets/fonts", ["ttf", "otf"])? {
+        let (face, sizes) = font_sizes(src)?
+        for size in sizes {
+            let name = "${face}_$size"
+            let font = rasterize(root, src.path, size)?
+            write_font(mut out, id, src.path, name, size, font)
+            rows.push("    {${font.bottom - font.top}, font_$id, font_wide_$id, font_cell_$id, font_at_$id}, // $name\n")
+            id += 1
+        }
+    }
+    out.c.push("const u32 nds_font_count = $id;\nconst NdsFont nds_fonts[] = {\n$rows    {0}};\n\n")
+}

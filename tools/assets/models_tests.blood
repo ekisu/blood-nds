@@ -1,0 +1,15 @@
+namespace nds_assets
+
+test "OBJ indices count backwards and polygons form a triangle fan" {
+    let faces = triangles("quad", "v -1 0 0\nv 1 0 0\nv 1 1 0\nv -1 1 0\nf -4 -3 -2 -1")?
+    assert faces.len() == 2 && faces[1][1].position == faces[0][2].position
+    let data = commands(faces, 1.0)
+    assert data[0] == data.len().to_u32() - 1
+    assert data[1] == 0x23232122 && data[2] == 0 && data[3] == 511u32 << 20
+    assert data[4] == 0xf000
+}
+
+test "invalid vertex indices are reported before generating a display list" {
+    assert (try triangles("bad", "v 0 0 0\nf 1 2 3")) is .Err(_)
+    assert (try triangles("empty", "v 0 0 0")) is .Err(_)
+}

@@ -1,0 +1,95 @@
+/// Maxmod combines the wave files and tracker modules into one bank.
+namespace nds_assets
+
+/// WAV "fmt " stores the byte rate; a "smpl" chunk with a loop means indefinite playback.
+fn duration_ms(bytes: [u8]) -> u64 {
+    let at = 12u64
+    let rate = 0u64
+    let ms = 1u64
+    while at + 8 <= bytes.len {
+        let tag = bytes[at..at + 4]
+        let size = std.bytes.load_u32_le(bytes, at + 4).to_u64()
+        at += 8
+        if at + size > bytes.len { break }
+        if tag == b"fmt " && size >= 12 { rate = std.bytes.load_u32_le(bytes, at + 8).to_u64() }
+        if tag == b"data" && rate != 0 { ms = size * 1000 / rate + 1 }
+        if tag == b"smpl" && size >= 36 && std.bytes.load_u32_le(bytes, at + 28) != 0 { return 0 }
+        at += size + size % 2
+    }
+    ms
+}
+
+priv fn make_bank(root: str, inputs: Vec<str>)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process }
+    fails { std.sys.IoError, nds_host.Error } {
+    let gen = "$root/build/gen"
+    let list = std.text.join(inputs, "\n")
+    if (std.sys.Fs.read_text("$gen/bank.list") ?? "") == list
+        && nds_host.is_file("$gen/bank.bin") && nds_host.is_file("$gen/bank.h") {
+        let timestamp = std.sys.Fs.stat("$gen/bank.bin")?.modified.ns
+        let changed = for name in inputs {
+            if std.sys.Fs.stat(nds_host.resolve("$root/$name")?)?.modified.ns > timestamp { break true }
+        } else { false }
+        if !changed { return }
+    }
+    let sdk = nds_host.env("BLOCKSDS")
+    if sdk == "" { fail nds_host.error("sounds and music need the BlocksDS SDK: set BLOCKSDS (nix develop does)") }
+    let cmd = nds_host.command(root, "$sdk/tools/mmutil/mmutil", inputs)
+    cmd.args.push("-d")
+    cmd.args.push("-y")
+    cmd.args.push("-obuild/gen/bank.bin")
+    cmd.args.push("-hbuild/gen/bank.h")
+    cmd.stdout = .Capture
+    // A failed conversion must not leave an old receipt beside a partial bank.
+    if std.sys.Fs.exists("$gen/bank.list")? { std.sys.Fs.remove("$gen/bank.list")? }
+    let result = std.sys.Process.run_status(cmd)?
+    if nds_host.exit_code(result.status) != 0 { fail nds_host.error("cannot convert the audio:\n${result.stdout}") }
+    nds_host.put("$gen/bank.list", list)?
+}
+
+fn audio(root: str, mut out: Output)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process }
+    fails { std.sys.IoError, nds_host.Error } {
+    let sounds = files(root, "assets/sounds", ["wav"])?
+    let music = files(root, "assets/music", ["mod", "xm", "s3m", "it"])?
+    let inputs: Vec<str> = []
+    let effects = ""
+    let songs = ""
+    let durations = ""
+    for id in 0..sounds.len() {
+        let src = sounds[id]
+        out.declare(src, "SOUND_", "Clip", "id: ${id}u32")
+        inputs.push(src.path.clone())
+        effects.push("SFX_${src.name.upper()}, ")
+        let bytes = std.sys.Fs.read("$root/${src.path}")?
+        durations.push("${duration_ms(bytes.view_of())}, ")
+    }
+    for id in 0..music.len() {
+        let src = music[id]
+        out.declare(src, "MUSIC_", "Song", "id: ${id}u32")
+        inputs.push(src.path.clone())
+        songs.push("MOD_${src.name.upper()}, ")
+    }
+    let gen = "$root/build/gen"
+    let rom = "$gen/rom/blood-nds.sounds"
+    let external = false
+    if !inputs.is_empty() {
+        make_bank(root, inputs)?
+        out.c.push("#include \"bank.h\"\n")
+        // Small banks go in the executable. Bigger ones load one sound at a time from NitroFS.
+        external = std.sys.Fs.stat("$gen/bank.bin")?.len > 256 * 1024
+    }
+    if external {
+        std.sys.Fs.make_dir_all("$gen/rom")?
+        let _ = std.sys.Fs.copy_file("$gen/bank.bin", rom)?
+    } else if std.sys.Fs.exists(rom)? {
+        std.sys.Fs.remove(rom)?
+        if std.sys.Fs.list("$gen/rom")?.is_empty() { std.sys.Fs.remove("$gen/rom")? }
+    }
+    if inputs.is_empty() || external { out.c.push("const u32 nds_soundbank[1] = {0};\n") }
+    else { out.c.push("asm(\".section .rodata\\n.balign 32\\n.global nds_soundbank\\nnds_soundbank:\\n.incbin \\\"gen/bank.bin\\\"\\n.balign 4\\n.previous\");\n") }
+    let flag = if external { 1u32 } else { 0u32 }
+    out.c.push("const u32 nds_sound_ms[] = {${durations}0};\nconst bool nds_soundbank_in_rom = $flag;\n")
+    out.c.push("const u32 nds_sound_count = ${sounds.len()}, nds_music_count = ${music.len()};\n")
+    out.c.push("const u16 nds_sounds[] = {${effects}0}, nds_musics[] = {${songs}0};\n")
+}
