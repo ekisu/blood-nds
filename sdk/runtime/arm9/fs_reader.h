@@ -79,6 +79,8 @@ static bool file_table_short(int fd, const char *path) {
 enum {
     FS_MISSING = -1, FS_BAD_FD = -2, FS_INVALID = -3, FS_FULL = -4, FS_IO = -5,
     FS_DIR = -6, FS_DENIED = -7, FS_LARGE = -8, FS_NOT_DIR = -9, FS_MEMORY = -10, FS_UNSUPPORTED = -11,
+    FS_EXISTS = -12, FS_NO_SPACE = -13, FS_BUSY = -14, FS_CROSS_DEVICE = -15,
+    FS_READ_ONLY = -16, FS_NOT_EMPTY = -17,
     FS_SLOTS = 8, FS_LAST = 0x3fffffff
 };
 static int32_t fs_error(int e) {
@@ -93,19 +95,25 @@ static int32_t fs_error(int e) {
         case ENOTDIR: return FS_NOT_DIR;
         case ENOMEM: return FS_MEMORY;
         case ENOTSUP: case ENOSYS: return FS_UNSUPPORTED;
+        case EEXIST: return FS_EXISTS;
+        case ENOSPC: return FS_NO_SPACE;
+        case EBUSY: return FS_BUSY;
+        case EXDEV: return FS_CROSS_DEVICE;
+        case EROFS: return FS_READ_ONLY;
+        case ENOTEMPTY: return FS_NOT_EMPTY;
         default: return FS_IO;
     }
 }
 
 // Separate from sockets, libnds FAT and NitroFS descriptors and nds.Files' 1..8. Never wrap
 // the generation: a stale copy must not close a new file in the same slot.
-typedef struct { int fd; int32_t token, size, cursor; } FsReader;
-static FsReader fs_readers[FS_SLOTS];
+typedef struct { int fd, flags; int32_t token, size, cursor; } FsFile;
+static FsFile fs_files[FS_SLOTS];
 static int32_t fs_last = 0x34000000;
 
-static FsReader *fs_find(int32_t token) {
+static FsFile *fs_find(int32_t token) {
     if (token <= 0) return NULL;
-    for (int i = 0; i < FS_SLOTS; i++) if (fs_readers[i].token == token) return &fs_readers[i];
+    for (int i = 0; i < FS_SLOTS; i++) if (fs_files[i].token == token) return &fs_files[i];
     return NULL;
 }
 
@@ -131,18 +139,21 @@ static int32_t fs_parent(char *path, char *local) {
     return status;
 }
 
-static int32_t fs_start(char *path) {
+// Keep both names off the ARM9 stack. files_busy covers paths through the last
+// device operation, including a reader's fallback reopen.
+static char fs_name[PATH];
+static int32_t fs_prepare(char *path, const uint8_t *bytes, uint32_t len, bool writing) {
+    if (!bytes || !len || len >= PATH || memchr(bytes, 0, len)) return FS_INVALID;
+    memcpy(path, bytes, len);
+    path[len] = 0;
     bool nitro = !strncmp(path, "nitro:/", 7);
     char *local = path;
     if (nitro) local += 6;
     else if (!strncmp(path, "sd:/", 4)) local += 3;
     else if (!strncmp(path, "fat:/", 5)) local += 4;
     if (strchr(local, ':')) return FS_INVALID;
+    if (nitro && writing) return FS_READ_ONLY;
     if (!strcmp(local, "/")) return FS_DIR;
-
-    int i = 0;
-    while (i < FS_SLOTS && fs_readers[i].token) i++;
-    if (i == FS_SLOTS || fs_last == FS_LAST) return FS_FULL;
     if (!(nitro ? mount_rom() : mount_card())) return FS_IO;
     bool trailing = local[strlen(local) - 1] == '/';
     if (nitro || trailing) {
@@ -150,49 +161,75 @@ static int32_t fs_start(char *path) {
         if (status < 0) return status;
         if (trailing) return FS_DIR;
     }
-    for (bool cache = true; ; cache = false) {
-        int fd = open(path, O_RDONLY);
+    // FatFs also accepts a backslash as a separator.
+    if (writing && path[len - 1] == '\\') return FS_DIR;
+    return 0;
+}
+
+static int32_t fs_start(char *path, int flags) {
+    int i = 0;
+    while (i < FS_SLOTS && fs_files[i].token) i++;
+    if (i == FS_SLOTS || fs_last == FS_LAST) return FS_FULL;
+    // FatFs fast seek tables prevent file expansion.
+    for (bool cache = flags == O_RDONLY; ; cache = false) {
+        int fd = open(path, flags, 0666);
         if (fd < 0) {
-            // Both drivers can report a directory as missing.
+            // Both drivers can report a directory as missing; FatFs can also
+            // report access denied when creating over a directory.
             int e = errno;
             struct stat st;
-            if (e == ENOENT && stat(path, &st) == 0 && S_ISDIR(st.st_mode)) return FS_DIR;
-            if (e == ENOENT && !nitro && fs_parent(path, local) == FS_NOT_DIR) return FS_NOT_DIR;
+            if ((e == ENOENT || e == EACCES) && stat(path, &st) == 0 && S_ISDIR(st.st_mode)) return FS_DIR;
+            if (e == ENOENT && strncmp(path, "nitro:", 6)) {
+                char *colon = strchr(path, ':');
+                if (fs_parent(path, colon ? colon + 1 : path) == FS_NOT_DIR) return FS_NOT_DIR;
+            }
             return fs_error(e);
         }
         int32_t size = fs_regular(fd);
         if (size < 0) { close(fd); return size; }
         if (!cache || !file_table_short(fd, path)) {
-            fs_readers[i] = (FsReader){.fd = fd, .token = ++fs_last, .size = size};
+            fs_files[i] = (FsFile){.fd = fd, .flags = flags, .token = ++fs_last, .size = size};
             return fs_last;
         }
         if (close(fd) != 0) return fs_error(errno);
     }
 }
 
-int32_t nds_fs_open(const uint8_t *path, uint32_t len) {
-    if (!path || !len || len >= PATH || memchr(path, 0, len)) return FS_INVALID;
-    static char name[PATH]; // used only under files_busy, including during the fallback reopen
+static int32_t fs_open(const uint8_t *path, uint32_t len, int flags) {
     comutex_acquire(&files_busy);
-    memcpy(name, path, len);
-    name[len] = 0;
-    int32_t result = fs_start(name);
+    int32_t result = fs_prepare(fs_name, path, len, flags != O_RDONLY);
+    if (!result) result = fs_start(fs_name, flags);
     comutex_release(&files_busy);
     return result;
 }
 
+int32_t nds_fs_open(const uint8_t *path, uint32_t len) {
+    return fs_open(path, len, O_RDONLY);
+}
+
+int32_t nds_fs_open_write(const uint8_t *path, uint32_t len, int32_t mode) {
+    // In the order of the FileShim modes in fs.blood.
+    static const int flags[] = {
+        O_WRONLY, O_RDWR, O_RDWR | O_CREAT, O_WRONLY | O_CREAT | O_TRUNC,
+        O_WRONLY | O_CREAT | O_APPEND, O_WRONLY | O_CREAT | O_EXCL,
+        O_RDWR | O_CREAT | O_EXCL, O_RDWR | O_CREAT | O_TRUNC
+    };
+    if (mode < 1 || mode > 8) return FS_INVALID;
+    return fs_open(path, len, flags[mode - 1]);
+}
+
 int32_t nds_fs_size(int32_t token) {
     comutex_acquire(&files_busy);
-    FsReader *file = fs_find(token);
+    FsFile *file = fs_find(token);
     int32_t result = file ? file->size : FS_BAD_FD;
     comutex_release(&files_busy);
     return result;
 }
 
-// Files must stay unchanged until close. Only the recorded end is EOF. Each
+// FatFs locks out other writers until close. Only the recorded end is EOF. Each
 // operation seeks afresh, including a retry after a partially completed read.
-static int32_t fs_read(FsReader *file, int32_t at, uint8_t *out, uint32_t room) {
-    if (!file) return FS_BAD_FD;
+static int32_t fs_read(FsFile *file, int32_t at, uint8_t *out, uint32_t room) {
+    if (!file || (file->flags & O_WRONLY)) return FS_BAD_FD;
     if (at < -1 || (!out && room)) return FS_INVALID;
     int32_t pos = at < 0 ? file->cursor : at;
     if (pos >= file->size || !room) return 0;
@@ -217,9 +254,85 @@ int32_t nds_fs_read(int32_t token, int32_t at, uint8_t *out, uint32_t room) {
     return result;
 }
 
+// FatFs may extend a writable file on seek without clearing the gap, or
+// silently stop short on a full card. Seek no further than EOF and write
+// zeros ourselves. Keep each successful prefix even if a later write fails.
+static int32_t fs_write(FsFile *file, int32_t at, const uint8_t *data, uint32_t len) {
+    if (!file || file->flags == O_RDONLY) return FS_BAD_FD;
+    bool append = file->flags & O_APPEND;
+    if (at < -1 || (append && at >= 0) || (!data && len)) return FS_INVALID;
+    if (!len) return 0;
+    int32_t pos = at < 0 ? file->cursor : at;
+    if (append) pos = file->size;
+    if (len > (uint32_t)(INT32_MAX - pos)) return FS_LARGE;
+    int32_t end = pos + (int32_t)len;
+    int32_t offset = pos > file->size ? file->size : pos;
+    off_t where = lseek(file->fd, offset, SEEK_SET);
+    if (where != offset) return where < 0 ? fs_error(errno) : FS_IO;
+
+    static const uint8_t zeros[512];
+    while (offset < end) {
+        bool gap = offset < pos;
+        uint32_t count = gap ? pos - offset : end - offset;
+        if (gap && count > sizeof zeros) count = sizeof zeros;
+        ssize_t n = write(file->fd, gap ? zeros : data + (offset - pos), count);
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0) return fs_error(errno);
+        if (!n) return FS_NO_SPACE; // FatFs can report a full card as a successful short write.
+        if ((size_t)n > count) return FS_IO;
+        offset += n;
+        if (offset > file->size) file->size = offset;
+        if (at < 0) file->cursor = offset;
+    }
+    return len;
+}
+
+int32_t nds_fs_write(int32_t token, int32_t at, const uint8_t *data, uint32_t len) {
+    comutex_acquire(&files_busy);
+    int32_t result = fs_write(fs_find(token), at, data, len);
+    comutex_release(&files_busy);
+    return result;
+}
+
+int32_t nds_fs_sync(int32_t token) {
+    comutex_acquire(&files_busy);
+    FsFile *file = fs_find(token);
+    int32_t result = FS_BAD_FD;
+    if (file) result = fsync(file->fd) == 0 ? 0 : fs_error(errno);
+    comutex_release(&files_busy);
+    return result;
+}
+
+int32_t nds_fs_remove(const uint8_t *path, uint32_t len) {
+    comutex_acquire(&files_busy);
+    int32_t result = fs_prepare(fs_name, path, len, true);
+    // FatFs unlink can remove empty directories too. Only remove regular files.
+    if (!result) {
+        struct stat st;
+        if (stat(fs_name, &st) < 0) result = fs_error(errno);
+        else if (S_ISDIR(st.st_mode)) result = FS_DIR;
+        else if (!S_ISREG(st.st_mode)) result = FS_UNSUPPORTED;
+        else if (unlink(fs_name) < 0) result = fs_error(errno);
+    }
+    comutex_release(&files_busy);
+    return result;
+}
+
+// Patched libnds resolves the drives and performs the replacement in FatFs.
+int nds_fat_replace(const char *from, const char *to);
+int32_t nds_fs_rename(const uint8_t *from, uint32_t from_len, const uint8_t *to, uint32_t to_len) {
+    static char dest[PATH];
+    comutex_acquire(&files_busy);
+    int32_t result = fs_prepare(fs_name, from, from_len, true);
+    if (!result) result = fs_prepare(dest, to, to_len, true);
+    if (!result && nds_fat_replace(fs_name, dest) < 0) result = fs_error(errno);
+    comutex_release(&files_busy);
+    return result;
+}
+
 int32_t nds_fs_close(int32_t token) {
     comutex_acquire(&files_busy);
-    FsReader *file = fs_find(token);
+    FsFile *file = fs_find(token);
     int32_t result = FS_BAD_FD;
     if (file) {
         file->token = 0; // close consumes the token even on failure

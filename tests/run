@@ -479,6 +479,8 @@ echo "== self-test on the DS"; cd "$root/tests/selftest"; "$tool" test; "$tool" 
 # Blood's own check of UTF-8 takes 75 KB on ARM; the one of tools/llvm/rewrite.blood, not 1.
 size=$((16#$(llvm-nm -S build/rom/build/blood.o | awk '/std\.validate_utf8_slow\$/ { print $2 }')))
 ((size > 0 && size < 1024)) || { echo "the check of UTF-8 takes $size bytes" >&2; exit 1; }
+echo "== std.sys.Fs writes and replacement on the card"; cd "$root/tests/writer"; "$tool" emu run 40
+grep -Fxq 'writer result=0' build/emu/out.log
 echo "== concurrent std.sys.Fs reads in NitroFS and on the card"; cd "$root/tests/reader"; "$tool" emu run 20
 grep -Fxq 'reader NitroFS=true card=true' build/emu/out.log
 echo "== a ROM in many parts on the card"; cd "$root/tests/parts"; "$tool" emu run 600
