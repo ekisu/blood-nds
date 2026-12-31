@@ -16,7 +16,7 @@ stdenvNoCC.mkDerivation rec {
     cp ${./mbedtls_nds.h} include/mbedtls_nds.h
     cp ${./tls13.h} include/tls13.h
     cd library
-    printf '%s\n' *.c | xargs -P $NIX_BUILD_CORES -n 1 \
+    printf '%s\n' *.c | grep -v '^ssl_tls12_' | xargs -P $NIX_BUILD_CORES -n 1 \
       ${blocksds.variables.WONDERFUL_TOOLCHAIN}/toolchain/gcc-arm-none-eabi/bin/arm-none-eabi-gcc \
       -marm -mcpu=arm946e-s+nofp -std=gnu17 -O2 -ffunction-sections -fdata-sections -D__NDS__ -DARM9 \
       -specs=${blocksds.variables.BLOCKSDS}/sys/crts/ds_arm9.specs \
