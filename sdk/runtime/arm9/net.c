@@ -138,7 +138,7 @@ void nds_net_leave(void) {
 }
 u32 nds_net_address(void) { return online() ? ntohl(Wifi_GetIP()) : 0; }
 
-// Standard Blood sockets have their own descriptor ownership, separate from TLS and transfer slots.
+// Standard Blood sockets, transfers and HTTP each own their descriptors.
 static bool sock_online(void) { return online(); }
 #include "sockets.h"
 
@@ -185,11 +185,11 @@ static bool reach(int fd, const struct addrinfo *to, u32 ms, const volatile bool
     return there;
 }
 
-// A TCP connection, through TLS when tls is set.
-typedef struct { int fd; Tls *tls; u8 family; } Link;
-static const Link no_link = {.fd = -1};
+// HTTP owns this connection for one request, including verification for HTTPS.
+typedef struct { int fd; Tls *tls; } HttpLink;
+static const HttpLink no_link = {.fd = -1};
 
-static Link dial(const char *host, u32 port, bool secure) {
+static HttpLink dial(const char *host, u32 port, bool secure) {
     char service[8];
     problem = "not connected to Wi-Fi";
     if (!online()) return no_link;
@@ -198,7 +198,7 @@ static Link dial(const char *host, u32 port, bool secure) {
     problem = "no such host";
     keep_name_servers();
     if (getaddrinfo(host, service, &hint, &found) != 0) return no_link;
-    Link l = {.fd = socket(AF_INET, SOCK_STREAM, 0)};
+    HttpLink l = {.fd = socket(AF_INET, SOCK_STREAM, 0)};
     int wrong;
     bool there = l.fd >= 0 && reach(l.fd, found, CONNECT_MS, NULL, &wrong);
     freeaddrinfo(found);
@@ -217,7 +217,7 @@ static Link dial(const char *host, u32 port, bool secure) {
     return no_link;
 }
 
-static bool link_send(Link l, const u8 *data, u32 len) {
+static bool link_send(HttpLink l, const u8 *data, u32 len) {
 #ifdef NDS_HTTPS
     if (l.tls) return tls_send(l.tls, data, len);
 #endif
@@ -232,7 +232,7 @@ static bool link_send(Link l, const u8 *data, u32 len) {
     return true;
 }
 // The bytes read, or a LINK_ value.
-static int link_receive(Link l, u8 *out, u32 room) {
+static int link_receive(HttpLink l, u8 *out, u32 room) {
 #ifdef NDS_HTTPS
     if (l.tls) return tls_receive(l.tls, out, room);
 #endif
@@ -240,15 +240,18 @@ static int link_receive(Link l, u8 *out, u32 room) {
     int n = recv(l.fd, out, room, 0);
     return n > 0 ? n : n == 0 ? LINK_ENDED : LINK_CUT;
 }
-static void link_close(Link l) {
+static void close_stream(int fd) {
+    shutdown(fd, SHUT_RDWR);
+    close(fd);
+}
+static void link_close(HttpLink l) {
 #ifdef NDS_HTTPS
     if (l.tls) tls_close(l.tls);
 #endif
-    shutdown(l.fd, SHUT_RDWR);
-    close(l.fd);
+    close_stream(l.fd);
 }
 
-// ---- connections: small numbers, 0 is none ----
+// ---- background transfers: small numbers, 0 is none ----
 
 // The SDK's DSWifi has 8 sockets, and watching the network takes one. nix/dswifi.nix has 28.
 #if NDS_DSI
@@ -258,61 +261,9 @@ static void link_close(Link l) {
 #endif
 // What a connection is busy with: a file on its way, or its own opening. why says what broke it.
 typedef struct { volatile u32 state, moved; u32 at; int file; bool up, leave; u8 *room; const char *why; } Moving;
-static struct { bool used; Link link; Moving moving; } links[CONNECTIONS + 1];
+#include "transfer_socket.h"
 static volatile bool something; // a file or an opening ended since the last nds_net_wait
 
-static u32 keep(Link l) {
-    if (l.fd < 0) return 0;
-    for (u32 i = 1; i <= CONNECTIONS; i++)
-        if (!links[i].used) {
-            links[i].used = true;
-            links[i].link = l;
-            links[i].moving = (Moving){0};
-            return i;
-        }
-    link_close(l);
-    problem = "too many connections";
-    return 0;
-}
-static Link link_of(u32 c) { return c >= 1 && c <= CONNECTIONS && links[c].used && !links[c].moving.leave && links[c].moving.state != MOVES ? links[c].link : no_link; }
-
-#include "transfer_socket.h"
-
-u32 nds_net_open_secure(const char *host, u32 len, u32 port) {
-    char name[128];
-    problem = "the host's name is too long";
-    if (len >= sizeof(name)) return 0;
-    memcpy(name, host, len);
-    name[len] = 0;
-    return keep(dial(name, port, true));
-}
-// The TLS service cannot use HTTP's plain TCP fallback. Even if the wrong
-// slot reaches the shim, no bytes enter or leave a transfer through it.
-u32 nds_net_send(u32 c, const u8 *data, u32 len) {
-#ifdef NDS_HTTPS
-    Tls *tls = link_of(c).tls;
-    if (tls) {
-        bool sent = tls_send(tls, data, len);
-        problem = sent ? "" : "TLS write failed";
-        return sent;
-    }
-#endif
-    problem = "no such TLS connection";
-    return 0;
-}
-// Bytes read, 0 while waiting, -1 on EOF or error.
-s32 nds_net_receive(u32 c, u8 *out, u32 room) {
-#ifdef NDS_HTTPS
-    Tls *tls = link_of(c).tls;
-    if (tls) {
-        int n = tls_receive(tls, out, room);
-        problem = n == LINK_CUT ? "TLS connection interrupted" : "";
-        return n < 0 ? -1 : n;
-    }
-#endif
-    problem = "no such TLS connection";
-    return -1;
-}
 // ---- opening while the program goes on: a thread waits for the host ----
 
 typedef struct { u32 c, port, seconds; char host[128]; } Call;
@@ -346,17 +297,17 @@ static int call_host(const Call *call, Moving *m) {
 }
 // Publish the descriptor and the terminal state together. A cancelled worker
 // must not touch its slot again after making it available to attach_socket.
-static void finish_move(u32 c, Link link, u32 state) {
+static void finish_move(u32 c, int fd, u32 state) {
     int old = enterCriticalSection();
     bool cancelled = links[c].moving.leave;
     if (!cancelled) {
-        links[c].link = link;
+        links[c].fd = fd;
         links[c].moving.state = state;
         something = true;
     }
     leaveCriticalSection(old);
     if (cancelled) {
-        if (link.fd >= 0) link_close(link);
+        if (fd >= 0) close_stream(fd);
         old = enterCriticalSection();
         links[c].moving.state = state;
         links[c].used = false;
@@ -374,7 +325,7 @@ static int call_and_keep(void *of) {
     int fd = call_host(call, m);
     free(call);
     thread_check("calling a host", low, CALL_STACK, &most);
-    finish_move(c, (Link){.fd = fd, .family = 4}, fd >= 0 ? MOVED : MOVE_BROKE);
+    finish_move(c, fd, fd >= 0 ? MOVED : MOVE_BROKE);
     return 0;
 }
 u32 nds_net_open_soon(const char *host, u32 len, u32 port, u32 seconds) {
@@ -392,9 +343,7 @@ u32 nds_net_open_soon(const char *host, u32 len, u32 port, u32 seconds) {
     *call = (Call){.c = c, .port = port, .seconds = seconds};
     memcpy(call->host, host, len);
     call->host[len] = 0;
-    links[c].used = true;
-    links[c].link = no_link;
-    links[c].moving = (Moving){.state = MOVES};
+    links[c] = (TransferSlot){.used = true, .family = 4, .fd = -1, .moving.state = MOVES};
     if (cothread_create(call_and_keep, call, CALL_STACK, COTHREAD_DETACHED) >= 0) { problem = ""; return c; }
     links[c].used = false;
     free(call);
@@ -406,7 +355,7 @@ void nds_net_close(u32 c) {
     Moving *m = &links[c].moving;
     // Wake a file worker before giving it ownership of close. It may finish
     // during shutdown; never call lwIP with interrupts disabled.
-    if (m->state == MOVES && links[c].link.fd >= 0) shutdown(links[c].link.fd, SHUT_RDWR);
+    if (m->state == MOVES && links[c].fd >= 0) shutdown(links[c].fd, SHUT_RDWR);
     int old = enterCriticalSection();
     bool busy = m->state == MOVES;
     if (busy) m->leave = true;
@@ -416,15 +365,8 @@ void nds_net_close(u32 c) {
         while (m->up && m->state == MOVES) cothread_yield();
         return;
     }
-    if (links[c].link.fd >= 0) link_close(links[c].link);
+    if (links[c].fd >= 0) close_stream(links[c].fd);
     links[c].used = false;
-}
-// The address of the other side.
-u32 nds_net_peer(u32 c) {
-    struct sockaddr_in who;
-    socklen_t size = sizeof(who);
-    Link l = link_of(c);
-    return l.tls && l.family != 6 && getpeername(l.fd, (struct sockaddr *)&who, &size) == 0 ? ntohl(who.sin_addr.s_addr) : 0;
 }
 // ---- files that travel by themselves: each has a thread, so the program goes on ----
 
@@ -477,13 +419,13 @@ static int travel(void *of) {
     u32 *low = thread_paint(THREAD_STACK);
     u32 c = (u32)of;
     Moving *m = &links[c].moving;
-    u32 end = m->up ? travel_in(m, links[c].link.fd) : travel_out(m, links[c].link.fd);
+    u32 end = m->up ? travel_in(m, links[c].fd) : travel_out(m, links[c].fd);
     // The file is safe on the card only when closing it worked.
     if (close(m->file) != 0 && m->up) end = MOVE_FULL;
     if (end == MOVE_FULL) m->why = CARD_FULL;
     free(m->room);
     thread_check(m->up ? "a file coming in" : "a file going out", low, THREAD_STACK, &most);
-    finish_move(c, links[c].link, end);
+    finish_move(c, links[c].fd, end);
     return 0;
 }
 
@@ -491,11 +433,8 @@ static int travel(void *of) {
 // drops what the file had after it; 3 adds to its end.
 u32 nds_net_travel(u32 c, const char *path, u32 len, u32 from, u32 how) {
     static const int ways[] = {O_RDONLY, O_WRONLY | O_CREAT | O_TRUNC, O_WRONLY | O_CREAT, O_WRONLY | O_CREAT};
-    Link l = link_of(c);
     problem = "no such connection, or it is busy";
-    if (l.fd < 0 || how > 3 || links[c].moving.state == MOVES) return 0;
-    problem = "files do not travel through TLS";
-    if (l.tls) return 0;
+    if (how > 3 || idle_fd(c) < 0) return 0;
     Moving *m = &links[c].moving;
     *m = (Moving){.up = how > 0, .file = file_open(path, len, ways[how])};
     problem = "cannot open the file";
@@ -536,8 +475,10 @@ u32 nds_net_wait(void) {
         if (something) { something = false; return 1; }
         struct pollfd p[CONNECTIONS + SOCK_FDS];
         u32 n = 0;
-        for (u32 i = 1; i <= CONNECTIONS; i++)
-            if (links[i].used && links[i].link.fd >= 0 && links[i].moving.state != MOVES) p[n++] = (struct pollfd){.fd = links[i].link.fd, .events = POLLIN};
+        for (u32 i = 1; i <= CONNECTIONS; i++) {
+            int fd = idle_fd(i);
+            if (fd >= 0) p[n++] = (struct pollfd){.fd = fd, .events = POLLIN};
+        }
         // Preserve the combined wait for TCP listeners, data and completed
         // transfers. Use std.sys.Poll for a subset or to tell the events apart.
         for (int fd = 0; fd < SOCK_FDS; fd++)
@@ -587,7 +528,7 @@ u32 nds_http(const char *url, u32 url_len, const u8 *headers, u32 headers_len, c
     int n = snprintf(head, sizeof(head), "%s %.*s HTTP/1.0\r\nHost: %.*s\r\nConnection: close\r\n",
                      post ? "POST" : "GET", slash < end ? (int)(end - slash) : 1, slash < end ? slash : "/", (int)(slash - at), at);
     if (post) n += snprintf(head + n, sizeof(head) - n, "Content-Length: %lu\r\n", (unsigned long)body_len);
-    Link l = dial(host, port, secure);
+    HttpLink l = dial(host, port, secure);
     if (l.fd < 0) return 0;
     u32 room = 0;
     int got = LINK_CUT;

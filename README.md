@@ -84,7 +84,6 @@ test "right moves the hero" {
 | `nds.Camera` | The DSi's two cameras, onto the canvas |
 | `nds.Wifi` | Join saved networks, check the connection and leave |
 | `nds.Http` | Whole HTTP and HTTPS requests with optional headers |
-| `nds.Tls` | Verified client connections through the SDK's mbedTLS build |
 | `nds.Transfer` | Background copies, TCP dialing, file transfers, cancellation and combined wait |
 | `nds.Sockets` | IPv4 and IPv6 TCP streams and UDP datagrams through `std.sys.Net` |
 | `nds.Log` | Notes and screenshots for you while developing |
@@ -153,7 +152,7 @@ priv fn join() -> bool needs { nds.Wifi, nds.Frame } {
 }
 ```
 
-`nds.Wifi`, `nds.Http`, `nds.Tls` and `nds.Transfer` share the console's
+`nds.Wifi`, `nds.Http` and `nds.Transfer` share the console's
 network. `nds.Console.Emulated` runs these services on the emulated DS.
 `nds.FakeDevice` simulates them in memory. Close connections and sockets
 before calling `nds.Wifi.leave()`.
@@ -267,11 +266,11 @@ closes. `progress(c)` reports the current job on that connection. Check
 `nds.Transfer.problem()` immediately after a failed start or a `Broken`
 or `Full` result. `nds.Transfer.close(move c)` cancels a pending job and
 releases the connection. `nds.Transfer.wait()` wakes for completed network
-jobs, TLS activity, TCP streams and listeners. On `false`, draw the next
+jobs, idle transfer streams, TCP sockets and listeners. On `false`, draw the next
 frame. For individual socket events use [`nds.Poll`](docs/poll.md).
 
-`nds.TransferConnection` and `nds.TlsConnection` are distinct linear types.
-Return a plain stream to `nds.Sockets` with `nds.Transfer.detach_socket(move c)`.
+`nds.TransferConnection` is linear. Close it or return the stream to
+`nds.Sockets` with `nds.Transfer.detach_socket(move c)`.
 Success gives a nonblocking `std.os.Fd`; use `nds.SocketInfo.peer(fd)` for
 its address. Failure returns the connection to retry or close.
 
@@ -292,31 +291,18 @@ A DSi has memory to spare, so its programs get their own build of [DSWifi](https
 
 ### HTTPS
 
-With `https = true`, `nds.Http` accepts `https://` addresses and `nds.Tls.open`
-verifies the server and opens a TLS 1.2 or 1.3 stream through mbedTLS. This
-adds about 510 KB to the ROM. The two services and `nds.Transfer` share
-one network diagnostic. Read `problem()` on the service that failed before
-another operation overwrites it.
-
-```blood
-priv fn send_secure(host: str, data: [u8]) -> bool needs { nds.Tls } {
-    let .Some(c) = nds.Tls.open(host, 443u32) else { return false }
-    defer nds.Tls.close(move c)
-    nds.Tls.send(c, data)
-}
-```
-
-`nds.Tls.receive(c)` gives decrypted bytes, an empty vector while waiting,
-or `None` on EOF or error. On `None`, an empty `nds.Tls.problem()` means
-that the peer sent a TLS close notification. `nds.Tls.peer(c)` gives the
-peer's IPv4 address when available. The TLS stream stays with mbedTLS
-for its entire lifetime.
+With `https = true`, `nds.Http` accepts `https://` addresses. The runtime
+uses Mbed TLS to verify the server certificate and hostname before sending
+the request. Each connection belongs to that request and closes when it
+ends. HTTPS adds about 510 KB to the ROM. `nds.Http` and `nds.Transfer`
+share a network diagnostic. Read `problem()` on the service that failed
+before another operation overwrites it.
 
 - The console's date must be right, because certificates have dates. With the clock unset, every HTTPS call fails and says so.
 - A request keeps the game waiting: 1 to 2.5 seconds on a DSi, 2 to 5 in an emulated DS. Show a message first.
 - Hosts are checked against Mozilla's trusted roots, as they were when you last updated blood-nds. There is no way to skip the check.
 - The console has no random number generator. The runtime makes keys from microphone noise, and stirs in timing and a seed it keeps in `/_nds/blood-nds.seed`. The first HTTPS call of each run listens for a quarter of a second. If the game is recording, it uses the game's samples instead: don't send that recording to anyone.
-- Without that noise there is no HTTPS: `nds.Http.get`, `nds.Http.post` and `nds.Tls.open` fail, and `problem()` says `no noise from the microphone to make keys from`. The next call listens again. The seed on the card is not enough, because cards are copied and restored. `http://`, plain TCP and Wi-Fi do not need noise.
+- Without that noise there is no HTTPS: `nds.Http.get` and `nds.Http.post` fail, and `problem()` says `no noise from the microphone to make keys from`. The next call listens again. The seed on the card is not enough, because cards are copied and restored. `http://`, plain TCP and Wi-Fi do not need noise.
 - The runtime refuses a microphone that is absent, silent or stuck, or that repeats a short loop. It cannot prove that the rest is good noise. That is fine for scores and public data. Do not trust it with payments or important passwords.
 
 ## Interfaces with `ui`

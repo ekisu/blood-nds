@@ -516,7 +516,7 @@ priv fn refuses(url: str, why: str) needs { nds.Clock, nds.Http, nds.Log, Tally 
     nds.Log.line("skipped $url: it never answered")
 }
 
-priv fn secure() needs { nds.Frame, nds.Clock, nds.Http, nds.Tls, nds.Log, Tally } {
+priv fn secure() needs { nds.Clock, nds.Http, nds.Log, Tally } {
     if nds.Clock.now().year < 2026u32 {
         refuses("https://example.com/", "set the console's date")
         return
@@ -528,20 +528,6 @@ priv fn secure() needs { nds.Frame, nds.Clock, nds.Http, nds.Tls, nds.Log, Tally
     refuses("https://wrong.host.badssl.com/", "certificate is for another host")
     refuses("https://self-signed.badssl.com/", "certificate not trusted")
     refuses("https://untrusted-root.badssl.com/", "certificate not trusted")
-    match nds.Tls.open("example.com", 443u32) {
-        .Some(c) => {
-            check("TLS peer", nds.Tls.peer(c) != "")
-            let sent = nds.Tls.send(c, b"HEAD / HTTP/1.0\r\nHost: example.com\r\n\r\n")
-            let got = 0u64
-            for _ in 0u32..600u32 {
-                match nds.Tls.receive(c) { .Some(part) => { got += part.len() }, .None => { break } }
-                let _ = nds.Frame.next()
-            }
-            nds.Tls.close(move c)
-            check("tcp through tls", sent && got > 12)
-        }
-        .None => { nds.Log.line(nds.Tls.problem()); check("tcp through tls", false) },
-    }
 }
 
 /// A fresh UDP socket has a port but no datagram. It must not stall the game.

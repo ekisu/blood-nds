@@ -2,6 +2,16 @@
 // are managed by the game thread. Only a completed transfer can hand it back.
 #pragma once
 
+// Only plain TCP streams enter this table. Slot zero denotes failure.
+typedef struct { bool used; u8 family; int fd; Moving moving; } TransferSlot;
+static TransferSlot links[CONNECTIONS + 1];
+
+static int idle_fd(u32 c) {
+    if (!c || c > CONNECTIONS || !links[c].used) return -1;
+    const Moving *m = &links[c].moving;
+    return m->leave || m->state == MOVES ? -1 : links[c].fd;
+}
+
 u32 nds_net_attach(int fd) {
     SockAddr peer;
     socklen_t size = sizeof(peer);
@@ -12,9 +22,7 @@ u32 nds_net_attach(int fd) {
         if (links[c].used) continue;
         problem = "cannot set transfer socket mode";
         if (sock_mode(fd, 0) != 0) return 0;
-        links[c].link = (Link){.fd = fd, .family = sock_fds[fd].family};
-        links[c].moving = (Moving){0};
-        links[c].used = true;
+        links[c] = (TransferSlot){.used = true, .family = sock_fds[fd].family, .fd = fd};
         sock_fds[fd] = (Sock){0}; // Also drops all Poll subscriptions.
         problem = "";
         return c;
@@ -23,13 +31,13 @@ u32 nds_net_attach(int fd) {
 }
 
 int nds_net_detach(u32 c) {
-    Link l = link_of(c);
+    int fd = idle_fd(c);
     problem = "no idle TCP connection to detach";
-    if ((u32)l.fd >= SOCK_FDS || l.tls || links[c].moving.state == MOVES) return -1;
+    if ((u32)fd >= SOCK_FDS) return -1;
     problem = "cannot return the socket to nonblocking mode";
-    if (sock_owned(l.fd) || sock_mode(l.fd, 1) != 0) return -1;
-    sock_fds[l.fd] = (Sock){.family = l.family, .stream = true};
+    if (sock_owned(fd) || sock_mode(fd, 1) != 0) return -1;
+    sock_fds[fd] = (Sock){.family = links[c].family, .stream = true};
     links[c].used = false;
     problem = "";
-    return l.fd;
+    return fd;
 }
