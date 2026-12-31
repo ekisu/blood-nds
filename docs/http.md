@@ -19,9 +19,9 @@ blood-nds build
 ```
 
 `sync` creates the local SDK packages. The example's `package.lock` pins
-`http`, `html`, `schedule`, `tls` and `tls.io` to Blood 0.0.26. Only this
-workspace grants the capabilities required by those packages. The tests run
-in memory; they need neither Wi-Fi nor a listening server.
+`http`, `html`, `schedule`, `tls` and `tls.io` to Blood 0.0.28. Both example
+workspaces grant their transitive dependencies access to the required
+capabilities. The tests run in memory without Wi-Fi or an external server.
 
 For the kit's emulator, serve a single six-byte file from a fresh directory
 in a second terminal:
@@ -46,17 +46,19 @@ set `dsi = true` in `nds.toml` with the kit's DSWifi build available.
 
 [ConsoleNetwork](../examples/http/game/official.blood) groups `nds.Sockets`,
 [nds.Poll](poll.md), [nds.TimeSource](system-clock.md) and [nds.Dns](dns.md).
-Blood 0.0.26 requires a complete `std.sys.Clock` even for cleartext HTTP.
+Blood 0.0.28 requires a complete `std.sys.Clock` even for cleartext HTTP.
 The game scopes `nds.Clock.AssumeUtc` to `fetch_http` to supply that
 interface. `ClientFetch` uses `now()` for deadlines, which delegates to
 `nds.Monotonic.now()` from `nds.TimeSource`. This path never reads
 `wall()`, so the console can stay on local time for HTTP. The frame-driven
 GET uses `nds.Clock.micros()` directly.
 
-The game also provides `nds.Console`, [`nds.Random` and `nds.TlsRoots`](security.md).
-Blood requires entropy and trust roots statically even for HTTP.
-The default cleartext build omits `https = true`, so the providers fail
-closed if called. No request uses the computer's system providers.
+The game provides `nds.Console`, [`nds.Random` and `nds.TlsRoots`](security.md).
+Both clients require entropy and trust services in their signatures.
+`fetch_http` checks the URL scheme before DNS or TCP and provides
+[`tls.Disabled`](https://github.com/anomalyco/blood/blob/v0.0.28/pkg/tls/service.blood#L257)
+to `ClientFetch`. The HTTP workspace omits `nds_tls` and the default ROM
+leaves `https` off. It needs no Mbed TLS library or trust bundle.
 
 After Wi-Fi connects, use Blood's request builders inside the game's
 `provide` scope. Handle `http.InvalidHeader` and `http.ClientError` in
@@ -75,11 +77,11 @@ provide { nds.Clock.AssumeUtc } {
   argument. Use `true` only for a known LAN or emulator destination.
   With `false`, even one non-global address in a DNS answer blocks the
   request before connecting.
-- Blood's [http.DnsLookup](https://github.com/anomalyco/blood/blob/v0.0.26/pkg/http/h1/fetch.blood#L178)
+- Blood's [http.DnsLookup](https://github.com/anomalyco/blood/blob/v0.0.28/pkg/http/h1/fetch.blood#L178)
   implements `http.HostLookup` over `std.sys.Dns`. It bypasses DNS for IP
   literals and maps resolver failures to `NoAddress` (`RequestError.Dns`).
   The original host and any non-default port stay in `Host`.
-  `ClientFetch` in 0.0.26 [only dials IPv4](https://github.com/anomalyco/blood/blob/v0.0.26/pkg/http/h1/fetch.blood#L1070).
+  `ClientFetch` in 0.0.28 [only dials IPv4](https://github.com/anomalyco/blood/blob/v0.0.28/pkg/http/h1/fetch.blood#L1084).
 - The result is an `http.ClientResponse`. Check `status`, read headers with
   `headers.get("name")`, and access the body with `body.view_of()`. A 3xx
   is returned to the caller. `ClientFetch` may retry a GET once if the peer
@@ -93,31 +95,35 @@ provide { nds.Clock.AssumeUtc } {
   large response fits the DS heap. Use the frame-driven path for tighter
   wire limits.
 
-## HTTPS and mbedTLS
+## HTTPS and Mbed TLS
 
 If the RTC shows local time, see the separate [SNTP demo](sntp.md).
 It uses `nds.Clock.FromUtc` with a one-shot, unauthenticated time sample
 and is suitable only for a controlled test network.
 
-`fetch_http` rejects HTTPS using `http.parse_url` before it provides
-`ClientFetch`. In 0.0.26 [its handshake](https://github.com/anomalyco/blood/blob/v0.0.26/pkg/http/h1/fetch.blood#L1023)
-calls `tls.io.Handshake.from_client_manual` and `tls.Client.handshake`
-directly. It has no `http.ClientTls` injection point. `http.ClientTls.Native`
-uses `tls.UnauditedFromStore`; neither path selects mbedTLS.
+Both `http.ClientFetch` and `http.Client.Reactor` use the caller's `tls.Tls`
+in Blood 0.0.28. [The HTTPS example](../examples/http/https/main.blood)
+uses [`http.Client.Reactor`](https://github.com/anomalyco/blood/blob/v0.0.28/pkg/http/h1/egress_reactor.blood#L3927)
+because its [configuration](https://github.com/anomalyco/blood/blob/v0.0.28/pkg/http/h1/outbound_reactor.blood#L28)
+sets a 512-byte read size and caps each response head at 2 KiB including
+the final blank line. Blood [counts its last two bytes separately](https://github.com/anomalyco/blood/blob/v0.0.28/pkg/http/h1/fetch.blood#L262),
+so the example sets `max_head_bytes` to 2046.
+[`ClientFetchConfig`](https://github.com/anomalyco/blood/blob/v0.0.28/pkg/http/client/live.blood#L24)
+only controls cleartext and private addresses. `ClientFetch` buffers the
+reply and allows a 1 MiB head even with a 4 KiB body limit.
 
-[The HTTPS example](../examples/http/https/main.blood) uses
-[http.Client.ReactorWithTls](https://github.com/anomalyco/blood/blob/v0.0.26/pkg/http/h1/egress_reactor.blood#L4041).
-It rejects cleartext, disables pooling, allows one request at a time and
-limits response heads to 2 KiB. The game thread blocks during the request.
-`std.tasks.Tasks.Deterministic` drives the reactor in this scope.
+`fetch_https` rejects cleartext, disables pooling, allows one request in
+flight and caps both streaming and buffered bodies at 4 KiB. These limits
+exclude TLS records, certificates and the trust store. The game thread
+blocks while `std.tasks.Tasks.Deterministic` drives the reactor.
 
 1. Set `URL` to an HTTPS endpoint you control. The example uses a DNS name,
    rejects private addresses and never follows redirects. The server must
    support the [Mbed TLS provider's profile](tls-provider.md), including
    TLS 1.3. Allow private addresses only for a controlled local test.
 2. Run `examples/http/build-https` from the repository root with the updated
-   `blood-nds` on `PATH`. It copies the shared Blood sources and pinned lock
-   into `examples/http/build/https/`, then builds the DSi ROM there under
+   `blood-nds` and Blood 0.0.28 on `PATH`. It copies the shared sources
+   and lock into `examples/http/build/https/`, then builds the DSi ROM under
    `build/https-demo.nds`. `https = true` includes PSA and the ROM trust
    bundle. The DSi example reserves a 4 MiB heap and a 192 KiB stack.
 3. Compare the [date and time on screen](../examples/http/game/utc_prompt.blood)
@@ -126,20 +132,20 @@ limits response heads to 2 KiB. The game thread blocks during the request.
    Otherwise press **B** to cancel before joining Wi-Fi. The demo cannot
    detect a time zone, correct an offset or set the RTC.
 
-After confirmation, `nds.Clock.AssumeUtc` supplies `std.sys.Clock` for
-the request. The reactor reads `wall()` for certificate verification and
-passes that timestamp as `now` to `ConsoleClientTls.open`. The adapter
-forwards the same `now` to `tls.Tls.open_client` for Mbed TLS. Connection
-and response deadlines still use the monotonic counter.
+After confirmation the game provides `nds.Clock.AssumeUtc` and
+`nds_tls.MbedTls` directly. The reactor loads `tls.TrustStore.system()`
+through `nds.TlsRoots`, obtains a seed from `nds.Random` and passes the
+DNS name, trust store, `http/1.1` ALPN and `std.sys.Clock.wall()` as the
+verification time `now` to [`tls.Tls.open_client`](https://github.com/anomalyco/blood/blob/v0.0.28/pkg/http/h1/client_tls.blood#L258).
+Missing roots, an empty trust store or a failed certificate check stop
+the request. There is no cleartext retry. Deadlines use the monotonic
+counter.
 
-[ConsoleClientTls](../examples/http/game/console_tls.blood) adapts
-`http.ClientTls` to `tls.Tls`. The game creates a fresh issuer and provides
-the adapter with `nds_tls.WithIssuer` and `nds_tls.MbedTlsCore` for the
-whole request. The adapter preserves handle generations and translates
-the DNS identity, ALPN and certificate errors. `http.ClientTlsRoots` is
-opaque outside `http`; the adapter declares `uses_platform_roots()` and
-loads `tls.TrustStore.system()` through `nds.TlsRoots`. Missing or empty
-trust fails the request. No plaintext retry is attempted.
+The helper `fetch_https(move req: http.ClientRequest, allow_private_ips: bool)`
+in `http_demo` returns `http.ClientResponse` and fails with
+`http.ClientError`. A caller with another trusted source of UTC can supply
+its own `std.sys.Clock` in place of `AssumeUtc`; the helper never selects
+a clock or TLS provider.
 
 `nds.Http` remains available for whole native requests. Both HTTPS paths
 require TLS 1.3. The Blood HTTPS example accepts DNS names only.
@@ -148,15 +154,18 @@ require TLS 1.3. The Blood HTTPS example accepts DNS names only.
 bytes over simulated TCP, mixed DNS answers, redirects, limits and cleanup.
 A test clock rejects calendar reads during the HTTP timeout test.
 [HTTPS tests](../examples/http/game/https_tests.blood) exercise the UTC
-prompt with `nds.Fake`, including A and B pressed together. They check the
-identity, port, ALPN and exact verification time passed to the TLS provider,
-and that DNS can exhaust the connect budget even if the calendar moves
-backwards. [Adapter tests](../examples/http/game/console_tls_tests.blood)
-cover ownership and error mapping.
+prompt with `nds.Fake`, including A and B pressed together. A rejecting
+`tls.Tls` checks the DNS identity, ALPN, roots and exact `now`. The peer
+on port 8080 receives no bytes on certificate failure. The tests also cover
+malformed trust data, mixed DNS results and a lookup that exhausts the
+connect budget while the calendar moves backwards. A simulated cleartext
+peer exercises the same reactor parser at 2048 and 2049 head bytes.
 
-### ARM9 checks
+### Earlier ARM9 checks (Blood 0.0.26)
 
-With Blood 0.0.26, the DS-compatible build completed a GET against a local
+These results predate the change to the 0.0.28 clients and TLS provider.
+
+The DS-compatible build completed a GET against a local
 server in headless melonDS (`HTTP 200: 6 bytes`). A second build posted
 `42` to `/score` and received `HTTP 201: 6 bytes`. Both used the console
 socket and poll adapters and the default stack.

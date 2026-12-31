@@ -1,62 +1,107 @@
 namespace http_demo
 
-// Never complete a handshake. Seeing this precise failure at the client proves
-// the reactor reached the injected backend with the original peer identity.
-priv layer RejectCertificate(platform: bool, expected: std.time.Timestamp): http.ClientTls {
-    fn uses_platform_roots() -> bool { platform }
-    fn open(host: http.ClientTlsHost, port: u16, alpn: [str], _roots: http.ClientTlsRoots,
-        _seed: [u8; 32], now: std.time.Timestamp) -> http.ClientTls.Conn fails { http.ClientTlsError } {
-        assert host == .Dns { name: "game.test" }
-        assert port == 8080u16 && alpn.len == 1 && alpn[0] == "http/1.1"
+// Reject at open_client so no handshake or HTTP bytes reach the peer.
+priv layer RejectCertificate(expected: std.time.Timestamp, fault: tls.CertError): tls.Tls {
+    fn open_client(server: tls.ServerName, roots: std.sync.Shared<tls.TrustStore>, alpn: [str],
+        sigs: [tls.SigScheme], _seed: [u8; 32], now: std.time.Timestamp) -> tls.Conn fails { tls.Error } {
+        assert server == .Dns { name: "game.test" }
+        assert alpn.len == 1 && alpn[0] == "http/1.1" && sigs.len == 0
         assert now == expected
-        fail http.ClientTlsError.of(.HostnameMismatch)
+        let count = std.sync.Shared.with<tls.TrustStore, u64>(roots) { store => store.len() }
+        assert count == 0 // TestNetwork supplies TlsRoots.Empty.
+        fail .Cert { fault, depth: 0u8 }
     }
-    fn step(_handle: http.ClientTls.Conn, mut _rx: std.bytes.Bytes, mut _tx: std.bytes.Bytes)
-        -> http.ClientTlsStep fails { http.ClientTlsError } {
-        fail http.ClientTlsError.of(.Closed)
+
+    fn open_server(move config: tls.ServerConfig) -> tls.Server fails { tls.Error, tls.ServerConfigError } {
+        config.wipe()
+        fail tls.Error.Disabled
     }
-    fn open_record(_handle: http.ClientTls.Conn, mut _rx: std.bytes.Bytes, mut _plain: std.bytes.Bytes,
-        mut _tx: std.bytes.Bytes) -> http.ClientTlsOpen fails { http.ClientTlsError } {
-        fail http.ClientTlsError.of(.Closed)
-    }
-    fn seal_pair(_handle: http.ClientTls.Conn, _head: [u8], _body: [u8], mut _tx: std.bytes.Bytes)
-        fails { http.ClientTlsError } {
-        fail http.ClientTlsError.of(.Closed)
-    }
-    fn close_notify(move handle: http.ClientTls.Conn, mut _tx: std.bytes.Bytes) -> bool {
-        http.ClientTls.Conn.abandon(move handle)
-        false
-    }
-    fn close(move handle: http.ClientTls.Conn) { http.ClientTls.Conn.abandon(move handle) }
+    fn accept(_server: tls.Server, _seed: [u8; 32]) -> tls.Conn fails { tls.Error } { fail .Disabled }
+    fn close_server(move server: tls.Server) { tls.Server.abandon(move server) }
+    fn step(_c: tls.Conn, mut _rx: Vec<u8>, mut _tx: Vec<u8>) -> tls.Step fails { tls.Error } { fail .Disabled }
+    fn open_record(_c: tls.Conn, mut _rx: Vec<u8>, mut _plain: Vec<u8>, mut _tx: Vec<u8>)
+        -> tls.Opened fails { tls.Error } { fail .Disabled }
+    fn seal_pair(_c: tls.Conn, _head: [u8], _body: [u8], mut _tx: Vec<u8>) fails { tls.Error } { fail .Disabled }
+    fn update_keys(_c: tls.Conn, _request: tls.UpdateRequest, mut _tx: Vec<u8>) fails { tls.Error } { fail .Disabled }
+    fn is_alive(_c: tls.Conn) -> bool { false }
+    fn peer_closed(_c: tls.Conn) -> bool { false }
+    fn close_notify(move c: tls.Conn, mut _tx: Vec<u8>) -> bool { tls.Conn.abandon(move c); false }
+    fn close(move c: tls.Conn) { tls.Conn.abandon(move c) }
 }
 
-test "HTTPS passes wall time and the DNS identity to ClientTls and propagates rejection" {
+priv fn expect_no_request(move listener: std.os.Fd) needs { std.sys.Net } fails { std.sys.IoError } {
+    defer std.sys.Net.close_quiet(move listener)
+    let peer = std.sys.Net.accept(listener)?
+    defer std.sys.Net.close_quiet(move peer)
+    let wire = std.bytes.Bytes.new()
+    assert std.sys.Net.recv_upto(peer, mut wire, 1)? == 0
+}
+
+test "HTTPS passes wall time, DNS identity and ALPN to tls.Tls and propagates certificate failures" {
     let utc = std.time.Timestamp { ns: 1_700_000_000_000_000_000i64 }
-    provide { TestNetwork, std.tasks.Tasks.Deterministic, RejectCertificate(true, utc) } {
-        std.sim.ClockCtrl.set_wall_base(utc.ns - 2_000_000_000i64)
-        std.sim.ClockCtrl.advance(2_000_000_000u64)
-        let listener = listen()?
-        let req = http.ClientRequest.post("https://game.test:8080/score").with_text_body("42")
-        let result = try fetch_https(move req, true)
-        let accepted = try std.sys.Net.accept(listener)
-        std.sys.Net.close_quiet(move listener)
-        std.sys.Net.close_quiet(move accepted?)
-        assert result is .Err(.Request { kind: .Tls { kind: .HostnameMismatch, .. }, .. })
-        closed()
+    let cases = [
+        (tls.CertError.NameMismatch, http.TlsErrorKind.HostnameMismatch),
+        (tls.CertError.UnknownIssuer, http.TlsErrorKind.UnknownCa),
+        (tls.CertError.Expired, http.TlsErrorKind.Expired),
+    ]
+    for (fault, expected) in cases {
+        provide { TestNetwork, std.tasks.Tasks.Deterministic, RejectCertificate(utc, fault) } {
+            std.sim.ClockCtrl.set_wall_base(utc.ns - 2_000_000_000i64)
+            std.sim.ClockCtrl.advance(2_000_000_000u64)
+            let listener = listen()?
+            let req = http.ClientRequest.post("https://game.test:8080/score").with_text_body("42")
+            let result = try fetch_https(move req, true)
+            assert result is .Err(.Request { kind: .Tls { kind, .. }, .. }) && kind == expected
+            expect_no_request(move listener)?
+            closed()
+        }
     }
 }
 
-test "HTTPS refuses cleartext and non-platform TLS before dialing" {
-    let utc = std.time.Timestamp { ns: 1_700_000_000_000_000_000i64 }
-    provide { TestNetwork, std.tasks.Tasks.Deterministic, RejectCertificate(true, utc) } {
+test "HTTPS refuses cleartext and mixed public and private DNS answers" {
+    provide { TestNetwork, std.tasks.Tasks.Deterministic, tls.Disabled } {
         let result = try fetch_https(http.ClientRequest.get("http://game.test/"), true)
         assert result is .Err(.Request { kind: .Insecure, .. })
+        std.sys.DnsTable.set("game.test", ["93.184.216.34", "127.0.0.1"])
+        let mixed = try fetch_https(http.ClientRequest.get("https://game.test/"), false)
+        assert mixed is .Err(.Request { kind: .PrivateAddress { addr: "127.0.0.1", .. }, .. })
         closed()
     }
-    provide { TestNetwork, std.tasks.Tasks.Deterministic, RejectCertificate(false, utc) } {
-        let result = try fetch_https(http.ClientRequest.get("https://game.test/"), true)
-        assert result is .Err(.Request { kind: .Tls { kind: .Disabled, .. }, .. })
+}
+
+test "HTTPS stops before dialing if the supplied trust bundle cannot be parsed" {
+    provide { TestNetwork, std.tasks.Tasks.Deterministic, tls.Disabled } {
+        std.sys.DnsTable.set("game.test", ["127.0.0.1"])
+        provide { std.sys.TlsRoots.Test } {
+            std.sys.TlsRoots.Test.set_pem(b"-----BEGIN CERTIFICATE-----\n-----END CERTIFICATE-----\n")
+            let result = try fetch_https(http.ClientRequest.get("https://game.test/"), true)
+            assert result is .Err(.Request { kind: .Tls { kind: .BadCert, .. }, .. })
+        }
         closed()
+    }
+}
+
+// Enable cleartext only in this test to exercise the same response parser
+// over simulated TCP without a TLS handshake.
+test "reactor accepts exactly 2 KiB of response head including the final blank line" {
+    provide { TestNetwork, std.tasks.Tasks.Deterministic, tls.Disabled, http.DnsLookup } {
+        let config = https_config(true).with_allow_http(true)
+        let wire = "GET / HTTP/1.1\r\nHost: 127.0.0.1:8080\r\nUser-Agent: blood\r\nAccept: */*\r\nConnection: close\r\n\r\n"
+        let start = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nX-Pad: "
+        for size in [MAX_HEAD, MAX_HEAD + 1] {
+            let pad = std.text.repeat("x", size - start.len - 4)
+            let listener = listen()?
+            let response = "$start$pad\r\n\r\n"
+            provide { ReplyOnRead(move listener, wire, response, .Register), http.Client.Reactor(config) } {
+                let result = try http.Client.execute(http.ClientRequest.get("http://127.0.0.1:8080/"))
+                if size == MAX_HEAD {
+                    assert result is .Ok(reply) && reply.status == 200
+                } else {
+                    assert result is .Err(.Response { kind: .Malformed { .. }, .. })
+                }
+            }
+            closed()
+        }
     }
 }
 
@@ -72,7 +117,7 @@ priv layer SlowLookup: std.sys.Dns needs { std.sys.Dns, std.sim.ClockCtrl } {
 
 test "HTTPS connect deadline includes DNS and ignores changes to wall time" {
     let utc = std.time.Timestamp { ns: 1_700_000_000_000_000_000i64 }
-    provide { TestNetwork, SlowLookup, std.tasks.Tasks.Deterministic, RejectCertificate(true, utc) } {
+    provide { TestNetwork, SlowLookup, std.tasks.Tasks.Deterministic, tls.Disabled } {
         std.sim.ClockCtrl.set_wall_base(utc.ns)
         std.sys.DnsTable.set("game.test", ["127.0.0.1"])
         let timeout = http.ClientTimeout { connect_ms: 7 }

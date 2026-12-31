@@ -151,13 +151,11 @@ test "SNTP virtual UDP crosses 2036 and Clock.FromUtc supplies HTTPS verificatio
         std.sim.ClockCtrl.set_wall_base(0i64)
         std.sim.ClockCtrl.advance(9000u64)
         let expected = std.time.Timestamp { ns: sample.utc.ns + 9000i64 }
-        provide { nds.Clock.FromUtc(sample), std.tasks.Tasks.Deterministic, RejectCertificate(true, expected) } {
+        provide { nds.Clock.FromUtc(sample), std.tasks.Tasks.Deterministic, RejectCertificate(expected, .NameMismatch) } {
             assert std.sys.Clock.wall() == expected
             let listener = listen()?
             let result = try fetch_https(http.ClientRequest.get("https://game.test:8080/"), true)
-            let accepted = try std.sys.Net.accept(listener)
-            std.sys.Net.close_quiet(move listener)
-            std.sys.Net.close_quiet(move accepted?)
+            expect_no_request(move listener)?
             assert result is .Err(.Request { kind: .Tls { kind: .HostnameMismatch, .. }, .. })
         }
         closed()

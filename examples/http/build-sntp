@@ -5,6 +5,7 @@ cd "$(dirname "$0")"
 tool=${BLOOD_NDS_TOOL:-blood-nds}
 dst=build/sntp
 mkdir -p "$dst/game"
+rm -f "$dst/game/console_tls.blood"
 cp game/{client,official,sntp}.blood "$dst/game/"
 cp sntp/{main,package}.blood "$dst/game/"
 cp sntp/{nds.toml,workspace.blood} package.lock "$dst/"

@@ -5,9 +5,25 @@ priv layer TestNetwork = {
     std.sim.SimRandom, std.sys.TlsRoots.Empty, std.sys.Dns.Memory
 }
 
-// Run the peer when ClientFetch switches from sending to reading. All socket
-// and poll operations still go through the virtual network, without threads.
-priv layer ReplyOnRead(move listener: std.os.Fd, expected: str, response: str): std.sys.Poll
+// The reactor can register directly for reads. ClientFetch switches from
+// writing to reading with modify. Both use the same simulated peer.
+priv fn reply_on_read(listener: std.os.Fd, expected: str, response: str, interest: std.sys.Interest)
+    needs { std.sys.Net } fails { std.sys.IoError } {
+    if interest != std.sys.Interest.of(.Readable) { return }
+    let peer = std.sys.Net.accept(listener)?
+    defer std.sys.Net.close_quiet(move peer)
+    let wire = std.bytes.Bytes.new()
+    while wire.len() < expected.len {
+        assert std.sys.Net.recv_upto(peer, mut wire, 512)? > 0
+    }
+    assert wire.view_of() == std.bytes.of_str(expected)
+    std.sys.Net.send(peer, std.bytes.of_str(response))?
+}
+
+@derive(Copy)
+priv enum ReadEvent { Register, Modify }
+
+priv layer ReplyOnRead(move listener: std.os.Fd, expected: str, response: str, event: ReadEvent): std.sys.Poll
     needs { std.sys.Poll, std.sys.Net } {
     defer std.sys.Net.close_quiet(move listener)
 
@@ -15,20 +31,12 @@ priv layer ReplyOnRead(move listener: std.os.Fd, expected: str, response: str): 
     fn register(mut p: std.sys.Poller, fd: i32, token: std.sys.Token, interest: std.sys.Interest)
         fails { std.sys.IoError } {
         std.sys.Poll.register(mut p, fd, token, interest)?
+        if event is .Register { reply_on_read(listener, expected, response, interest)? }
     }
     fn modify(mut p: std.sys.Poller, fd: i32, token: std.sys.Token, interest: std.sys.Interest)
         fails { std.sys.IoError } {
         std.sys.Poll.modify(mut p, fd, token, interest)?
-        if interest == std.sys.Interest.of(.Readable) {
-            let peer = std.sys.Net.accept(listener)?
-            defer std.sys.Net.close_quiet(move peer)
-            let wire = std.bytes.Bytes.new()
-            while wire.len() < expected.len {
-                assert std.sys.Net.recv_upto(peer, mut wire, 512)? > 0
-            }
-            assert wire.view_of() == std.bytes.of_str(expected)
-            std.sys.Net.send(peer, std.bytes.of_str(response))?
-        }
+        if event is .Modify { reply_on_read(listener, expected, response, interest)? }
     }
     fn deregister(mut p: std.sys.Poller, fd: i32) fails { std.sys.IoError } {
         std.sys.Poll.deregister(mut p, fd)?
@@ -56,7 +64,7 @@ test "official GET keeps the DNS name, port, query and custom header on the wire
         let listener = listen()?
         let wire = "GET /scores?n=1 HTTP/1.1\r\nHost: game.test:8080\r\nUser-Agent: blood\r\nAccept: */*\r\nConnection: close\r\nX-Game: ds\r\n\r\n"
         let response = "HTTP/1.1 200 OK\r\nX-Score: one\r\nTransfer-Encoding: chunked\r\n\r\n2\r\n42\r\n0\r\n\r\n"
-        provide { ReplyOnRead(move listener, wire, response) } {
+        provide { ReplyOnRead(move listener, wire, response, .Modify) } {
             let req = http.ClientRequest.get("http://game.test:8080/scores?n=1").with_header("X-Game", "ds")?
             let reply = fetch_http(move req, true)?
             assert reply.status == 200 && reply.headers.get("x-score") == .Some("one")
@@ -71,7 +79,7 @@ test "official POST frames the text body and returns a redirect without followin
         let listener = listen()?
         let wire = "POST /score HTTP/1.1\r\nHost: game.test:8080\r\nUser-Agent: blood\r\nAccept: */*\r\nConnection: close\r\nX-Game: ds\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 2\r\n\r\n42"
         let response = "HTTP/1.1 303 See Other\r\nLocation: https://game.test/\r\nContent-Length: 0\r\n\r\n"
-        provide { ReplyOnRead(move listener, wire, response) } {
+        provide { ReplyOnRead(move listener, wire, response, .Modify) } {
             let req = http.ClientRequest.post("http://game.test:8080/score").with_text_body("42").with_header("X-Game", "ds")?
             let reply = fetch_http(move req, true)?
             assert reply.status == 303 && reply.headers.get("location") == .Some("https://game.test/")
@@ -103,7 +111,7 @@ test "official HTTP enforces the smaller of the application and request body lim
             let listener = listen()?
             let wire = "GET / HTTP/1.1\r\nHost: 127.0.0.1:8080\r\nUser-Agent: blood\r\nAccept: */*\r\nConnection: close\r\n\r\n"
             let response = "HTTP/1.1 200 OK\r\nContent-Length: ${limit + 1}\r\n\r\n"
-            provide { ReplyOnRead(move listener, wire, response) } {
+            provide { ReplyOnRead(move listener, wire, response, .Modify) } {
                 let cap = if limit == MAX_BODY { limit + 1 } else { limit }
                 let req = http.ClientRequest.get("http://127.0.0.1:8080/").with_max_response_bytes(cap)
                 let result = try fetch_http(move req, true)
