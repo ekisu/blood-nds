@@ -215,7 +215,7 @@ pub fn main() -> u8 {
 
 Data marked `DTCM_DATA` or `DTCM_BSS` goes to the fast memory that the stack also uses. There are about 500 bytes for a game. With more, the fast part of the stack is 2 KB smaller, or 6 KB, and up to about 6,600 bytes fit.
 
-Code marked `ITCM_CODE` goes to 32 KB of fast memory, where it does not wait for the cache. Yours comes first: what you leave free gets the parts of Blood, of `nds.Surface` and of `ui` that a program runs the most, if yours uses them. `tools/build/fast` has the list.
+Code marked `ITCM_CODE` goes to 32 KB of fast memory, where it does not wait for the cache. Yours comes first: what you leave free gets the parts of Blood, of `nds.Surface` and of `ui` that a program runs the most, if yours uses them. `tools/llvm/fast.blood` has the list.
 
 ## On an emulated DS
 

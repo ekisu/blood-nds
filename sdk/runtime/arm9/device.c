@@ -17,7 +17,7 @@
 // ---- files ----
 
 // nitroFSInit gives the ROM's file a table of where its parts are, with room for 255, and does not look at
-// whether it fit. One cut short stays on the file, and reads past its end fail or worse. So link.sh has its
+// whether it fit. One cut short stays on the file, and reads past its end fail or worse. So link.blood has its
 // call come here, to tell and, the second time, to leave the file without a table.
 static bool rom_cut_short, rom_no_table;
 int __real_fatInitLookupCache(int file, uint32_t room);

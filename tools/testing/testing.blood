@@ -19,7 +19,7 @@ fn kept(home: str, root: str, action: str)
 }
 
 priv fn console(home: str, p: nds_build.Project)
-    needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env }
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Clock }
     fails { nds_host.Error, std.sys.IoError } {
     nds_build.need_blocksds()?
     let root = p.root
@@ -38,7 +38,7 @@ priv fn console(home: str, p: nds_build.Project)
 }
 
 pub fn host(home: str, p: nds_build.Project, args: [str])
-    needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env }
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Clock }
     fails { nds_host.Error, std.sys.IoError } {
     let root = p.root
     nds_build.need_blood(root)?

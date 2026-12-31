@@ -1,0 +1,17 @@
+namespace nds_llvm
+
+test "fast code respects existing ITCM, alignment and priority" {
+    let text = " .text.free 0x02000000 0x4 discarded.o\nLinker script and memory map\n.itcm 0x01000000 0x7df0\n .text.malloc  0x02000000 0xc second.o\n .text.free\n    0x02000010 0x5 first.o\n .text 0x02000020 0x7 /sdk/libgcc.a(_arm_addsubsf3.o)\n"
+    let moves = fast(text)?
+    assert moves.len() == 2
+    assert moves[0].object == "first.o" && moves[0].to == ".itcm.free"
+    assert moves[1].object.ends_with(".a(_arm_addsubsf3.o)") && moves[1].to == ".itcm._arm_addsubsf3"
+}
+
+test "only compiler hash suffixes extend a Blood name" {
+    assert matches("blood$$foo_3af$$42", "blood$$foo")
+    assert matches("blood$$foo$$123", "blood$$foo")
+    assert !matches("blood$$foo_more", "blood$$foo")
+    assert !matches("free_extra", "free")
+    assert (try fast("no map here")) is .Err(_)
+}

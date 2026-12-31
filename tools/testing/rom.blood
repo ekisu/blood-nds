@@ -7,7 +7,7 @@ priv fn keys(home: str, root: str, common: str) -> str
 }
 
 pub fn rom(home: str, p: nds_build.Project, only: Option<str>)
-    needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env }
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Clock }
     fails { nds_host.Error, std.sys.IoError } {
     let emu = nds_emulator.executable()?
     let root = p.root

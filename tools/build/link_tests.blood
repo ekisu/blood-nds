@@ -1,0 +1,28 @@
+namespace nds_build
+
+test "C cache keys include the compiler, flags and preprocessed headers" {
+    let a = object_key("cc", ["-Ione", "-O2"], b"body")
+    assert a.len == 64
+    assert a != object_key("cc", ["-Ione -O2"], b"body")
+    assert a != object_key("cc2", ["-Ione", "-O2"], b"body")
+    assert a != object_key("cc", ["-Ione", "-O2"], b"changed")
+    assert object_key("cc", [], b"asm(\".incbin\")") == ""
+}
+
+test "a DSi pairs its rebuilt Wi-Fi library with the matching ARM7" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("BLOCKSDS", "/sdk")
+        std.sys.Env.Test.set("BLOOD_NDS_WIFI", "/wifi")
+        std.sys.Fs.make_dir_all("/out/gen")?
+        std.sys.Fs.write_atomic("/out/gen/config.h", "#define NDS_PLAY\n")?
+        std.sys.Fs.write_atomic("/out/gen/banner.txt", "Title;Author")?
+        let dsi = link_plan("/kit", "/out", .Game { dsi: true, https: false })?
+        assert dsi.specs.ends_with("dsi_arm9.specs")
+        assert dsi.libraries[1] == "-L/wifi/lib" && dsi.pack.args[5] == "/wifi/arm7.elf"
+        assert dsi.inputs[10] == "/kit/sdk/runtime/arm9/play.c" && dsi.pack.args[8] == "Title;Author"
+        let ds = link_plan("/kit", "/out", .Console { https: false })?
+        assert ds.libraries[1] == "-L/sdk/libs/dswifi/lib"
+        assert ds.pack.args[5] == "/sdk/sys/arm7/main_core/arm7_dswifi_maxmod.elf"
+        assert ds.inputs[9] == "/kit/sdk/runtime/arm9/console.c"
+    }
+}

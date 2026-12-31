@@ -1,0 +1,147 @@
+/// Select sections for the DS's 32 KiB of fast instruction memory (ITCM).
+namespace nds_llvm
+
+pub struct Move {
+    pub object: str,
+    pub section: str,
+    pub to: str,
+}
+
+struct Section {
+    key: str,
+    object: str,
+    section: str,
+    size: u64,
+}
+
+priv fn hex(text: str) -> Option<u64> {
+    if !text.starts_with("0x") { return .None }
+    let pos = 2u64
+    let value = std.bytes.parse_u64(text, 16, mut pos) ?? return .None
+    if pos == text.len { .Some(value) } else { .None }
+}
+
+priv fn symbol(section: str, object: str) -> str {
+    if !section.starts_with(".text") { return "" }
+    // BlocksDS chooses its own sections. Only pull archive members out of libgcc.
+    if object.ends_with(")") {
+        let member = object.rsplit_once("libgcc.a(") ?? return ""
+        let key = member.after.strip_suffix(".o)") ?? return ""
+        return "libgcc/$key"
+    }
+    let key = section.strip_prefix(".text.") ?? return ""
+    key.strip_prefix("unlikely.") ?? key
+}
+
+/// A Blood symbol may carry a hash after a truncated name and a second one after '$'.
+priv fn matches(name: str, want: str) -> bool {
+    if name == want { return true }
+    if !want.starts_with("blood$$") || !name.starts_with(want) { return false }
+    let tail = name[want.len..name.len].clone()
+    if (try tail.split_once("$$")) is .Ok(hash) {
+        if hash.after == "" || !std.enc.is_lower_hex(hash.after) { return false }
+        tail = hash.before
+        if tail == "" { return true }
+    }
+    tail.starts_with("_") && tail.len > 1 && std.enc.is_lower_hex(tail[1..tail.len])
+}
+
+priv fn sections(text: str) -> (u64, Vec<Section>) fails { nds_host.Error } {
+    let found: Vec<Section> = []
+    let inside = false
+    let used: Option<u64> = .None
+    let pending = ""
+    for line in text.lines() {
+        if line.starts_with("Linker script and memory map") { inside = true; continue }
+        if !inside { continue }
+        if line.starts_with(".itcm ") && used is .None {
+            let cols = line.split_whitespace()
+            if cols.len() >= 3 { used = hex(cols[2]) }
+        }
+        // Long section names have the address, size and object on the next line.
+        let row = line.trim()
+        if line.starts_with(" .") {
+            let fields = row.split_whitespace()
+            pending = fields[0].clone()
+            row = row[pending.len..row.len].trim()
+        }
+        if pending == "" || !row.starts_with("0x") { continue }
+        let address = row.split_once(" ") ?? continue
+        let at = hex(address.before) ?? continue
+        let rest = address.after.trim().split_once(" ") ?? continue
+        let size = hex(rest.before) ?? continue
+        let object = rest.after.trim()
+        let section = pending.clone()
+        pending = ""
+        if at < 0x02000000 || size == 0 { continue }
+        let key = symbol(section, object)
+        if key != "" { found.push(Section { key, object, section, size }) }
+    }
+    let bytes = used ?? fail nds_host.error("objects/map does not say how much fast code memory is in use")
+    found.sort_by(|a: Section, b: Section| std.text.cmp(a.key, b.key))
+    (bytes, found)
+}
+
+pub fn fast(text: str) -> Vec<Move> fails { nds_host.Error } {
+    let (used, found) = sections(text)?
+    let moves: Vec<Move> = []
+    // Leave 512 bytes for alignment and the jumps the linker inserts between memories.
+    if used >= 32768 - 512 { return moves }
+    let left = 32768 - 512 - used
+    for want in PRIORITIES {
+        for s in found {
+            if !matches(s.key, want) { continue }
+            let align = if s.object == "blood.o" { 64u64 } else { 8u64 }
+            if s.size > left { continue }
+            let size = (s.size + align - 1) / align * align
+            if size > left { continue }
+            left -= size
+            let name = s.key.strip_prefix("libgcc/") ?? s.key.clone()
+            moves.push(Move { object: s.object.clone(), section: s.section.clone(), to: ".itcm.$name" })
+        }
+    }
+    moves
+}
+const PRIORITIES: [str; 38] = [
+    // Memory, and numbers with a point: every program
+    "free",
+    "malloc",
+    "libgcc/_arm_addsubsf3",
+    "libgcc/_arm_muldivsf3",
+    "libgcc/_arm_truncdfsf2",
+    "libgcc/_arm_addsubdf3",
+    "libgcc/_arm_cmpdf2",
+    // Drawing with nds.Surface: sdk/runtime/arm9/ui.c
+    "nds_ui_box",
+    "span",
+    "nds_ui_words",
+    "add",
+    "nds_ui_clip",
+    "same",
+    // Interfaces with ui
+    "blood$$std.rt.buf_regrow_u8_val",
+    "blood$$std.rt.buf_regrow_u8_val_slow",
+    "blood$$nds_ui_nds_ui.Faces.line_at",
+    "blood$$nds_ui_nds_ui.Shell.shade",
+    "blood$$ui_ui.View.end",
+    "blood$$ui_ui.engine.across_len",
+    "blood$$ui_ui.directed_slot",
+    "blood$$ui_ui.open_box_id",
+    "blood$$ui_ui.put_styled",
+    "blood$$ui_ui.View.spacer",
+    "blood$$ui_ui.View.style",
+    "blood$$ui_ui.engine.line_ink",
+    "blood$$ui_ui.engine.measure_ink",
+    "blood$$ui_ui.engine.Decl.intern_style",
+    "blood$$ui_ui.Hash_for_Style",
+    "blood$$ui_ui.put_id_styled",
+    "blood$$ui_ui.engine.IdIndex.fill_from",
+    "blood$$ui_ui.engine.begin_key_or_defer_clipboard",
+    "blood$$ui_ui.engine.clip_to",
+    "blood$$ui_ui.engine.finish_input_or_sync",
+    "blood$$ui_ui.engine.focus_is_visible",
+    "blood$$ui_ui.engine.is_clickable",
+    "blood$$ui_ui.engine.Membership.projected",
+    "blood$$ui_ui.View.open_row",
+    "change",
+]

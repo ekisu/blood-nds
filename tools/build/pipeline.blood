@@ -15,33 +15,9 @@ priv fn build_id(root: str, sum: str) -> str needs { std.sys.Process } {
     "${commit}program ${sum[0..8]}"
 }
 
-@derive(Copy)
-pub enum Target {
-    Game { dsi: bool, https: bool },
-    Console { https: bool },
-    Lab,
-}
-
-pub fn link(home: str, dir: str, target: Target)
-    needs { std.sys.Env, std.sys.Process } fails { nds_host.Error, std.sys.IoError } {
-    let (kind, dsi, https) = match target {
-        .Game { dsi, https } => ("game", dsi, https),
-        .Console { https } => ("console", false, https),
-        .Lab => ("lab", true, false),
-    }
-    let cmd = nds_host.command(dir, "sh", ["$home/tools/build/link.sh", kind])
-    let flags: Vec<(str, str)> = [
-        ("BLOOD_NDS_DSI", if dsi { "true" } else { "" }),
-        ("BLOOD_NDS_TLS", if https { nds_host.env("BLOOD_NDS_TLS") } else { "" }),
-    ]
-    if target is .Console { .. } { flags.push(("BLOOD_NDS_ASSETS", "../../assets")) }
-    nds_host.with_env(mut cmd, flags.view_of())
-    nds_host.run(cmd)?
-}
-
 /// Return the ROM path relative to the game. All children get their own working directory.
 pub fn build(home: str, project: Project, mode: Mode) -> str
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio }
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock }
     fails { nds_host.Error, std.sys.IoError } {
     let root = project.root
     let c = project.config

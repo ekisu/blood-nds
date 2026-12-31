@@ -15,7 +15,7 @@ fn lab_time(first: Option<str>, second: Option<str>) -> (str, str) fails { nds_h
 }
 
 fn lab(home: str, action: Lab)
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio }
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock }
     fails { std.sys.IoError, nds_host.Error } {
     match action {
         .Install { host } => nds_lab.install(home, host, false)?,

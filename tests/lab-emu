@@ -56,8 +56,20 @@ sub blocks { join '', map { my $k = pack 'N', $_ * 2654435761 % 4294967296; $blo
 put("$tmp/card/folder/k.bin", blocks(24));
 chdir "$tmp/rom" or die;
 {
+    # Exercise the checkout's lab install, intercepting the FTP upload in this namespace.
     local $ENV{BLOOD_NDS_LAB_EMU} = 1;
-    system('sh', "$root/tools/build/link.sh", 'lab') == 0 or die "the lab does not build\n";
+    local $ENV{LAB_ROM} = "$tmp/rom/lab.nds";
+    local $ENV{PATH} = "$tmp:$ENV{PATH}";
+    put("$tmp/curl", <<'END');
+#!/usr/bin/env sh
+set -eu
+while [ "$#" -gt 0 ] && [ "$1" != -T ]; do shift; done
+[ "$1" = -T ]
+[ "$3" = ftp://127.0.0.1:2121/lab/lab.nds ]
+cp "$2" "$LAB_ROM"
+END
+    chmod 0755, "$tmp/curl" or die "$tmp/curl: $!";
+    system("$root/build/blood-nds", 'lab', 'install', '127.0.0.1:2121') == 0 or die "the lab does not build\n";
 }
 
 my @children;

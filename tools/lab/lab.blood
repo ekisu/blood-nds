@@ -9,7 +9,7 @@ pub fn send_rom(project: nds_build.Project, rom: str, host: str, folder: str)
 }
 
 pub fn install(home: str, host: str, update: bool)
-    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process }
+    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock }
     fails { nds_host.Error, std.sys.IoError } {
     nds_build.need_blocksds()?
     nds_build.need_wifi("the lab")?
@@ -45,7 +45,7 @@ pub fn send(home: str, request: Transfer)
 }
 
 pub fn run(home: str, p: nds_build.Project, host: str, seconds: str, script: Option<str>)
-    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process }
+    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock }
     fails { nds_host.Error, std.sys.IoError } {
     let play = script is .Some(_)
     let rom = nds_build.build(home, p, .Lab { seconds: seconds.clone(), play })?

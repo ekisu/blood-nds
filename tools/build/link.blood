@@ -1,0 +1,187 @@
+/// Inputs and flags shared by the first link and the optional relink into ITCM.
+namespace nds_build
+
+@derive(Copy)
+pub enum Target {
+    Game { dsi: bool, https: bool },
+    Console { https: bool },
+    Lab,
+}
+
+struct Link {
+    dir: str,
+    name: str,
+    prefix: str,
+    flags: Vec<str>,
+    specs: str,
+    inputs: Vec<str>,
+    libraries: Vec<str>,
+    pack: std.sys.Command,
+}
+
+priv fn sources(home: str, dir: str, target: Target) -> Vec<str>
+    needs { std.sys.Fs } fails { std.sys.IoError, nds_host.Error } {
+    if target is .Lab { return ["$home/apps/lab/lab.c"] }
+    let src = "$home/sdk/runtime/arm9"
+    let files: Vec<str> = []
+    for unit in ["runtime", "video", "space", "audio", "device", "net", "ui", "float"] {
+        files.push("$src/$unit.c")
+    }
+    files.push("gen/assets.c")
+    if target is .Console { .. } { files.push("$src/console.c"); return files }
+    files.push("blood.o")
+    // Even an empty object moves code in other ROMs. Include play.c only for playback.
+    if nds_host.read_text("$dir/gen/config.h")?.contains("NDS_PLAY") { files.push("$src/play.c") }
+    if nds_host.is_dir("$dir/../c") {
+        for entry in std.sys.Fs.list("$dir/../c")? {
+            let file = "../c/${entry.name}"
+            if entry.name.ends_with(".c") && !entry.name.starts_with(".") && nds_host.is_file("$dir/$file") {
+                files.push(file)
+            }
+        }
+    }
+    files
+}
+
+fn link_plan(home: str, dir: str, target: Target) -> Link
+    needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, nds_host.Error } {
+    let (name, dsi, https) = match target {
+        .Game { dsi, https } => ("game", dsi, https),
+        .Console { https } => ("console", false, https),
+        .Lab => ("lab", true, false),
+    }
+    let src = "$home/sdk/runtime/arm9"
+    let prefix = "${nds_host.env("WONDERFUL_TOOLCHAIN")}/toolchain/gcc-arm-none-eabi/bin/arm-none-eabi-"
+    let sdk = nds_host.env("BLOCKSDS")
+    // The DSi ARM7 and its larger Wi-Fi library must always come from the same build.
+    let wifi = if dsi { nds_host.env("BLOOD_NDS_WIFI") } else { "$sdk/libs/dswifi" }
+    let arm7 = if dsi { "$wifi/arm7.elf" } else { "$sdk/sys/arm7/main_core/arm7_dswifi_maxmod.elf" }
+    let platform = if dsi { "dsi_arm9" } else { "ds_arm9" }
+    let specs = "$sdk/sys/crts/$platform.specs"
+    let inputs = sources(home, dir, target)?
+    let flags: Vec<str> = [
+        "-marm", "-mcpu=arm946e-s+nofp", "-std=gnu17", "-O2", "-Wall", "-ffunction-sections", "-fdata-sections",
+        "-D__NDS__", "-DARM9", "-Igen", "-I$src", "-I$home/sdk/runtime/shared", "-I$sdk/libs/libnds/include",
+        "-I$wifi/include", "-I$sdk/libs/maxmod/include", "-specs=$specs",
+    ]
+    let tls = nds_host.env("BLOOD_NDS_TLS")
+    if https && tls != "" {
+        let roots = ".section .rodata.nds_roots, \"a\"\n.balign 4\n.global nds_roots\nnds_roots:\n.incbin \"$tls/roots.bin\"\n"
+        nds_host.put("$dir/gen/roots.s", roots)?
+        inputs.append_cloned(["$src/tls.c", "gen/roots.s", "$tls/lib/libmbedtls.a"])
+        flags.append_cloned(["-DNDS_HTTPS", "-I$tls/include", "-DMBEDTLS_USER_CONFIG_FILE=\"mbedtls_nds.h\""])
+    }
+    if nds_host.env("BLOOD_NDS_LAB_EMU") != "" { flags.push("-DNDS_EMU") }
+    let wrap = "-Wl,--wrap=wifi_lwip_init,--wrap=sys_mark_tcpip_thread"
+    if !(target is .Lab) { wrap.push(",--wrap=fatInitLookupCache") }
+    let libraries: Vec<str> = ["-L$sdk/libs/libnds/lib", "-L$wifi/lib", "-L$sdk/libs/maxmod/lib", "-Wl,--gc-sections", wrap]
+    let banner = match target {
+        .Game { .. } => nds_host.read_text("$dir/gen/banner.txt")?,
+        .Lab => "blood-nds lab",
+        .Console { .. } => "blood-nds tests",
+    }
+    let icon = if target is .Game { .. } && nds_host.is_file("$dir/gen/icon.bmp") { "gen/icon.bmp" } else { "$sdk/sys/icon.bmp" }
+    let pack = nds_host.command(dir, "$sdk/tools/ndstool/ndstool",
+        ["-c", "$name.nds", "-9", "$name.elf", "-7", arm7, "-b", icon, banner])
+    pack.stdout = .Null
+    if dsi { pack.args.append_cloned(["-uc", "3"]) }
+    if !(target is .Lab) {
+        let assets = nds_host.env("BLOOD_NDS_ASSETS")
+        if target is .Console { .. } { assets = "../../assets" }
+        if assets == "" { assets = "../assets" }
+        let added = false
+        for folder in ["$assets/files", "gen/rom"] {
+            let full = std.path.join(dir, folder)
+            if !nds_host.is_dir(full) { continue }
+            if !added { pack.args.push("-d"); added = true }
+            pack.args.push(folder.clone())
+        }
+    }
+    Link { dir: dir.clone(), name, prefix, flags, specs, inputs, libraries, pack }
+}
+
+/// DTCM also holds the stack. Keep it as large as possible, only retrying for data overflow.
+priv fn link_elf(plan: Link, inputs: Vec<str>, data: u64, output: str) -> std.sys.Output
+    needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = nds_host.command(plan.dir, "${plan.prefix}gcc", plan.flags)
+    cmd.args.append_cloned(inputs)
+    cmd.args.append_cloned(plan.libraries)
+    cmd.args.append_cloned(["-Wl,--defsym=__dtcm_data_size=$data", "-Wl,--start-group", "-ldswifi9", "-lmm9",
+        "-lnds9", "-lc", "-Wl,--end-group", "-Wl,-Map=objects/map", "-o", "$output.elf"])
+    cmd.stderr = .Capture
+    std.sys.Process.run_status(cmd)?
+}
+
+priv fn first_link(plan: Link, inputs: Vec<str>) -> u64
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Process } fails { nds_host.Error, std.sys.IoError } {
+    for size in [2048u64, 4096u64, 8192u64] {
+        let result = link_elf(plan, inputs, size, plan.name)?
+        let code = nds_host.exit_code(result.status)
+        if code != 0 && size < 8192 && result.stderr.contains("DTCM data overflow") { continue }
+        nds_host.put("${plan.dir}/objects/link.said", result.stderr)?
+        if result.stderr != "" { std.sys.Stdio.write_err_bytes(result.stderr)? }
+        nds_host.require_success(code)?
+        return size
+    }
+    fail nds_host.error("DTCM data overflow")
+}
+
+/// Only replace the first, working ELF once the relink succeeds.
+priv fn faster(plan: Link, inputs: Vec<str>, data: u64)
+    needs { std.sys.Fs, std.sys.Process } fails { nds_host.Error, std.sys.IoError } {
+    let dir = plan.dir
+    let moves = nds_llvm.fast(nds_host.read_text("$dir/objects/map")?)?
+    let files = inputs.clone()
+    let changes: Map<str, str> = Map.new()
+    let report = ""
+    for m in moves {
+        report.push("${m.object} ${m.section} ${m.to}\n")
+        let file = m.object.clone()
+        if file.ends_with(")") {
+            // Extract a selected libgcc member once, so objcopy can modify just that object.
+            let parts = file.rsplit_once("(") ?? fail nds_host.error("unexpected archive member: $file")
+            let member = parts.after.strip_suffix(")") ?? fail nds_host.error("unexpected archive member: $file")
+            file = "objects/$member"
+            if !changes.contains(file) {
+                nds_host.run(nds_host.command("$dir/objects", "${plan.prefix}ar", ["x", parts.before, member]))?
+                files.push(file.clone())
+            }
+        }
+        let options = changes.get(file) ?? ""
+        options.push("--rename-section ${m.section}=${m.to}\n")
+        changes.insert(file, options)
+    }
+    nds_host.put("$dir/objects/fast", report)?
+    if moves.is_empty() { return }
+    let moved: Vec<str> = []
+    for file in files {
+        if changes.lookup(file) is .Some(options) {
+            let name = std.path.file_name(file) ?? fail nds_host.error("bad object path: $file")
+            let out = "objects/$name"
+            nds_host.put("$dir/$out.moves", options)?
+            nds_host.run(nds_host.command(dir, "${plan.prefix}objcopy", ["@$out.moves", file.clone(), "$out.fast"]))?
+            moved.push("$out.fast")
+        } else { moved.push(file.clone()) }
+    }
+    let result = link_elf(plan, moved, data, "objects/fast")?
+    nds_host.require_success(nds_host.exit_code(result.status))?
+    std.sys.Fs.rename("$dir/objects/fast.elf", "$dir/${plan.name}.elf")?
+}
+
+pub fn link(home: str, dir: str, target: Target)
+    needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Clock }
+    fails { nds_host.Error, std.sys.IoError } {
+    let plan = link_plan(home, dir, target)?
+    let inputs = objects(plan)?
+    let size = first_link(plan, inputs)?
+    if target is .Game { .. } {
+        try { faster(plan, inputs, size)? } catch {
+            nds_host.Error { message, .. } => {
+                if message != "" { std.sys.Stdio.eprintln("blood-nds: $message") }
+                std.sys.Stdio.eprintln("blood-nds: nothing was moved to fast code memory")
+            },
+            std.sys.IoError { path, kind } => std.sys.Stdio.eprintln("blood-nds: $path: $kind; nothing was moved to fast code memory"),
+        }
+    }
+    nds_host.run(plan.pack)?
+}
