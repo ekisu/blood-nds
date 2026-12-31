@@ -47,3 +47,15 @@ test "the SDK socket and clock declarations do not make an unrelated emulator te
         assert callers(std.json.Doc.parse(text.replace(name, "game.Other"))?, targets, bindings, all) is .None
     }
 }
+
+test "only the SDK DNS declarations are skipped when checking for host reads" {
+    let dns = "std.sys.Dns.Live"
+    let bundle = "{\"name\":\"nds.Dns\",\"kind\":\"bundle\",\"file\":\".nds/nds/dns.blood\"}"
+    let layer = bundle.replace("nds.Dns", "nds.ConsoleDns").replace("bundle", "layer")
+    assert console_declaration(dns, std.json.Doc.parse(bundle)?.root())
+    assert console_declaration(dns, std.json.Doc.parse(layer)?.root())
+    assert !console_declaration("std.sys.Net.Live", std.json.Doc.parse(layer)?.root())
+    assert !console_declaration(dns, std.json.Doc.parse(bundle.replace("bundle", "test"))?.root())
+    assert !console_declaration(dns, std.json.Doc.parse(layer.replace(".nds/nds/", "game/"))?.root())
+    assert !console_declaration(dns, std.json.Doc.parse(layer.replace("ConsoleDns", "Unknown"))?.root())
+}

@@ -507,3 +507,7 @@ priv shareable extern service ClockShim {
     fn micros_after(wait_us: u32) -> u64 = "nds_clock_micros_after";
     fn rtc_seconds() -> u32 = "nds_clock_seconds";
 }
+
+priv shareable extern service DnsShim {
+    fn dns_lookup(host: [u8], family: u32, mut out: [u8]) -> i32 = "nds_dns_lookup";
+}

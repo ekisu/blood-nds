@@ -180,6 +180,13 @@ test "a second console starts fresh" {
     }
 }
 
+test "console DNS resolves literals while offline and sends names to the DS" {
+    provide { nds.Console.Emulated, nds.Dns } {
+        assert (try std.sys.Dns.resolve("2001:0DB8::1")) == .Ok(["2001:db8::1"])
+        assert (try std.sys.Dns.resolve("example.invalid")) == .Err(std.sys.DnsError.TemporaryFailure { host: "example.invalid" })
+    }
+}
+
 test "sockets cannot open before the game joins Wi-Fi" {
     provide { nds.Console.Emulated, nds.Sockets } {
         assert !nds.Wifi.online()
