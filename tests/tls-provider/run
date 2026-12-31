@@ -30,4 +30,10 @@ done
 if grep -Eq ' [tT] .*tls(12|1_2)| mbedtls_ssl_handshake_client_step$| tls_(open|send|receive|close)$' build/symbols; then
     echo "unexpected legacy protocol or socket wrapper in client ROM" >&2; exit 1
 fi
+# The linker symbols cover the whole packed store, including its end marker.
+start=$(awk '$3 == "nds_roots" {print $1}' build/symbols)
+end=$(awk '$3 == "nds_roots_end" {print $1}' build/symbols)
+if [[ -z $start || -z $end ]] || (( 16#$end - 16#$start <= 8 )); then
+    echo "missing or empty ARM9 root store" >&2; exit 1
+fi
 echo "ARM9: TLS 1.3 memory client, certificate checks and platform hooks linked"

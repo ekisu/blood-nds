@@ -56,8 +56,8 @@
 
         blocksdsImage = pkgs.callPackage ./nix/blocksds-image.nix { };
         libnds = pkgs.callPackage ./nix/libnds.nix { inherit blocksdsImage; };
-        blocksds = pkgs.callPackage ./nix/blocksds.nix { inherit blocksdsImage libnds; };
-        mbedtls = pkgs.callPackage ./nix/mbedtls.nix { inherit blocksds; };
+        blocksds = pkgs.callPackage ./nix/blocksds.nix { inherit blocksdsImage libnds mbedtls; };
+        mbedtls = pkgs.callPackage ./nix/mbedtls.nix { inherit blocksdsImage; };
         dswifi = pkgs.callPackage ./nix/dswifi.nix { inherit blocksds; };
 
         # melonDS DS with the open BIOS that melonDS has for the DSi, so dsi = true needs no files of a console.
@@ -123,13 +123,15 @@
           installPhase = ''
             mkdir -p $out/share/blood-nds $out/bin $out/libexec
             cp -r apps sdk tools template $out/share/blood-nds/
+            mkdir $out/share/blood-nds/nix
+            cp nix/mbedtls_nds.h nix/tls13.h $out/share/blood-nds/nix/
+            ln -s ${mbedtls} $out/share/blood-nds/sdk/mbedtls
             cp build/blood-nds $out/libexec/
             makeWrapper $out/libexec/blood-nds $out/bin/blood-nds \
               --set BLOOD_NDS_HOME $out/share/blood-nds \
               --set-default BLOOD_CC ${clang}/bin/clang \
               --set-default BLOCKSDS ${blocksds.variables.BLOCKSDS} \
               --set-default WONDERFUL_TOOLCHAIN ${blocksds.variables.WONDERFUL_TOOLCHAIN} \
-              --set-default BLOOD_NDS_TLS ${mbedtls} \
               --set-default BLOOD_NDS_WIFI ${dswifi} \
               --set-default BLOOD_NDS_EMU ${emulator} \
               --prefix PATH : ${pkgs.lib.makeBinPath [ blood pkgs.coreutils pkgs.llvmPackages_21.llvm pkgs.imagemagick pkgs.curl pkgs.git ]}
@@ -143,6 +145,11 @@
             cmp sdk/runtime/shared/emu.h sample/.nds/nds/emu.h
             test -s sample/.nds/nds/calls.inc
             test -s sample/build/gen/assets.c
+            sed -i 's/^https = false/https = true/' sample/nds.toml
+            mkdir sample/c
+            cp tests/tls-provider/c/profile.c sample/c/
+            (cd sample && "$out/bin/blood-nds" build)
+            test -s sample/build/sample.nds
           '';
         };
 
@@ -163,7 +170,6 @@
           BLOOD_CC = "${self.packages.${system}.hostClang}/bin/clang";
           BLOOD_NDS_HOST_DEPS = self.packages.${system}.hostDeps;
           inherit (self.packages.${system}.blocksds.variables) BLOCKSDS WONDERFUL_TOOLCHAIN;
-          BLOOD_NDS_TLS = self.packages.${system}.mbedtls;
           BLOOD_NDS_WIFI = self.packages.${system}.dswifi;
           BLOOD_NDS_LWIP = "${self.packages.${system}.dswifi.src}/lwip"; # for tests/tcp
           BLOOD_NDS_EMU = self.packages.${system}.emulator;

@@ -1,10 +1,9 @@
 /// Inputs and flags shared by the first link and the optional relink into ITCM.
 namespace nds_build
 
-@derive(Copy)
 pub enum Target {
-    Game { dsi: bool, https: bool },
-    Console { https: bool },
+    Game { dsi: bool, tls: str },
+    Console { tls: str },
     Lab,
 }
 
@@ -45,10 +44,10 @@ priv fn sources(home: str, dir: str, target: Target) -> Vec<str>
 
 fn link_plan(home: str, dir: str, target: Target) -> Link
     needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, nds_host.Error } {
-    let (name, dsi, https) = match target {
-        .Game { dsi, https } => ("game", dsi, https),
-        .Console { https } => ("console", false, https),
-        .Lab => ("lab", true, false),
+    let (name, dsi, tls) = match target {
+        .Game { dsi, tls } => ("game", dsi, tls.clone()),
+        .Console { tls } => ("console", false, tls.clone()),
+        .Lab => ("lab", true, ""),
     }
     let src = "$home/sdk/runtime/arm9"
     let prefix = "${nds_host.env("WONDERFUL_TOOLCHAIN")}/toolchain/gcc-arm-none-eabi/bin/arm-none-eabi-"
@@ -67,8 +66,7 @@ fn link_plan(home: str, dir: str, target: Target) -> Link
         "-D__NDS__", "-DARM9", "-Igen", "-I$src", "-I$home/sdk/runtime/shared", "-I$sdk/libs/libnds/include",
         "-I$wifi/include", "-I$sdk/libs/maxmod/include", "-specs=$specs",
     ]
-    let tls = nds_host.env("BLOOD_NDS_TLS")
-    if https && tls != "" {
+    if tls != "" {
         let roots = ".section .rodata.nds_roots, \"a\"\n.balign 4\n.global nds_roots\nnds_roots:\n.incbin \"$tls/roots.bin\"\n.global nds_roots_end\nnds_roots_end:\n"
         nds_host.put("$dir/gen/roots.s", roots)?
         inputs.append_cloned(["$src/tls.c", "$src/mbed.c", "gen/roots.s", "$tls/lib/libmbedtls.a"])

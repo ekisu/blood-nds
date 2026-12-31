@@ -38,12 +38,11 @@ before building. These defaults target the kit's melonDS networking:
    the DNS name in the HTTPS URL. Use a certificate with that DNS SAN and
    a chain to a CA in the ROM's test trust bundle, or use your own DNS name
    and a trusted chain. Serve a small response such as `hello` plus LF.
-   For a test CA, use a separate, writable copy of the kit's TLS package.
-   Append the **public CA certificate** to the usual PEM bundle and run
-   `perl nix/roots.pl bundle-with-test-ca.pem /path/to/test-tls/roots.bin`.
-   Set `BLOOD_NDS_TLS` to that copy for the build. Keep the private key on
-   the host and discard this test bundle after the proof. See the
-   [TLS profile](tls-provider.md) and [root source](security.md).
+   For a private test CA, use an isolated test build of the kit and append
+   only the **public CA certificate** to the PEM input of `nix/roots.pl`
+   before building the package. Keep the private key on the host. Discard
+   the test kit and ROM afterwards. See the [TLS profile](tls-provider.md)
+   and [root source](security.md).
 4. Use a DSi-mode game ROM and a real-time emulator mode with microphone
    input, such as the kit's `emu live`. The emulator test shim (`NDS_EMU`)
    refuses random bytes. Keep the network isolated. After A, look for

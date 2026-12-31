@@ -16,23 +16,58 @@ test "a DSi pairs its rebuilt Wi-Fi library with the matching ARM7" {
         std.sys.Fs.make_dir_all("/out/gen")?
         std.sys.Fs.write_atomic("/out/gen/config.h", "#define NDS_PLAY\n")?
         std.sys.Fs.write_atomic("/out/gen/banner.txt", "Title;Author")?
-        let dsi = link_plan("/kit", "/out", .Game { dsi: true, https: false })?
+        let dsi = link_plan("/kit", "/out", .Game { dsi: true, tls: "" })?
         assert dsi.specs.ends_with("dsi_arm9.specs")
         assert dsi.libraries[1] == "-L/wifi/lib" && dsi.pack.args[5] == "/wifi/arm7.elf"
         assert dsi.inputs[10] == "/kit/sdk/runtime/arm9/play.c" && dsi.pack.args[8] == "Title;Author"
-        let ds = link_plan("/kit", "/out", .Console { https: false })?
+        let ds = link_plan("/kit", "/out", .Console { tls: "" })?
         assert ds.libraries[1] == "-L/sdk/libs/dswifi/lib"
         assert ds.pack.args[5] == "/sdk/sys/arm7/main_core/arm7_dswifi_maxmod.elf"
         assert ds.inputs[9] == "/kit/sdk/runtime/arm9/console.c"
+        assert !std.sys.Fs.exists("/out/gen/roots.s")?
     }
 }
 
 test "the TLS bundle ends at the linker label even on a minimal system" {
     provide { std.sys.MemFs, std.sys.Env.Test } {
-        std.sys.Env.Test.set("BLOOD_NDS_TLS", "/tls")
         std.sys.Fs.make_dir_all("/out/gen")?
-        let _ = link_plan("/kit", "/out", .Console { https: true })?
+        let ds = link_plan("/kit", "/out", .Console { tls: "/tls" })?
+        assert ds.inputs[ds.inputs.len() - 1] == "/tls/lib/libmbedtls.a"
+        assert std.text.join(ds.flags, " ").contains("-DNDS_HTTPS -I/tls/include -DMBEDTLS_USER_CONFIG_FILE=\"mbedtls_nds.h\"")
         let asm = std.sys.Fs.read_text("/out/gen/roots.s")?
         assert asm.ends_with(".incbin \"/tls/roots.bin\"\n.global nds_roots_end\nnds_roots_end:\n")
+    }
+}
+
+priv fn rejected_tls() -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    try { verify_tls("/kit", "/tls")?; false } catch {
+        nds_host.Error { .. } => true,
+        _ => ?,
+    }
+}
+
+test "the ARM9 archive, trust store and both profile headers are required together" {
+    provide { std.sys.MemFs } {
+        for dir in ["/kit/nix", "/tls/lib", "/tls/include/mbedtls", "/tls/include/psa"] {
+            std.sys.Fs.make_dir_all(dir)?
+        }
+        for file in ["lib/libmbedtls.a", "include/mbedtls/ssl.h", "include/psa/crypto.h", "roots.bin"] {
+            std.sys.Fs.write_atomic("/tls/$file", "test data")?
+        }
+        for name in ["mbedtls_nds.h", "tls13.h"] {
+            std.sys.Fs.write_atomic("/kit/nix/$name", name)?
+            std.sys.Fs.write_atomic("/tls/include/$name", name)?
+        }
+        verify_tls("/kit", "/tls")?
+        for name in ["mbedtls_nds.h", "tls13.h"] {
+            std.sys.Fs.write_atomic("/tls/include/$name", "other profile")?
+            assert rejected_tls()?
+            std.sys.Fs.write_atomic("/tls/include/$name", name)?
+        }
+        std.sys.Fs.write_atomic("/tls/roots.bin", [0u8; 8])?
+        assert rejected_tls()?
+        std.sys.Fs.write_atomic("/tls/roots.bin", "test data")?
+        std.sys.Fs.remove("/tls/lib/libmbedtls.a")?
+        assert rejected_tls()?
     }
 }

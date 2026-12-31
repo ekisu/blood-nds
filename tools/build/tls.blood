@@ -1,0 +1,48 @@
+/// Resolve one ARM9 package for all native sources, the linker and console tests.
+namespace nds_build
+
+priv fn checkout_tls(home: str, root: str) -> str
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process }
+    fails { nds_host.Error, std.sys.IoError } {
+    let cache = nds_host.cache_dir("mbedtls") ?? "$root/build/mbedtls"
+    std.sys.Fs.make_dir_all(cache)?
+    let dir = nds_host.resolve(cache)?
+    let shell = "bash"
+    if std.os.windows() {
+        // System32/bash.exe is WSL. Ask Git for the Bash that owns its Unix tools.
+        let git = nds_host.capture(nds_host.command(home, "git", ["--exec-path"]))?
+        shell = "${nds_host.slash_path(git.trim())}/../../../bin/bash.exe"
+        if !nds_host.is_file(shell) { fail nds_host.error("https = true needs Git for Windows with Git Bash") }
+    }
+    let key = nds_host.capture(nds_host.command("$home/nix", shell, ["mbedtls.sh", dir.clone()]))?.trim()
+    if key.len != 64 || !std.enc.is_lower_hex(key) { fail nds_host.error("invalid Mbed TLS build receipt") }
+    "$dir/$key"
+}
+
+fn verify_tls(home: str, dir: str) needs { std.sys.Fs } fails { nds_host.Error, std.sys.IoError } {
+    for name in ["lib/libmbedtls.a", "include/mbedtls/ssl.h", "include/psa/crypto.h", "roots.bin"] {
+        if !nds_host.is_file("$dir/$name") || std.sys.Fs.stat("$dir/$name")?.len <= 8 {
+            fail nds_host.error("incomplete HTTPS package: $dir/$name")
+        }
+    }
+    for profile in ["mbedtls_nds.h", "tls13.h"] {
+        if nds_host.digest("$dir/include/$profile")? != nds_host.digest("$home/nix/$profile")? {
+            fail nds_host.error("HTTPS package disagrees with $home/nix/$profile; rebuild the kit")
+        }
+    }
+}
+
+pub fn tls_bundle(home: str, project: Project) -> str
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process }
+    fails { nds_host.Error, std.sys.IoError } {
+    if !project.config.https { return "" }
+    // The installed kit keeps its own package even with a custom BlocksDS.
+    // In nix develop the same package is part of the SDK tree.
+    let installed = "$home/sdk/mbedtls"
+    let sdk = "${nds_host.slash_path(nds_host.env("BLOCKSDS"))}/libs/blood-nds-mbedtls"
+    let dir = if nds_host.is_dir(installed) { installed }
+        else if nds_host.is_dir(sdk) { nds_host.resolve(sdk)? }
+        else { checkout_tls(home, project.root)? }
+    verify_tls(home, dir)?
+    dir
+}

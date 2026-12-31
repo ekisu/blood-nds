@@ -19,7 +19,8 @@ priv fn console(home: str, p: nds_build.Project)
     nds_build.need_blocksds()?
     let root = p.root
     let out = "$root/build/console"
-    let sum = "${console_key(home, p)?}\n"
+    let tls = nds_build.tls_bundle(home, p)?
+    let sum = "${console_key(home, p, tls)?}\n"
     if nds_host.is_file("$out/console.nds") && (std.sys.Fs.read_text("$out/sum") ?? "") == sum { return }
     std.sys.Fs.remove_tree(out)?
     nds_host.copy_tree("$root/build/gen", "$out/gen")?
@@ -28,7 +29,7 @@ priv fn console(home: str, p: nds_build.Project)
     nds_host.put("$out/gen/config.h", "#define NDS_HEAP_KB 64\n#define NDS_SAVE_NAME \"test\"\n#define NDS_DSI false\n#define NDS_EMU\n")?
     nds_host.put("$out/gen/functions.h", "static const struct { u32 id; const char *name; } nds_functions[] = {{0, 0}};\n")?
     nds_host.say("link   the console for tests")?
-    nds_build.link(home, out, .Console { https: p.config.https })?
+    nds_build.link(home, out, .Console { tls })?
     nds_host.put("$out/sum", sum)?
 }
 

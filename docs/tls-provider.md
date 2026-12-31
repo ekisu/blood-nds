@@ -116,6 +116,34 @@ touching its owner's state or the active client.
   fail; reconnect before the conservative per-key limit of 2^23 records.
   Some native failures map to `tls.Error.Protocol` with `.InternalError`.
 
+## Building HTTPS
+
+With `https = true` in `nds.toml`, run `blood-nds build` as usual. Game
+sources in `c/` can include `<mbedtls/ssl.h>` and `<psa/crypto.h>` directly.
+The kit supplies `NDS_HTTPS`, the include path, the client configuration,
+the archive and the trust store. A game using only the C headers can leave
+`.nds/nds_tls` out of its Blood workspace. `sync` only stages Blood packages
+and assets. Builds with HTTPS off skip the package entirely.
+
+The installed Nix command includes the prebuilt package. A checkout in
+`nix develop .#dev` finds the same package in the BlocksDS tree.
+
+On Windows, start with a working checkout CLI, Git for Windows (including
+Git Bash), Blood 0.0.28, LLVM 21 and BlocksDS. Use absolute paths for
+`WONDERFUL_TOOLCHAIN` and `BLOCKSDS`, and put the toolchain's `bin` on
+`PATH`. Keep the kit's `nix/` directory with the checkout. A checkout
+without the prebuilt package uses Bash, curl, tar with bzip2, Perl and
+GNU coreutils to fetch and verify the [pinned downloads](../nix/mbedtls.json)
+on the first HTTPS build. Git Bash includes these tools.
+
+The kit caches the downloads and ARM9 package under
+`$XDG_CACHE_HOME/blood-nds/mbedtls` (normally `~/.cache/blood-nds/mbedtls`,
+or `build/mbedtls` when the shared cache is unavailable). A warm build
+works offline. To prepare an offline first build, place the two original
+files, `mbedtls-3.6.8.tar.bz2` and `cacert-2026-11-05.pem`, in that directory.
+The build checks both SHA-256 hashes before use. A compiler, specs, recipe
+or profile change selects a new package.
+
 ## Reproduce
 
 With Blood 0.0.28 and the locked `tls` package cached, the in-memory host
@@ -135,7 +163,7 @@ tests/tls-provider/run
 tests/tls-provider/run /path/to/mbedtls-3.6.8
 ```
 
-Use the unpacked [release pinned by the SDK](../nix/mbedtls.nix). The host
+Use the unpacked [release pinned by the SDK](../nix/mbedtls.json). The host
 test needs a C compiler, `ar` and the OpenSSL CLI. It builds the release with
 server support, OS entropy, the kit’s TLS 1.3 policy and its 4096-byte
 output limit. It generates test certificates valid in January 2040, runs the

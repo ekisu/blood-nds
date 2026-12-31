@@ -24,12 +24,7 @@ pub fn build(home: str, project: Project, mode: Mode) -> str
     need_blood(root)?
     need_blocksds()?
     sync(home, project)?
-    if c.https {
-        let tls = nds_host.env("BLOOD_NDS_TLS")
-        if tls == "" || !nds_host.is_file("$tls/roots.bin") {
-            fail nds_host.error("https = true needs Mbed TLS: point BLOOD_NDS_TLS to this flake's mbedtls package (nix develop does)")
-        }
-    }
+    let tls = tls_bundle(home, project)?
     if c.dsi { need_wifi("dsi = true")? }
     nds_host.say("blood  ${c.entry}")?
     emit_ir(project, "build/ir", "$root/build/blood.log")?
@@ -44,7 +39,7 @@ pub fn build(home: str, project: Project, mode: Mode) -> str
         nds_host.put("$gen/icon.bmp", std.sys.Fs.read("$root/icon.bmp")?.view_of())?
     } else if std.sys.Fs.exists("$gen/icon.bmp")? { std.sys.Fs.remove("$gen/icon.bmp")? }
     nds_host.say("link   blocksds")?
-    link(home, "$root/build", .Game { dsi: c.dsi, https: c.https })?
+    link(home, "$root/build", .Game { dsi: c.dsi, tls })?
     let rom = "build/${rom_name(c, mode)}.nds"
     if rom != "build/game.nds" { std.sys.Fs.rename("$root/build/game.nds", "$root/$rom")? }
     let kb = std.sys.Fs.stat("$root/$rom")?.len / 1024

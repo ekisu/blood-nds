@@ -43,7 +43,7 @@ priv fn setting(mut hash: std.crypto.Sha256, key: str) needs { std.sys.Env } {
     if std.sys.Env.var(key) is .Some(value) { hash.update("$key=$value\0") }
 }
 
-fn console_key(home: str, p: nds_build.Project) -> str
+fn console_key(home: str, p: nds_build.Project, tls: str) -> str
     needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
     let hash = std.crypto.Sha256.new()
     hash.update(nds_host.digest(std.sys.Process.self_path()?)?)
@@ -51,7 +51,8 @@ fn console_key(home: str, p: nds_build.Project) -> str
     hash.update("nds.toml\0${p.settings.len}\0")
     hash.update(p.settings)
     files(mut hash, p.root, ["assets", "build/gen/assets.c", "build/gen/bank.bin", "build/gen/rom"])?
-    for key in ["BLOCKSDS", "WONDERFUL_TOOLCHAIN", "BLOOD_NDS_TLS", "BLOOD_NDS_LAB_EMU"] { setting(mut hash, key) }
+    if tls != "" { files(mut hash, tls, ["include", "lib/libmbedtls.a", "roots.bin"])? }
+    for key in ["BLOCKSDS", "WONDERFUL_TOOLCHAIN", "BLOOD_NDS_LAB_EMU"] { setting(mut hash, key) }
     std.enc.hex_32(hash.finish())
 }
 
@@ -62,7 +63,7 @@ fn common(home: str, p: nds_build.Project, target: Target) -> str
     if nds_host.read_text("$root/nds.toml")? != p.settings {
         fail nds_host.error("nds.toml changed while preparing tests")
     }
-    let key = console_key(home, p)?
+    let key = console_key(home, p, nds_build.tls_bundle(home, p)?)?
     hash.update(key)
     match target {
         .Host => {
