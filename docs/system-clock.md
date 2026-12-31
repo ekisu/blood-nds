@@ -8,6 +8,8 @@ Leave the console set to local time. Choose the smallest interface you need:
 | Frame time, a deadline or a blocking wait | `nds.Monotonic` from `nds.TimeSource` |
 | Console date, time and weekday | `nds.Clock.now()` from `nds.Console` |
 | `std.sys.Clock` when the RTC is known to show UTC | `nds.Clock.AssumeUtc` |
+| `std.sys.Clock` with an externally supplied UTC reading | `nds.Clock.FromUtc(sample)` |
+| `std.sys.Clock` with a known constant offset from UTC | `nds.Clock.FixedOffset(seconds_east)` |
 
 `nds.TimeSource` works with `nds.Console` and `nds.Console.Emulated`. It
 does not install `std.sys.Clock`. Blood 0.0.26 requires a complete clock
@@ -55,8 +57,8 @@ pub fn main() -> u8 {
 
 ## When a library needs `std.sys.Clock`
 
-`AssumeUtc` delegates `now()` and `sleep()` to the same monotonic counter.
-It never changes the RTC, sets the clock for native libraries such as
+All adapters delegate `now()` and `sleep()` to the same monotonic counter.
+None changes the RTC, sets the clock for native libraries such as
 mbedTLS, performs network I/O or saves a setting. Choose the adapter in
 `main` when providing the console. There is no automatic fallback to UTC.
 
@@ -75,10 +77,51 @@ RTC. An unset clock may show 2000; an unrepresentable reading gives the
 Unix epoch. `zone_offset` reports `IoError` (`Invalid`): knowing the UTC
 time tells us nothing about the player's local time zone.
 
+### A UTC sample
+
+Pair a known UTC timestamp with `nds.Monotonic.now()` **at the instant it
+represents**. If the timestamp came over a network, the caller is responsible
+for source trust, latency and uncertainty. Inside `provide { nds.Console,
+nds.TimeSource }`, given a timestamp `utc` for the current instant:
+
+```blood
+let sample = nds.UtcSample { utc, at_ns: nds.Monotonic.now() }
+provide { nds.Clock.FromUtc(sample) } {
+    let timer = std.time.Timer.start()
+    let now = std.sys.Clock.wall()
+    nds.Log.line("UTC ns: ${now.ns}; elapsed ns: ${timer.elapsed_ns()}")
+}
+```
+
+The sample can be captured before entering the inner block. `wall()` adds
+the elapsed nanoseconds since capture, saturating on overflow. It never
+reads the RTC. Use the same counter and boot for both readings. A future
+counter value contributes zero until reached. A reset, a stopped counter
+or drift calls for a fresh sample. To resynchronize, enter a new scope
+with a new sample. `zone_offset(t)` reports `IoError` for every instant:
+UTC alone cannot identify a local zone.
+
+### A fixed zone
+
+```blood
+provide { nds.Console, nds.TimeSource, nds.Clock.FixedOffset(-10800i32) } {
+    let now = std.sys.Clock.wall()
+    nds.Log.line("UTC ns: ${now.ns}")
+}
+```
+
+The argument is seconds **east** of UTC. With `-10800` (UTC−03:00), local
+15:00 means 18:00 UTC. `wall()` subtracts the offset from the RTC reading,
+in whole seconds. `zone_offset(t)` returns the same offset for every `t`.
+Use zero only for a known UTC clock. A fixed offset cannot model daylight
+saving or historical changes. An incorrect RTC produces incorrect timestamps;
+the native shim returns zero for an unrepresentable RTC reading, and the
+offset still applies.
+
 ## Tests
 
 The example supplies a deterministic counter with no calendar operations.
-The emulated tests exercise input, audio, `AssumeUtc` and the standard
+The emulated tests exercise input, audio, all three UTC adapters and the standard
 timer. Keep the emulated console powered on for the lifetime of its clock.
 `nds.FakeDevice` controls civil fields and `nds.Clock.micros()` independently;
 it does not advance `nds.TimeSource`. For a library that already requires a

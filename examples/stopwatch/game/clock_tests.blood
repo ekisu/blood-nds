@@ -40,6 +40,30 @@ test "AssumeUtc reads the emulated RTC as UTC without inferring a local zone" {
     }
 }
 
+test "a fixed zone converts the emulated local date to UTC" {
+    provide { nds.Console.Emulated, nds.TimeSource, nds.Clock.FixedOffset(-10800i32) } {
+        let wall = std.sys.Clock.wall()
+        assert wall.ns >= 1767236400000000000i64 && wall.ns < 1767322800000000000i64
+        assert (try std.sys.Clock.zone_offset(wall)) is .Ok(-10800i64)
+    }
+}
+
+test "a sample supplies the standard timer and wall time without changing the console" {
+    provide { nds.Console.Emulated, nds.TimeSource } {
+        let utc = std.time.Timestamp { ns: 1700000000000000000i64 }
+        let sample = nds.UtcSample { utc, at_ns: nds.Monotonic.now() }
+        provide { nds.Clock.FromUtc(sample) } {
+            let timer = std.time.Timer.start()
+            std.sys.Clock.sleep(std.time.millis(125))
+            assert timer.elapsed_ns() >= 125000000
+            let wall = std.sys.Clock.wall()
+            assert wall.ns >= utc.ns + 125000000
+            assert (try std.sys.Clock.zone_offset(wall)) is .Err(_)
+            assert nds.Clock.now().year == 2026u32
+        }
+    }
+}
+
 test "clock sleep and audio streaming can use their timers at the same time" {
     provide { nds.Console.Emulated, nds.TimeSource } {
         nds.Stream.begin(16000u32)
