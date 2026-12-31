@@ -10,3 +10,9 @@
 // Keep the two PBKDF2 mechanisms off as in the implicit PSA configuration.
 #undef PSA_WANT_ALG_PBKDF2_AES_CMAC_PRF_128
 #undef PSA_WANT_ALG_PBKDF2_HMAC
+
+// The SDK supplies Mbed TLS's documented time hook. No clock setter or
+// process-wide mutation: only the current handshake has a caller timestamp.
+#include <time.h>
+#define MBEDTLS_PLATFORM_TIME_MACRO nds_mbed_time
+time_t nds_mbed_time(time_t *out);

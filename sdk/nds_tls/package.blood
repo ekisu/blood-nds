@@ -1,0 +1,8 @@
+Package {
+    name: "nds_tls"
+    caps: [.Fs, .Random]
+    deps: [Dep { name: "tls", source: .Blood, caps: [.Fs] }]
+    ffi: Ffi {
+        symbols: ["nds_mbed_start", "nds_mbed_anchor", "nds_mbed_run", "nds_mbed_cert", "nds_mbed_free"]
+    }
+}
