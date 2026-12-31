@@ -273,56 +273,26 @@ test "a folder is read in pieces" {
     }
 }
 
-test "TLS and HTTP share Wi-Fi, and wait observes TLS bytes and EOF" {
+test "HTTP shares the Wi-Fi diagnostic and leaves transfer slots and readiness alone" {
     provide { FakeDevice } {
-        FakeHttpControl.serve("http://pc/hi", 200u32, b"hello")
-        assert Http.get("http://pc/hi") is .None && Http.problem() == "not connected to Wi-Fi"
+        FakeHttpControl.serve("https://pc/hi", 200u32, b"hello")
+        assert Http.get("https://pc/hi") is .None && Http.problem() == "not connected to Wi-Fi"
         assert Wifi.connect(1u32)
-        let .Some(page) = Http.get("http://pc/hi") else { assert false; return }
-        assert page.status == 200u32 && page.body == b"hello".to_vec()
-        let .Some(c) = Tls.open("pc", 443u32) else { assert false; return }
-        defer Tls.close(move c)
-        assert Tls.peer(c) == "192.168.0.9" && Tls.problem() == ""
-        assert !Transfer.wait() && Tls.receive(c) == .Some(Vec.new())
-        FakeTlsControl.arrive(c, b"yo")
-        assert Transfer.wait() && Tls.send(c, b"abc") && FakeTlsControl.sent(c) == b"abc".to_vec()
-        assert Tls.receive(c) == .Some(b"yo".to_vec()) && !Transfer.wait()
-        FakeTlsControl.hang_up(c)
-        assert Transfer.wait() && Tls.receive(c) is .None && Tls.problem() == ""
-        assert !Tls.send(c, b"late") && Tls.problem() != ""
-    }
-}
-
-test "TLS reports an interrupted stream after delivering the last buffered bytes" {
-    provide { FakeWifi, FakeTls } {
-        assert Wifi.connect(1u32)
-        let .Some(c) = Tls.open("pc", 443u32) else { assert false; return }
-        defer Tls.close(move c)
-        FakeTlsControl.arrive(c, b"last")
-        FakeTlsControl.cut(c)
-        assert Tls.receive(c) == .Some(b"last".to_vec()) && Tls.problem() == ""
-        assert Tls.receive(c) is .None && Tls.problem() == "TLS connection interrupted"
-    }
-}
-
-test "the TLS and transfer layers keep separate streams and one diagnostic" {
-    provide { FakeDevice } {
-        assert Wifi.connect(1u32)
-        let .Some(secure) = Tls.open("pc", 443u32) else { assert false; return }
-        defer Tls.close(move secure)
-        let .Some(plain) = Transfer.open_soon("pc", 21u32, 1u32) else { assert false; return }
+        let .Some(c) = Transfer.open_soon("pc", 21u32, 1u32) else { assert false; return }
         assert Transfer.wait() && !Transfer.wait()
-        assert Transfer.progress(plain) is .Some(p) && p.state == .Done
-        assert !Transfer.send_file(plain, "/missing", 0u32)
-        assert Transfer.problem() == "cannot open the file" && Tls.problem() == Transfer.problem()
-        FakeTransferControl.arrive(plain, b"plain")
-        assert Tls.receive(secure) == .Some(Vec.new())
-        assert Tls.send(secure, b"secret") && FakeTransferControl.sent(plain).is_empty()
-        assert Transfer.receive_file(plain, "/download", .New)
-        FakeTransferControl.hang_up(plain)
+        assert Transfer.progress(c) is .Some(p) && p.state == .Done
+        assert !Transfer.send_file(c, "/missing", 0u32)
+        assert Transfer.problem() == "cannot open the file" && Http.problem() == Transfer.problem()
+        let reply = Http.get("https://pc/hi")
+        assert reply is .Some(page) && page.status == 200u32 && page.body == b"hello".to_vec()
+        assert Transfer.problem() == "" && FakeTransferControl.active() == 1u32 && !Transfer.wait()
+        FakeTransferControl.arrive(c, b"plain")
+        assert Transfer.wait() && Transfer.receive_file(c, "/download", .New)
+        assert !Transfer.wait()
+        FakeTransferControl.hang_up(c)
         assert Transfer.wait() && Fs.read("/download") == .Some(b"plain".to_vec())
-        Transfer.close(move plain)
-        assert Tls.send(secure, b"!") && FakeTlsControl.sent(secure) == b"secret!".to_vec()
+        Transfer.close(move c)
+        assert FakeTransferControl.active() == 0u32 && !Transfer.wait()
     }
 }
 

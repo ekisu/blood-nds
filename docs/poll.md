@@ -186,7 +186,7 @@ the returned descriptor retains its mode and watches. Success removes
 every watch and puts the stream into blocking mode for the worker.
 Leave the file alone until the job finishes. Read `nds.Transfer.problem()`
 immediately after a failed start or a `.Broken` or `.Full` progress report.
-`nds.Http` and `nds.Tls` share that diagnostic.
+`nds.Http` shares that diagnostic.
 
 After completion, either close the connection or detach it. Success
 returns a nonblocking `std.os.Fd`. Register it again if needed. Failure
@@ -205,18 +205,14 @@ fn stream(move c: nds.TransferConnection) -> Option<std.os.Fd> needs { nds.Trans
 ## Waiting across services
 
 `nds.Transfer.wait()` wakes on a completed network job or activity on
-TLS connections, idle transfer streams, TCP sockets and listeners. It
+idle transfer streams, TCP sockets and listeners. It
 returns `false` to give the frame a turn. It does not consume data,
 identify a socket, or wait for local card copies. Check `progress` for
 the jobs in flight; use `std.sys.Poll` for individual sockets and tokens.
 Use `nds.Transfer.copied()` for the local copy.
 
-`nds.Tls.open` returns a separate `nds.TlsConnection`. Only `nds.Tls`
-can use it for stream I/O; close it with `nds.Tls.close(move c)`.
-TLS streams cannot be detached, polled as descriptors or used for file
-transfers. `nds.Http` handles whole HTTP and HTTPS requests.
-
-`nds.FakeDevice` simulates network jobs, TLS application bytes and
-listener activity with `nds.FakeTransferControl` and `nds.FakeTlsControl`.
-Its wait is an immediate check. The fake returns the original value on
-both attach and detach; it never owns a real descriptor.
+`nds.FakeDevice` simulates network jobs, incoming bytes and listener
+activity with `nds.FakeTransferControl`. Its wait is an immediate check.
+The fake returns the original value on both attach and detach; it never
+owns a real descriptor. A whole request through `nds.Http` uses no
+transfer slot and never signals `nds.Transfer.wait()`.

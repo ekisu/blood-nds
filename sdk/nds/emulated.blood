@@ -3,7 +3,7 @@
 /// `provide { nds.Console.Emulated } { .. }` turns on a DS of its own and turns it off at the end. Your
 /// code runs here, so the test sees its variables, and the console does what it asks, so the test
 /// also sees the screen. [[nds.Console.EmulatedControl]] plays the player. It needs `blood-nds test`,
-/// which builds the ROM. [[nds.Http]], [[nds.Tls]] and [[nds.Transfer]] use the ROM's network state.
+/// which builds the ROM. [[nds.Http]] and [[nds.Transfer]] use the ROM's network state.
 /// [[nds.Fs]] and [[nds.Storage]] share the simulated card and open slots.
 /// A call that waits for an answer takes a frame.
 namespace nds

@@ -536,7 +536,7 @@ pub enum Travel {
 
 /// Join a network saved on the console. A DS supports open and WEP networks;
 /// a DSi also supports WPA2. The game can use the link with [[nds.Sockets]]
-/// or with [[nds.Http]], [[nds.Tls]] and [[nds.Transfer]].
+/// or with [[nds.Http]] and [[nds.Transfer]].
 pub service Wifi {
     /// Wait up to `seconds` for an IPv4 or IPv6 address.
     fn connect(seconds: u32) -> bool;
@@ -566,33 +566,12 @@ pub service Http {
     fn post(url: str, body: [u8]) -> Option<Reply>;
     /// The same with headers of your own, under the rules of [[nds.Http.get_with]].
     fn post_with(url: str, headers: [Header], body: [u8]) -> Option<Reply>;
-    /// Read immediately after failure. TLS and network transfers share this diagnostic.
-    fn problem() -> str;
-}
-
-/// A verified mbedTLS connection from [[nds.Tls.open]]. Borrow it for I/O
-/// and consume it with [[nds.Tls.close]] on the same console.
-pub linear struct TlsConnection { priv id: u32 }
-
-/// The console's mbedTLS client. Requires `https = true` and a correct date.
-/// Use [[nds.Sockets]] for ordinary TCP and [[nds.Http]] for whole requests.
-pub service Tls {
-    /// Connect and verify the server certificate for `host` before returning.
-    fn open(host: str, port: u32) -> Option<TlsConnection>;
-    /// Send all bytes through TLS. Each wait for socket readiness can block for up to 15 seconds.
-    fn send(connection: TlsConnection, data: [u8]) -> bool;
-    /// Decrypted bytes, possibly empty while waiting. On `None`, [[nds.Tls.problem]]
-    /// is empty for clean EOF and describes an interrupted stream otherwise.
-    fn receive(connection: TlsConnection) -> Option<Vec<u8>>;
-    fn close(move connection: TlsConnection);
-    /// IPv4 address of the TLS peer, or empty if unavailable.
-    fn peer(connection: TlsConnection) -> str;
-    /// Read immediately after failure. HTTP and network transfers share this diagnostic.
+    /// Read immediately after failure. Network transfers share this diagnostic.
     fn problem() -> str;
 }
 
 /// A plain TCP stream owned by [[nds.Transfer]]. Close it or detach it on
-/// the same console. A TLS connection cannot become a transfer or a socket.
+/// the same console.
 pub linear struct TransferConnection { priv id: u32 }
 
 /// Local copies, background IPv4 dialing and file transfers over plain TCP.
@@ -625,9 +604,9 @@ pub service Transfer {
     fn progress(connection: TransferConnection) -> Option<Progress>;
     /// Cancel a pending dial or transfer and release the connection.
     fn close(move connection: TransferConnection);
-    /// Last network diagnostic, shared with HTTP and TLS. Local copies use [[nds.Transfer.copied]].
+    /// Last network diagnostic, shared with HTTP. Local copies use [[nds.Transfer.copied]].
     fn problem() -> str;
-    /// Wake for a completed network job or activity on TLS, TCP streams or
+    /// Wake for a completed network job or activity on idle transfer streams, TCP sockets or
     /// listeners. False gives the next frame a turn. For individual sockets use [[nds.Poll]].
     fn wait() -> bool;
 }
@@ -643,4 +622,4 @@ pub service Log {
 /// What most games use.
 pub bundle Game = { Frame, Video, Layer, Text, Sound, Audio, Save, Log }
 /// The console beyond the screen, the controls and the sound.
-pub bundle Device = { Clock, Fs, Storage, Machine, Memory, Stream, Mic, Camera, Wifi, Http, Tls, Transfer }
+pub bundle Device = { Clock, Fs, Storage, Machine, Memory, Stream, Mic, Camera, Wifi, Http, Transfer }

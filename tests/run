@@ -391,20 +391,20 @@ done
 if grep -Ei ' (nds_net_|nds_http|nds_sock_|nds_wifi_|dswifi_|wifi_|lwip_)' "$tmp/names" >&2; then
     echo "the local copy pulled networking into the ROM" >&2; exit 1
 fi
-echo "== TLS and transfer connections cannot be interchanged"
+echo "== sockets and transfer connections require explicit handoff"
 cat > game/wrong_stream.blood <<'END'
 namespace game
 
-fn invalid(c: nds.TransferConnection) -> bool needs { nds.Tls } {
-    nds.Tls.send(c, b"must not reach plain TCP")
+fn invalid(c: nds.TransferConnection) -> std.sys.SocketAddr needs { nds.SocketInfo } fails { std.sys.IoError } {
+    nds.SocketInfo.peer(c)?
 }
 END
 must_fail "type_mismatch" blood check --offline
 cat > game/wrong_stream.blood <<'END'
 namespace game
 
-fn invalid(c: nds.TlsConnection) -> bool needs { nds.Transfer } {
-    nds.Transfer.send_file(c, "/test", 0u32)
+fn invalid(fd: std.os.Fd) -> bool needs { nds.Transfer } {
+    nds.Transfer.send_file(fd, "/test", 0u32)
 }
 END
 must_fail "type_mismatch" blood check --offline
