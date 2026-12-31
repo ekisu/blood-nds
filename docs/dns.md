@@ -1,6 +1,6 @@
 # DNS on Nintendo DS
 
-`nds.Dns` provides Blood 0.0.26's `std.sys.Dns`. Add it alongside `nds.Console`
+`nds.Dns` provides Blood 0.0.28's `std.sys.Dns`. Add it alongside `nds.Console`
 when a game needs to turn a host name into IP addresses. Provide the layer in
 `main` and request `std.sys.Dns` in helpers. The following example works
 offline. To look up `"example.com"` instead, first join Wi-Fi with

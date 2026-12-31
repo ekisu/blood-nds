@@ -6,8 +6,8 @@
   outputs = { self, nixpkgs }:
     let
       systems = {
-        x86_64-linux = { asset = "linux-x86_64"; sha256 = "48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6"; };
-        aarch64-linux = { asset = "linux-arm64"; sha256 = "5dfb7513c951b806aa32caf6c2bfedefd07e509571634624f5f27062ad219870"; };
+        x86_64-linux = { asset = "linux-x86_64"; sha256 = "6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b"; };
+        aarch64-linux = { asset = "linux-arm64"; sha256 = "657610f36a2c0b04148a651f2f1308f58ef304e11f2991a4b7e0ad2207db1bce"; };
       };
       each = f: builtins.mapAttrs (system: release: f nixpkgs.legacyPackages.${system} system release) systems;
     in
@@ -16,7 +16,7 @@
         # Must match BLOOD_VERSION in tools/build/toolchain.blood: tools/llvm/rewrite.blood depends on this compiler's output.
         blood = pkgs.stdenvNoCC.mkDerivation rec {
           pname = "blood";
-          version = "0.0.26";
+          version = "0.0.28";
           src = pkgs.fetchurl {
             url = "https://github.com/anomalyco/blood/releases/download/v${version}/blood-${version}-${release.asset}.tar.gz";
             inherit (release) sha256;
@@ -105,7 +105,7 @@
             mv "$BLOOD_PKG_CACHE" "$out"
           '';
           outputHashMode = "recursive";
-          outputHash = "sha256-VeXv4hDg2bl9ohWT9yvOjD3vhZUKm0vkAYoiicBpc1o=";
+          outputHash = "sha256-JFLa6nhvLfiEXTfBWXEJneb2uMtZugDue4xpwiGHFqA=";
         };
 
         blood-nds = pkgs.stdenvNoCC.mkDerivation {
