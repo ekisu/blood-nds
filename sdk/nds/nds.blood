@@ -415,13 +415,6 @@ pub service Files {
     /// does not go inside itself.
     fn rename(from: str, to: str) -> bool;
     fn set_changed(path: str, time: Time) -> bool;
-    /// Copy a file while the program does other things. It says no when `to` exists or another copy
-    /// is going. Ask [[nds.Files.copied]] when it is done, and leave both files alone until then.
-    fn copy(from: str, to: str) -> bool;
-    /// How the last copy is doing.
-    fn copied() -> Option<Progress>;
-    /// End the copy that is going. What it wrote so far stays at `to`.
-    fn stop_copy();
     /// The free bytes of the card. Some cards have to be counted first, for up to a few seconds and in
     /// the background: ask again while the answer is nothing.
     fn room() -> Option<u64>;
@@ -510,7 +503,7 @@ priv fn header_lines(headers: [Header]) -> str {
     lines
 }
 
-/// Where [[nds.Net.receive_file]] puts what arrives.
+/// Where [[nds.Transfer.receive_file]] puts what arrives.
 @derive(Copy, Eq)
 pub enum Place {
     /// In a new file, over the one that was there.
@@ -535,7 +528,7 @@ pub enum Travel {
 
 /// Join a network saved on the console. A DS supports open and WEP networks;
 /// a DSi also supports WPA2. The game can use the link with [[nds.Sockets]]
-/// or the HTTP, TLS and transfer operations in [[nds.Net]].
+/// or with [[nds.Http]], [[nds.Tls]] and [[nds.Transfer]].
 pub service Wifi {
     /// Wait up to `seconds` for an IPv4 or IPv6 address.
     fn connect(seconds: u32) -> bool;
@@ -551,61 +544,83 @@ pub service Wifi {
     fn address() -> str;
 }
 
-/// Built-in HTTP, TCP and background transfers. Use [[nds.Wifi]] to join
-/// Wi-Fi. HTTPS and [[nds.Net.open_secure]] need `https = true` in the
-/// game's `nds.toml` and the right date on the console.
-pub service Net {
+/// Whole HTTP requests. Enable `https = true` and set the console date for HTTPS.
+pub service Http {
     /// Fetch an `http://` or `https://` address. Waits for the whole answer; redirects are not
-    /// followed. On `.None`, [[nds.Net.problem]] says why.
+    /// followed. On `.None`, [[nds.Http.problem]] says why.
     fn get(url: str) -> Option<Reply>;
     /// The same with headers of your own. A `User-Agent` replaces `blood-nds`. The answer is `.None`, and
     /// nothing is sent, when one has a line break or another control character, or a name that is empty, has
     /// spaces or a colon, or is one the console fills in: `Host`, `Connection`, `Content-Length` and
     /// `Transfer-Encoding`.
     fn get_with(url: str, headers: [Header]) -> Option<Reply>;
-    /// Send `body`. It goes without a `Content-Type`, which many servers want: see [[nds.Net.post_with]].
+    /// Send `body`. It goes without a `Content-Type`, which many servers want: see [[nds.Http.post_with]].
     fn post(url: str, body: [u8]) -> Option<Reply>;
-    /// The same with headers of your own, under the rules of [[nds.Net.get_with]].
+    /// The same with headers of your own, under the rules of [[nds.Http.get_with]].
     fn post_with(url: str, headers: [Header], body: [u8]) -> Option<Reply>;
-    /// Open a TCP connection. Up to 7 at once, or 19 with `dsi = true`.
-    fn open(host: str, port: u32) -> Option<u32>;
-    /// The same through TLS, once the host has proved who it is.
-    fn open_secure(host: str, port: u32) -> Option<u32>;
-    /// Open a TCP connection while the program does other things, for up to `seconds` and the time to
-    /// find the host's address. [[nds.Net.progress]] says when it is `Done`; until then, the
-    /// connection can only be closed.
-    fn open_soon(host: str, port: u32, seconds: u32) -> Option<u32>;
-    /// Why the last `get`, `post` or `open` failed, or what [[nds.Net.progress]] last called
-    /// `Broken` or `Full`, in English; empty when it worked.
+    /// Read immediately after failure. TLS and network transfers share this diagnostic.
     fn problem() -> str;
-    /// Send all of it. It waits while the other side takes no more, for up to 10 seconds each time.
-    fn send(connection: u32, data: [u8]) -> bool;
-    /// Send what the network takes now, without waiting: how many bytes, maybe 0; `.None` once the
-    /// connection is gone. Keep the rest for a later frame. Through TLS it is [[nds.Net.send]].
-    fn send_some(connection: u32, data: [u8]) -> Option<u32>;
-    /// What has arrived, maybe nothing yet; `.None` once the other side has closed.
-    fn receive(connection: u32) -> Option<Vec<u8>>;
-    fn close(connection: u32);
-    /// Accept connections on `port`. Up to 4 ports at once, or 8 with `dsi = true`.
-    fn listen(port: u32) -> bool;
-    fn stop_listening(port: u32);
-    /// The next waiting connection, on any port.
-    fn accept() -> Option<u32>;
-    /// The next one on `port`.
-    fn accept_from(port: u32) -> Option<u32>;
-    /// The address of the other side.
-    fn peer(connection: u32) -> str;
-    /// Send a file of [[nds.Files]] from byte `start` on while the program does other things: the
-    /// fastest way. Ask [[nds.Net.progress]] when it is done, and leave the connection and the file
-    /// alone until then; closing the connection stops it. Not through TLS.
-    fn send_file(connection: u32, path: str, start: u32) -> bool;
-    /// The same the other way: all that arrives until the other side closes goes to the file. Once
-    /// [[nds.Net.close]] returns, nothing more is written.
-    fn receive_file(connection: u32, path: str, place: Place) -> bool;
-    /// How the connection's last file is doing, or its opening.
-    fn progress(connection: u32) -> Option<Progress>;
-    /// Rest until something arrives, someone knocks or a file is done, and return true; or until
-    /// just before the next frame, and return false. For answering at once between two frames.
+}
+
+/// A verified mbedTLS connection from [[nds.Tls.open]]. Borrow it for I/O
+/// and consume it with [[nds.Tls.close]] on the same console.
+pub linear struct TlsConnection { priv id: u32 }
+
+/// The console's mbedTLS client. Requires `https = true` and a correct date.
+/// Use [[nds.Sockets]] for ordinary TCP and [[nds.Http]] for whole requests.
+pub service Tls {
+    /// Connect and verify the server certificate for `host` before returning.
+    fn open(host: str, port: u32) -> Option<TlsConnection>;
+    /// Send all bytes through TLS. Each wait for socket readiness can block for up to 15 seconds.
+    fn send(connection: TlsConnection, data: [u8]) -> bool;
+    /// Decrypted bytes, possibly empty while waiting. On `None`, [[nds.Tls.problem]]
+    /// is empty for clean EOF and describes an interrupted stream otherwise.
+    fn receive(connection: TlsConnection) -> Option<Vec<u8>>;
+    fn close(move connection: TlsConnection);
+    /// IPv4 address of the TLS peer, or empty if unavailable.
+    fn peer(connection: TlsConnection) -> str;
+    /// Read immediately after failure. HTTP and network transfers share this diagnostic.
+    fn problem() -> str;
+}
+
+/// A plain TCP stream owned by [[nds.Transfer]]. Close it or detach it on
+/// the same console. A TLS connection cannot become a transfer or a socket.
+pub linear struct TransferConnection { priv id: u32 }
+
+/// Local copies, background IPv4 dialing and file transfers over plain TCP.
+/// Use [[nds.Sockets]] and [[nds.SocketInfo]] for ordinary stream I/O and peer addresses.
+pub service Transfer {
+    /// Copy a file while the program does other things. Fails if `to` exists or another copy
+    /// is running. Leave both files alone until [[nds.Transfer.copied]] reports completion.
+    fn copy(from: str, to: str) -> bool;
+    /// Progress of the last local copy, or nothing before the first one.
+    fn copied() -> Option<Progress>;
+    /// Stop the local copy. What it wrote so far stays at `to`.
+    fn stop_copy();
+    /// Move a connected TCP stream from [[nds.Sockets]] into the transfer table.
+    /// Success drops its Poll registrations. Failure gives back the original fd.
+    /// Use only descriptors from this console. FakeDevice always returns the fd.
+    fn attach_socket(move fd: std.os.Fd) -> Result<TransferConnection, std.os.Fd>;
+    /// Return a nonblocking stream to [[nds.Sockets]]. On failure (for example
+    /// while busy), read [[nds.Transfer.problem]] and retry or close the returned connection.
+    fn detach_socket(move connection: TransferConnection) -> Result<std.os.Fd, TransferConnection>;
+    /// Resolve an IPv4 host and connect in the background. The timeout starts
+    /// after DNS lookup. Wait for `Done` before starting a file or detaching.
+    fn open_soon(host: str, port: u32, seconds: u32) -> Option<TransferConnection>;
+    /// Send a file from byte `start` on. Leave the file alone while the job is moving.
+    fn send_file(connection: TransferConnection, path: str, start: u32) -> bool;
+    /// Write incoming bytes until the peer closes. Closing the connection stops
+    /// writes before returning and keeps the prefix already on the card.
+    fn receive_file(connection: TransferConnection, path: str, place: Place) -> bool;
+    /// Progress of the last file or opening. On `Broken` or `Full` read
+    /// [[nds.Transfer.problem]] before starting another operation.
+    fn progress(connection: TransferConnection) -> Option<Progress>;
+    /// Cancel a pending dial or transfer and release the connection.
+    fn close(move connection: TransferConnection);
+    /// Last network diagnostic, shared with HTTP and TLS. Local copies use [[nds.Transfer.copied]].
+    fn problem() -> str;
+    /// Wake for a completed network job or activity on TLS, TCP streams or
+    /// listeners. False gives the next frame a turn. For individual sockets use [[nds.Poll]].
     fn wait() -> bool;
 }
 
@@ -620,4 +635,4 @@ pub service Log {
 /// What most games use.
 pub bundle Game = { Frame, Video, Layer, Text, Sound, Audio, Save, Log }
 /// The console beyond the screen, the controls and the sound.
-pub bundle Device = { Clock, Files, Machine, Memory, Stream, Mic, Camera, Wifi, Net }
+pub bundle Device = { Clock, Files, Machine, Memory, Stream, Mic, Camera, Wifi, Http, Tls, Transfer }

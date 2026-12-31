@@ -25,3 +25,20 @@ test "IPv4 has no scope and unknown sender families are rejected" {
     bytes[0] = 5u8
     assert (try packet_source(bytes)) is .Err(_)
 }
+
+test "fake TCP peers keep the scope and port and leave ownership with the caller" {
+    let peer = std.sys.SocketAddr.V6 {
+        ip: std.sys.Ipv6Addr { hi: 0xfe80000000000000u64, lo: 2u64 }, port: 4321u16, scope_id: 3u32,
+    }
+    let peers: Map<i32, std.sys.SocketAddr> = Map.new()
+    peers.insert(7i32, peer)
+    provide { FakeSocketInfo(move peers) } {
+        let stream = std.os.from_raw(7i32)
+        defer { let _ = std.os.into_raw(move stream) }
+        let missing = std.os.from_raw(8i32)
+        defer { let _ = std.os.into_raw(move missing) }
+        assert SocketInfo.peer(stream)? == peer
+        assert (try SocketInfo.peer(missing)) is .Err(_)
+        assert stream.borrow().raw_fd() == 7i32 && missing.borrow().raw_fd() == 8i32
+    }
+}

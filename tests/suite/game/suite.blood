@@ -468,10 +468,10 @@ priv fn storage() needs { nds.Game, nds.Device, Tally } {
     check("free space", free > 0)
     check("count", nds.Files.count("/").to_u64() == nds.Files.list("/").len())
     pieces_of_folders()
-    let copying = nds.Files.copy("/blood-suite/big.bin", "/blood-suite/twin.bin")
+    let copying = nds.Transfer.copy("/blood-suite/big.bin", "/blood-suite/twin.bin")
     let frames = 0u32
-    while frames < 600u32 && nds.Files.copied() is .Some(p) && p.state == .Moving { let _ = nds.Frame.next(); frames += 1u32 }
-    check("copy in the background", copying && nds.Files.copied() is .Some(p) && p.state == .Done && nds.Files.read("/blood-suite/twin.bin") == .Some(big.clone()) && nds.Files.remove("/blood-suite/twin.bin"))
+    while frames < 600u32 && nds.Transfer.copied() is .Some(p) && p.state == .Moving { let _ = nds.Frame.next(); frames += 1u32 }
+    check("copy in the background", copying && nds.Transfer.copied() is .Some(p) && p.state == .Done && nds.Files.read("/blood-suite/twin.bin") == .Some(big.clone()) && nds.Files.remove("/blood-suite/twin.bin"))
     nds.Log.line("frames copying $frames")
     check("remove", nds.Files.remove("/blood-suite/a.txt") && nds.Files.remove("/blood-suite/big.bin") && nds.Files.remove("/blood-suite"))
     check("save", nds.Save.write(b"kept") && nds.Save.read() == b"kept".to_vec())
@@ -500,23 +500,23 @@ priv fn cameras() needs { nds.Game, nds.Canvas, nds.Camera, Tally } {
     nds.Canvas.close()
 }
 
-priv fn fetch(url: str) -> u32 needs { nds.Game, nds.Device } {
+priv fn fetch(url: str) -> u32 needs { nds.Clock, nds.Http, nds.Log } {
     let start = nds.Clock.micros()
-    let status = match nds.Net.get(url) { .Some(r) => r.status, .None => 0u32 }
-    nds.Log.line("us ${nds.Clock.micros() - start} $url $status ${nds.Net.problem()}")
+    let status = match nds.Http.get(url) { .Some(r) => r.status, .None => 0u32 }
+    nds.Log.line("us ${nds.Clock.micros() - start} $url $status ${nds.Http.problem()}")
     status
 }
-priv fn refuses(url: str, why: str) needs { nds.Game, nds.Device, Tally } {
+priv fn refuses(url: str, why: str) needs { nds.Clock, nds.Http, nds.Log, Tally } {
     // badssl.com often leaves a connection waiting; that says nothing about its certificate.
     for _ in 0u32..4u32 {
         let status = fetch(url)
-        let silent = nds.Net.problem() == "no answer in time" || nds.Net.problem() == "the host does not answer"
-        if status != 0u32 || !silent { check("refuses $url", status == 0u32 && nds.Net.problem().starts_with(why)); return }
+        let silent = nds.Http.problem() == "no answer in time" || nds.Http.problem() == "the host does not answer"
+        if status != 0u32 || !silent { check("refuses $url", status == 0u32 && nds.Http.problem().starts_with(why)); return }
     }
     nds.Log.line("skipped $url: it never answered")
 }
 
-priv fn secure() needs { nds.Game, nds.Device, Tally } {
+priv fn secure() needs { nds.Frame, nds.Clock, nds.Http, nds.Tls, nds.Log, Tally } {
     if nds.Clock.now().year < 2026u32 {
         refuses("https://example.com/", "set the console's date")
         return
@@ -528,18 +528,19 @@ priv fn secure() needs { nds.Game, nds.Device, Tally } {
     refuses("https://wrong.host.badssl.com/", "certificate is for another host")
     refuses("https://self-signed.badssl.com/", "certificate not trusted")
     refuses("https://untrusted-root.badssl.com/", "certificate not trusted")
-    match nds.Net.open_secure("example.com", 443u32) {
+    match nds.Tls.open("example.com", 443u32) {
         .Some(c) => {
-            let _ = nds.Net.send(c, b"HEAD / HTTP/1.0\r\nHost: example.com\r\n\r\n")
+            check("TLS peer", nds.Tls.peer(c) != "")
+            let sent = nds.Tls.send(c, b"HEAD / HTTP/1.0\r\nHost: example.com\r\n\r\n")
             let got = 0u64
             for _ in 0u32..600u32 {
-                match nds.Net.receive(c) { .Some(part) => { got += part.len() }, .None => { break } }
+                match nds.Tls.receive(c) { .Some(part) => { got += part.len() }, .None => { break } }
                 let _ = nds.Frame.next()
             }
-            nds.Net.close(c)
-            check("tcp through tls", got > 12)
+            nds.Tls.close(move c)
+            check("tcp through tls", sent && got > 12)
         }
-        .None => check("tcp through tls", false),
+        .None => { nds.Log.line(nds.Tls.problem()); check("tcp through tls", false) },
     }
 }
 
@@ -571,8 +572,53 @@ priv fn tcp6() -> bool needs { std.sys.Net } fails { std.sys.IoError } {
     }
 }
 
+// Exercise both ownership changes before reading a byte. A failed detach
+// returns a connection that still needs to be closed.
+priv fn head(move dial: nds.TransferConnection) -> bool needs { nds.Frame, nds.SocketInfo, nds.Transfer, std.sys.Net } fails { std.sys.IoError } {
+    let first = nds.Transfer.detach_socket(move dial)
+    let fd = match move first {
+        .Ok(value) => value,
+        .Err(back) => { nds.Transfer.close(move back); return false },
+    }
+    let result = nds.Transfer.attach_socket(move fd)
+    let c = match move result {
+        .Ok(value) => value,
+        .Err(back) => { std.sys.Net.close_quiet(move back); return false },
+    }
+    let second = nds.Transfer.detach_socket(move c)
+    let stream = match move second {
+        .Ok(value) => value,
+        .Err(back) => { nds.Transfer.close(move back); return false },
+    }
+    defer std.sys.Net.close_quiet(move stream)
+    let peer = nds.SocketInfo.peer(stream)?
+    if peer.port() != 80u16 { return false }
+    let request = std.bytes.Bytes.with_capacity(64u64)
+    request.push_bytes(b"HEAD / HTTP/1.0\r\nHost: example.com\r\n\r\n")
+    let sent = 0u64
+    let reply = std.bytes.Bytes.with_capacity(5u64)
+    for _ in 0u32..600u32 {
+        if sent < request.len() {
+            match try std.sys.Net.send_from(stream, request, sent) {
+                .Ok(n) => { sent += n },
+                .Err(e) => { if !(e.kind is .WouldBlock) { return false } },
+            }
+        } else {
+            match try std.sys.Net.recv_upto(stream, mut reply, 5u64 - reply.len()) {
+                .Ok(n) => {
+                    if n == 0u64 { return false }
+                    if reply.len() == 5u64 { return reply.view_of() == b"HTTP/" }
+                },
+                .Err(e) => { if !(e.kind is .WouldBlock) { return false } },
+            }
+        }
+        let _ = nds.Frame.next()
+    }
+    false
+}
+
 @inline(never)
-priv fn network() needs { nds.Game, nds.Device, Tally, std.sys.Net } {
+priv fn network() needs { nds.Game, nds.Device, Tally, std.sys.Net, nds.SocketInfo } {
     let start = nds.Clock.micros()
     let on = nds.Wifi.connect(50u32)
     check("wifi", on)
@@ -580,34 +626,27 @@ priv fn network() needs { nds.Game, nds.Device, Tally, std.sys.Net } {
     if !on { return }
     check("udp", udp() ?? false)
     check("tcp6", tcp6() ?? false)
-    match nds.Net.get("http://example.com/") {
+    match nds.Http.get("http://example.com/") {
         .Some(r) => { check("http", r.status == 200u32 && r.body.len() > 100); nds.Log.line("body ${r.body.len()}") }
         .None => check("http", false),
     }
     // This page answers with the headers it got.
-    match nds.Net.post_with("http://postman-echo.com/post", [nds.Header { name: "Content-Type", value: "application/json" }, nds.Header { name: "User-Agent", value: "suite/1" }], b"{\"a\":7}") {
+    match nds.Http.post_with("http://postman-echo.com/post", [nds.Header { name: "Content-Type", value: "application/json" }, nds.Header { name: "User-Agent", value: "suite/1" }], b"{\"a\":7}") {
         .Some(r) => {
             let said = std.text.from_utf8_lossy(r.body)
             check("http headers", r.status == 200u32 && said.contains("application/json") && said.contains("suite/1") && !said.contains("blood-nds"))
         }
         .None => check("http headers", false),
     }
-    check("http refuses a line break", nds.Net.get_with("http://example.com/", [nds.Header { name: "X", value: "a\r\nY: b" }]) is .None && nds.Net.problem().starts_with("a header"))
-    check("http missing host", nds.Net.get("http://nothing.invalid/") is .None)
+    check("http refuses a line break", nds.Http.get_with("http://example.com/", [nds.Header { name: "X", value: "a\r\nY: b" }]) is .None && nds.Http.problem().starts_with("a header"))
+    check("http missing host", nds.Http.get("http://nothing.invalid/") is .None)
     secure()
-    match nds.Net.open_soon("example.com", 80u32, 10u32) {
+    match nds.Transfer.open_soon("example.com", 80u32, 10u32) {
         .Some(c) => {
             let waited = 0u32
-            while waited < 1200u32 && nds.Net.progress(c) is .Some(p) && p.state == .Moving { let _ = nds.Frame.next(); waited += 1u32 }
-            check("opens in the background", waited > 0u32 && nds.Net.progress(c) is .Some(p) && p.state == .Done)
-            let _ = nds.Net.send_some(c, b"HEAD / HTTP/1.0\r\nHost: example.com\r\n\r\n")
-            let got: Vec<u8> = Vec.new()
-            for _ in 0u32..600u32 {
-                match nds.Net.receive(c) { .Some(part) => { for b in part { got.push(b) } }, .None => { break } }
-                let _ = nds.Frame.next()
-            }
-            nds.Net.close(c)
-            check("tcp", got.len() > 12 && got[0..5].to_vec() == b"HTTP/".to_vec())
+            while waited < 1200u32 && nds.Transfer.progress(c) is .Some(p) && p.state == .Moving { let _ = nds.Frame.next(); waited += 1u32 }
+            check("opens in the background", waited > 0u32 && nds.Transfer.progress(c) is .Some(p) && p.state == .Done)
+            check("tcp", head(move c) ?? false)
         }
         .None => check("tcp", false),
     }

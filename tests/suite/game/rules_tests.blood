@@ -53,23 +53,48 @@ priv fn rules_of_files() needs { nds.Files } {
     assert nds.Files.read("/c.txt") == .Some(b"hello".to_vec()) && nds.Files.read("/moved/b.txt") == .Some(b"x".to_vec())
     assert nds.Files.remove("/c.txt") && nds.Files.remove("/moved/b.txt") && !nds.Files.make_folder("/moved") && nds.Files.remove("/moved")
     assert nds.Files.about("/moved") is .None
+}
 
+priv fn rules_of_copying() needs { nds.Files, nds.Transfer } {
     // More than one piece of the background copy, and not a whole number of them
     let long: Vec<u8> = Vec.new()
     for i in 0u32..150001u32 { long.push((i % 251u32).to_u8()) }
-    assert nds.Files.write("/long", long) && !nds.Files.copy("/none", "/twin") && nds.Files.copied() is .None
-    assert nds.Files.copy("/long", "/twin") && !nds.Files.copy("/long", "/third")
-    let now = nds.Files.copied()
+    assert nds.Files.write("/long", long) && !nds.Transfer.copy("/none", "/twin") && nds.Transfer.copied() is .None
+    assert nds.Transfer.copy("/long", "/twin") && !nds.Transfer.copy("/long", "/third")
+    let now = nds.Transfer.copied()
     for _ in 0..100000 {
         if now is .Some(p) { if p.state != .Moving { break } }
-        now = nds.Files.copied()
+        now = nds.Transfer.copied()
     }
     assert now == .Some(nds.Progress { bytes: 150001u32, state: .Done }) && nds.Files.read("/twin") == .Some(long)
-    assert !nds.Files.copy("/long", "/twin") && nds.Files.copy("/long", "/third")
-    nds.Files.stop_copy()
-    let .Some(end) = nds.Files.copied() else { assert false; return }
+    assert !nds.Transfer.copy("/long", "/twin") && nds.Transfer.copy("/long", "/third")
+    nds.Transfer.stop_copy()
+    let .Some(end) = nds.Transfer.copied() else { assert false; return }
     assert end.state == .Broken && end.bytes < 150001u32
     for f in ["/long", "/twin", "/third"] { assert nds.Files.remove(f) }
+}
+
+priv fn offline_transfer() needs { nds.Transfer } {
+    let .Some(c) = nds.Transfer.open_soon("example.com", 80u32, 1u32) else {
+        assert nds.Transfer.problem() == "not connected to Wi-Fi"
+        return
+    }
+    nds.Transfer.close(move c)
+    assert false
+}
+
+priv fn offline_tls() needs { nds.Tls } {
+    let .Some(c) = nds.Tls.open("example.com", 443u32) else {
+        assert nds.Tls.problem() == "not connected to Wi-Fi"
+        return
+    }
+    nds.Tls.close(move c)
+    assert false
+}
+
+priv fn offline_http() needs { nds.Http } {
+    assert nds.Http.get("http://example.com/") is .None
+    assert nds.Http.problem() == "not connected to Wi-Fi"
 }
 
 priv fn rules_of_tiles() needs { nds.Layer } {
@@ -155,6 +180,10 @@ test "the fake console keeps the rules" {
             rules_of_input(first, nds.Frame.next())
             rules_of_saves()
             rules_of_files()
+            rules_of_copying()
+            offline_transfer()
+            offline_tls()
+            offline_http()
             rules_of_open_files()
             rules_of_pasting()
             rules_of_tiles()
@@ -170,6 +199,10 @@ test "an emulated DS keeps the rules" {
         rules_of_input(first, nds.Frame.next())
         rules_of_saves()
         rules_of_files()
+        rules_of_copying()
+        offline_transfer()
+        offline_tls()
+        offline_http()
         rules_of_open_files()
         rules_of_pasting()
         rules_of_tiles()
