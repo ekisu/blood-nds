@@ -23,11 +23,14 @@ stdenv.mkDerivation {
   postUnpack = ''
     mkdir -p "$sourceRoot/fatfs"
     tar -xf ${fatfs} --strip-components=1 -C "$sourceRoot/fatfs"
+    # The upstream FatFs configuration and disk adapter use CRLF.
+    sed -i 's/\r$//' "$sourceRoot"/source/arm9/libc/fatfs/{ffconf.h,diskio.c}
   '';
 
   patches = [
     ./patches/libnds-sd.patch
     ./patches/libnds-tmio.patch
+    ./patches/libnds-fatfs.patch
   ];
   patchFlags = [ "-p1" "--fuzz=0" ];
 
@@ -39,19 +42,24 @@ stdenv.mkDerivation {
   doCheck = true;
   checkPhase = ''
     runHook preCheck
-    # Match the installed SDK's public interface, including FatFs symbol renaming.
+    # Only the private ARM9 replacement entry point may differ from the SDK.
     nm=$WONDERFUL_TOOLCHAIN/toolchain/gcc-arm-none-eabi/bin/arm-none-eabi-nm
     exports() { "$nm" -g --defined-only "$1" | awk 'NF == 3 {print $2, $3}' | LC_ALL=C sort; }
     diff -r "$BLOCKSDS/libs/libnds/include" include
     for archive in lib/libnds{7,9}{,d}.a; do
       test -s "$archive"
       exports "$BLOCKSDS/libs/libnds/$archive" > expected
+      if [[ $archive == lib/libnds9*.a ]]; then
+        echo 'T nds_fat_replace' >> expected
+        LC_ALL=C sort -o expected expected
+      fi
       exports "$archive" > actual
       test -s expected
       diff -u expected actual
     done
     bash ${../tests/sd-read} "$PWD/source/arm9/storage/sdmmc.c"
     bash ${../tests/tmio} "$PWD/source/arm7/tmio.twl.c"
+    bash ${../tests/fatfs} "$PWD" ${../tests/fatfs.c}
     runHook postCheck
   '';
 

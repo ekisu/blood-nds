@@ -1,0 +1,366 @@
+--- a/fatfs/source/ff.c
++++ b/fatfs/source/ff.c
+@@ -19,6 +19,7 @@
+ /----------------------------------------------------------------------------*/
+
+
++#include <errno.h>
+ #include <string.h>
+ #include "ff.h"			/* Basic definitions and declarations of API */
+ #include "diskio.h"		/* Declarations of MAI */
+@@ -1134 +1135,4 @@ static FRESULT sync_window (	/* Returns FR_OK or FR_DISK_ERR */
+-				if (fs->n_fats == 2) disk_write(fs->pdrv, fs->win, fs->winsect + fs->fsize, 1);	/* Reflect it to 2nd FAT if needed */
++				if (fs->n_fats == 2 && disk_write(fs->pdrv, fs->win, fs->winsect + fs->fsize, 1) != RES_OK) {
++					fs->wflag = 1;
++					return FR_DISK_ERR;
++				}	/* Reflect it to 2nd FAT if needed */
+@@ -1199 +1203,4 @@ static FRESULT sync_fs (	/* Returns FR_OK or FR_DISK_ERR */
+-				disk_write(fs->pdrv, fs->win, fs->winsect = fs->volbase + 1, 1);	/* Write it into the FSInfo sector (Next to VBR) */
++				if (disk_write(fs->pdrv, fs->win, fs->winsect = fs->volbase + 1, 1) != RES_OK) {
++					fs->fsi_flag = 1;
++					return FR_DISK_ERR;
++				}	/* Write it into the FSInfo sector (Next to VBR) */
+@@ -1840 +1847 @@ static FRESULT dir_sdi (	/* FR_OK(0):succeeded, !=0:error */
+-static FRESULT dir_next (	/* FR_OK(0):succeeded, FR_NO_FILE:End of table, FR_DENIED:Could not stretch */
++static FRESULT dir_next (	/* FR_OK(0):succeeded, FR_NO_FILE:End of table, FR_NO_SPACE:Could not stretch */
+@@ -1872 +1879 @@ static FRESULT dir_next (	/* FR_OK(0):succeeded, FR_NO_FILE:End of table, FR_DEN
+-					if (clst == 0) return FR_DENIED;			/* No free cluster */
++					if (clst == 0) return FR_NO_SPACE;			/* No free cluster */
+@@ -1930 +1937 @@ static FRESULT dir_alloc (	/* FR_OK(0):succeeded, !=0:error */
+-	if (res == FR_NO_FILE) res = FR_DENIED;	/* No directory entry to allocate */
++	if (res == FR_NO_FILE) res = FR_NO_SPACE;	/* No directory entry to allocate */
+@@ -2581 +2588 @@ static FRESULT dir_find (	/* FR_OK(0):succeeded, !=0:error */
+-static FRESULT dir_register (	/* FR_OK:succeeded, FR_DENIED:no free entry or too many SFN collision, FR_DISK_ERR:disk error */
++static FRESULT dir_register (	/* FR_OK:succeeded, FR_NO_SPACE:no free entry, FR_DENIED:too many SFN collisions, FR_DISK_ERR:disk error */
+@@ -3290 +3297 @@ static FRESULT follow_path (	/* FR_OK(0): successful, !=0: error code */
+-				res = FR_NO_PATH; break;	/* It is not a sub-directory and cannot follow the path */
++				res = FR_NOT_DIR; break;	/* It is not a sub-directory and cannot follow the path */
+@@ -3578,0 +3586 @@ static FRESULT mount_volume (	/* FR_OK(0): successful, !=0: an error occurred */
++	if (fs->blocked) return FR_DISK_ERR;
+@@ -3813 +3821,4 @@ static FRESULT validate (	/* Returns FR_OK or FR_INVALID_OBJECT */
+-			if (!(disk_status(obj->fs->pdrv) & STA_NOINIT)) { /* Test if the hosting physical drive is kept initialized */
++			if (obj->fs->blocked) {
++				unlock_volume(obj->fs, FR_OK);
++				res = FR_DISK_ERR;
++			} else if (!(disk_status(obj->fs->pdrv) & STA_NOINIT)) { /* Test if the hosting physical drive is kept initialized */
+@@ -3888,0 +3900 @@ FRESULT f_mount (
++		fs->blocked = 0;		/* Explicit remount after a failed replacement */
+@@ -3934,0 +3947,3 @@ FRESULT f_open (
++			else if (mode & FA_CREATE_NEW) {
++				res = FR_EXIST;	/* Exclusive create never opens an existing file */
++			}
+@@ -4465,2 +4480,3 @@ FRESULT f_close (
+-	res = f_sync(fp);					/* Flush cached data */
+-	if (res == FR_OK)
++	/* libnds always frees FIL on close, including when sync fails. Release
++	   the share entry in that case too, preserving the original error. */
++	FRESULT flushed = f_sync(fp);
+@@ -4481,0 +4498,3 @@ FRESULT f_close (
++#if !FF_FS_READONLY
++	if (flushed != FR_OK) return flushed;
++#endif
+@@ -5136,3 +5155,9 @@ FRESULT f_getfree (
+-        if (path == NULL) fs = *fatfs;
+-        if (path == NULL || (res = mount_volume(&path, &fs, 0)) == FR_OK) {
+-#else
++	/* fstatvfs supplies a volume instead of a path. Take the same lock and
++	   check its state before scanning the FAT or flushing a dirty window. */
++	TCHAR drive[] = "0:";
++	if (!path) {
++		if (!*fatfs) return FR_INVALID_OBJECT;
++		drive[0] += (*fatfs)->ldrv;
++		path = drive;
++	}
++#endif
+@@ -5140 +5164,0 @@ FRESULT f_getfree (
+-
+@@ -5142 +5165,0 @@ FRESULT f_getfree (
+-#endif
+@@ -5386 +5409 @@ FRESULT f_mkdir (
+-			if (dcl == 0) res = FR_DENIED;		/* No space to allocate a new cluster? */
++			if (dcl == 0) res = FR_NO_SPACE;		/* No space to allocate a new cluster? */
+@@ -5440,6 +5463,133 @@ FRESULT f_mkdir (
+
+
+
++/* Private libnds operation for regular files. The public f_rename below
++   retains its no-overwrite behavior. Requires the pinned FAT12/16/32 build. */
++#if FF_FS_EXFAT || !FF_FS_LOCK || !FF_FS_REENTRANT
++#error nds_fat_replace requires FAT, file sharing checks and volume locks
++#endif
++
++static FRESULT replaceable (DIR* dp)
++{
++	if ((dp->fn[NSFLAG] & (NS_DOT | NS_NONAME)) || (dp->obj.attr & AM_DIR)) return FR_IS_DIR;
++	if (dp->obj.attr & AM_RDO) return FR_DENIED;
++	return chk_share(dp, 2);
++}
++
++
++/* Intersecting FAT chains have the same last cluster. Bound the walk even
++   on damaged media. A cross-link can survive an interrupted earlier move. */
++static FRESULT chain_tail (FFOBJID* obj, DWORD cl, DWORD* tail)
++{
++	FATFS *fs = obj->fs;
++	DWORD left = fs->n_fatent - 2;
++
++	while (left-- && cl >= 2 && cl < fs->n_fatent) {
++		*tail = cl;
++		cl = get_fat(obj, cl);
++		if (cl == 0xFFFFFFFF) return FR_DISK_ERR;
++		if (cl >= fs->n_fatent) return FR_OK;
++	}
++	return FR_DISK_ERR;
++}
++
++
++static FRESULT replace_locked (FATFS* fs, const TCHAR* from, const TCHAR* to)
++{
++	DIR src, dst;
++	BYTE entry[SZDIRE];
++	DWORD old = 0, incoming, a = 0, b = 0;
++	FRESULT res;
++
++	src.obj.fs = dst.obj.fs = fs;
++	res = follow_path(&src, from);
++	if (res != FR_OK) return res;
++	res = replaceable(&src);
++	if (res != FR_OK) return res;
++	memcpy(entry, src.dir, SZDIRE);	/* Both objects use the same sector window */
++	incoming = ld_clust(fs, entry);
++
++	res = follow_path(&dst, to);
++	if (res == FR_OK) {
++		res = replaceable(&dst);
++		if (res != FR_OK) return res;
++		/* Case, relative path and short-name aliases of the same entry. */
++		if (src.obj.sclust == dst.obj.sclust && src.dptr == dst.dptr) return FR_OK;
++		old = ld_clust(fs, dst.dir);
++		if (old && incoming) {
++			res = chain_tail(&src.obj, incoming, &a);
++			if (res == FR_OK) res = chain_tail(&dst.obj, old, &b);
++			if (res != FR_OK || a == b) {
++				fs->blocked = 1;	/* Even unlink(from) may destroy to */
++				return FR_DISK_ERR;
++			}
++			res = move_window(fs, dst.sect);
++			if (res != FR_OK) return res;
++		}
++	} else if (res == FR_NO_FILE) {
++		res = dir_register(&dst);
++		if (res != FR_OK) {
++			if (res == FR_DISK_ERR) fs->blocked = 1;
++			return res;
++		}
++	} else {
++		return res;
++	}
++
++	/* Retain target LFN, short name and case bits. Publish before retiring
++	   the source, then release only the displaced chain. FAT has no journal:
++	   power loss can leave duplicate names for a chain or orphan clusters. */
++	memcpy(dst.dir + DIR_CrtTime10, entry + DIR_CrtTime10, SZDIRE - DIR_CrtTime10);
++	dst.dir[DIR_Attr] = entry[DIR_Attr] | AM_ARC;
++	fs->wflag = 1;
++	res = sync_fs(fs);
++	if (res == FR_OK) res = dir_remove(&src);
++	if (res == FR_OK) res = sync_fs(fs);
++	if (res == FR_OK && old) {
++		res = remove_chain(&dst.obj, old, 0);
++		if (res == FR_OK) res = sync_fs(fs);
++	}
++
++	/* A failed write may already have reached disk. No rollback, retry or
++	   automatic temp cleanup is safe until the volume is checked/remounted. */
++	if (res != FR_OK) fs->blocked = 1;
++	return res;
++}
++
++
++static FRESULT replace_file (const TCHAR* from, const TCHAR* to)
++{
++	FATFS *fs;
++	FRESULT res;
++	const TCHAR *probe = from;
++	int src = get_ldnumber(&probe);
++	int dst = get_ldnumber(&to);
++	DEF_NAMEBUFF
++
++	if (src < 0 || dst < 0) return FR_INVALID_DRIVE;
++	if (src != dst) return FR_CROSS_DEVICE;
++	res = mount_volume(&from, &fs, FA_WRITE);
++	if (res == FR_OK) {
++		if (fs->ldrv != dst) LEAVE_FF(fs, FR_CROSS_DEVICE);
++		INIT_NAMEBUFF(fs);
++		res = replace_locked(fs, from, to);
++		FREE_NAMEBUFF();
++	}
++	LEAVE_FF(fs, res);
++}
++
++
++int nds_fat_replace (const char* from, const char* to)
++{
++	extern int fatfs_error_to_posix (FRESULT error);
++	FRESULT res = replace_file(from, to);
++
++	if (res == FR_OK) return 0;
++	errno = fatfs_error_to_posix(res);
++	return -1;
++}
++
++
+ /*-----------------------------------------------------------------------*/
+ /* API: Rename a File/Directory                                          */
+ /*-----------------------------------------------------------------------*/
+--- a/fatfs/source/ff.h
++++ b/fatfs/source/ff.h
+@@ -154,0 +155 @@ typedef struct {
++	BYTE	blocked;	/* Uncertain replacement: reject I/O until f_mount */
+@@ -322 +323,5 @@ typedef enum {
+-	FR_INVALID_PARAMETER	/* (19) Given parameter is invalid */
++	FR_INVALID_PARAMETER,	/* (19) Given parameter is invalid */
++	FR_NO_SPACE,
++	FR_IS_DIR,
++	FR_CROSS_DEVICE,
++	FR_NOT_DIR
+--- a/source/arm9/libc/fat_device.c
++++ b/source/arm9/libc/fat_device.c
+@@ -65,35 +65,16 @@ int fat_open(const char *path, int flags, mode_t mode_)
+             return -1;
+     }
+
+-    if (can_write)
++    if ((flags & (O_CREAT | O_EXCL)) == (O_CREAT | O_EXCL))
++        mode |= FA_CREATE_NEW;
++    else if (can_write && (flags & O_CREAT))
+     {
+-        if (flags & O_CREAT)
+-        {
+-            if (flags & O_APPEND)
+-            {
+-                mode |= FA_OPEN_APPEND; // a | a+
+-            }
+-            else if (flags & O_TRUNC)
+-            {
+-                // O_EXCL isn't used by the fopen provided by picolibc.
+-                if (flags & O_EXCL)
+-                    mode |= FA_CREATE_NEW; // wx | w+x
+-                else
+-                    mode |= FA_CREATE_ALWAYS; // w | w+
+-            }
+-            else
+-            {
+-                mode |= FA_OPEN_ALWAYS;
+-            }
+-        }
++        if (flags & O_TRUNC)
++            mode |= FA_CREATE_ALWAYS;
++        else if (flags & O_APPEND)
++            mode |= FA_OPEN_APPEND;
+         else
+-        {
+-            mode |= FA_OPEN_EXISTING; // r+
+-        }
+-    }
+-    else
+-    {
+-        mode |= FA_OPEN_EXISTING; // r
++            mode |= FA_OPEN_ALWAYS;
+     }
+
+     FIL *fp = calloc(1, sizeof(FIL));
+@@ -135,7 +116,16 @@ ssize_t fat_write(int fd, const void *ptr, size_t len)
+     FRESULT result = f_write(fp, ptr, len, &bytes_written);
+
+     if (result == FR_OK)
++    {
++        // FatFs reports a full volume as a successful short write. Keep
++        // partial progress; report the error when no more bytes fit.
++        if (len && !bytes_written)
++        {
++            errno = f_tell(fp) == UINT32_MAX ? EFBIG : ENOSPC;
++            return -1;
++        }
+         return bytes_written;
++    }
+
+     errno = fatfs_error_to_posix(result);
+     return -1;
+--- a/source/arm9/libc/fatfs/diskio.c
++++ b/source/arm9/libc/fatfs/diskio.c
+@@ -317,13 +317,17 @@ DRESULT disk_write(BYTE pdrv, const BYTE *buff, LBA_t sector, UINT count)
+             {
+                 // DLDI drivers expect a 4-byte aligned buffer.
+                 uint8_t *align_buffer = cache_sector_borrow();
++                if (!align_buffer)
++                {
++                    ret = RES_ERROR;
++                    goto exit;
++                }
+
+                 while (count > 0)
+                 {
+                     __aeabi_memcpy(align_buffer, buff, FF_MAX_SS);
+                     if (!io->writeSectors(sector, 1, align_buffer))
+                     {
+-                        free(align_buffer);
+                         ret = RES_ERROR;
+                         goto exit;
+                     }
+--- a/source/arm9/libc/fatfs/ffconf.h
++++ b/source/arm9/libc/fatfs/ffconf.h
+@@ -284,7 +284,7 @@
+ */
+
+
+-#define FF_FS_LOCK 	0
++#define FF_FS_LOCK	32
+ /* The option FF_FS_LOCK switches file lock function to control duplicated file open
+ /  and illegal operation to open objects. This option must be 0 when FF_FS_READONLY
+ /  is 1.
+--- a/source/arm9/libc/fatfs_helpers.c
++++ b/source/arm9/libc/fatfs_helpers.c
+@@ -22,7 +22,7 @@ int fatfs_error_to_posix(FRESULT error)
+     // The following errno codes have been picked so that they make some sort of
+     // sense, but also so that they can be told apart.
+
+-    const FRESULT codes[] =
++    const int codes[] =
+     {
+         // Succeeded
+         [FR_OK] = 0,
+@@ -38,7 +38,7 @@ int fatfs_error_to_posix(FRESULT error)
+         [FR_NO_PATH] = ENOENT,
+         // The path name format is invalid
+         [FR_INVALID_NAME] = EINVAL,
+-        // Access denied due to prohibited access or directory full
++        // Access denied due to prohibited access
+         [FR_DENIED] = EACCES,
+         // Access denied due to prohibited access
+         [FR_EXIST] = EEXIST,
+@@ -57,17 +57,21 @@ int fatfs_error_to_posix(FRESULT error)
+         // Could not get a grant to access the volume within defined period
+         [FR_TIMEOUT] = ETIME,
+         // The operation is rejected according to the file sharing policy
+-        [FR_LOCKED] = EPERM,
++        [FR_LOCKED] = EBUSY,
+         // LFN working buffer could not be allocated
+         [FR_NOT_ENOUGH_CORE] = ENOMEM,
+         // Number of open files > FF_FS_LOCK
+-        [FR_TOO_MANY_OPEN_FILES] = ENOSR,
++        [FR_TOO_MANY_OPEN_FILES] = EMFILE,
+         // Given parameter is invalid
+         [FR_INVALID_PARAMETER] = EINVAL,
++        [FR_NO_SPACE] = ENOSPC,
++        [FR_IS_DIR] = EISDIR,
++        [FR_CROSS_DEVICE] = EXDEV,
++        [FR_NOT_DIR] = ENOTDIR,
+     };
+
+     // If this ever happens, there has been a serious error in FatFs
+-    if (error > FR_INVALID_PARAMETER) // error is unsigned
++    if ((unsigned)error >= sizeof(codes) / sizeof(codes[0]))
+         return ENOMSG;
+
+     return codes[error];

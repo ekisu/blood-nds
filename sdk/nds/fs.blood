@@ -1,7 +1,7 @@
 namespace nds
 
-/// Read regular files from NitroFS and the card through `std.sys.Fs`.
-/// Keep card files unchanged until closed, including from transfers and saves.
+/// Read regular files from NitroFS and read or write card files through `std.sys.Fs`.
+/// Replacement is best effort on FAT. Never assume power-loss durability.
 /// Provide explicitly alongside `nds.Console` or `nds.Console.Emulated`.
 /// For untrusted sizes prefer `std.sys.Fs.read_regular_bounded`.
 pub layer Fs = { FileShim, ConsoleFs }
@@ -22,6 +22,12 @@ priv fn fs_error(status: i32, path: str) -> std.sys.IoError {
         -9i32 => std.os.ENOTDIR,
         -10i32 => std.os.ENOMEM,
         -11i32 => std.os.ENOTSUP,
+        -12i32 => std.os.EEXIST,
+        -13i32 => std.os.ENOSPC,
+        -14i32 => std.os.EBUSY,
+        -15i32 => std.os.EXDEV,
+        -16i32 => std.os.EROFS,
+        -17i32 => std.os.ENOTEMPTY,
         _ => std.os.EIO,
     }
     std.sys.io_of(code, path)
@@ -33,14 +39,65 @@ priv fn fs_path(path: str) fails { std.sys.IoError } {
     if path.len == 0 || path.contains("\0") { fail std.sys.io(.Invalid, path) }
 }
 
-priv fn fs_open_id(path: str, how: std.sys.OpenHow) -> i32 needs { FileShim } fails { std.sys.IoError } {
-    if !(how is .Read) && !(how is .ReadNonBlock) && !(how is .ReadNonBlockNoFollow) {
-        fail std.sys.io_of(std.os.ENOTSUP, path)
+priv fn fs_mode(how: std.sys.OpenHow) -> i32 fails { std.sys.IoError } {
+    // FAT has no symlinks. Never weaken CreateNew into an ordinary open.
+    match how {
+        .Read | .ReadNonBlock | .ReadNonBlockNoFollow => 0i32,
+        .WriteOnly | .WriteOnlyNoFollow => 1i32,
+        .ReadWrite | .ReadWriteNoFollow => 2i32,
+        .ReadWriteCreate | .ReadWriteCreateNoFollow => 3i32,
+        .Truncate => 4i32,
+        .Append => 5i32,
+        .CreateNew => 6i32,
+        .ReadWriteCreateNew => 7i32,
+        .ReadWriteCreateTrunc => 8i32,
+        .ReadCreate => fail std.sys.io_of(std.os.ENOTSUP, ""),
     }
+}
+
+priv fn fs_open_id(path: str, how: std.sys.OpenHow) -> i32 needs { FileShim } fails { std.sys.IoError } {
     fs_path(path)?
-    let id = FileShim.fs_open(std.bytes.of_str(path))
+    let mode = fs_mode(how)?
+    let name = std.bytes.of_str(path)
+    let id = if mode == 0i32 { FileShim.fs_open(name) } else { FileShim.fs_open_write(name, mode) }
     if id <= 0i32 { fail fs_error(id, path) }
     id
+}
+
+// At least half the 256 KiB queue is available at begin(). Leave space for
+// the call ID, descriptor, position, byte count and put_list's guard word.
+priv const FS_INPUT: u64 = 131052
+
+priv fn fs_send(at: i32, bytes: [u8], send: |i32, [u8]| -> i32) -> u64 fails { std.sys.IoError } {
+    let done = 0u64
+    // Even an empty write must check the descriptor and mode.
+    loop {
+        let pos = if at < 0i32 { at } else { at + done.to_i32() }
+        let take = std.num.min(bytes.len - done, FS_INPUT)
+        let n = send(pos, bytes[done..done + take])
+        if n < 0i32 || n.to_u64() > take || (n == 0i32 && take != 0) { fail fs_error(n, "") }
+        done += n.to_u64()
+        if done == bytes.len { return done }
+    }
+}
+
+priv fn fs_write_at(at: u64, len: u64) -> i32 fails { std.sys.IoError } {
+    if at > std.sys.MAX_FILE_LEN || len > std.sys.MAX_FILE_LEN - at { fail std.sys.io(.Invalid, "") }
+    if at > 2147483647 || len > 2147483647 - at { fail std.sys.io_of(std.os.EFBIG, "") }
+    at.to_i32()
+}
+
+priv fn fs_remove(path: str) needs { FileShim } fails { std.sys.IoError } {
+    fs_path(path)?
+    let status = FileShim.fs_remove(std.bytes.of_str(path))
+    if status < 0i32 { fail fs_error(status, path) }
+}
+
+priv fn fs_rename(from: str, to: str) needs { FileShim } fails { std.sys.IoError } {
+    fs_path(from)?
+    fs_path(to)?
+    let status = FileShim.fs_rename(std.bytes.of_str(from), std.bytes.of_str(to))
+    if status < 0i32 { fail fs_error(status, to) }
 }
 
 priv fn fs_length(id: i32) -> u64 needs { FileShim } fails { std.sys.IoError } {
@@ -156,8 +213,8 @@ priv layer ConsoleFs: std.sys.Fs needs { FileShim } {
     fn temp_seed(_leaf: str) -> (i32, u64) { (0i32, 0u64) }
 
     // Never forward to SystemFs: an emulated game must not touch a host file.
-    fn write(path: str, _bytes: std.Vec<u8>) fails { std.sys.IoError } {
-        fail std.sys.io_of(std.os.ENOTSUP, path)
+    fn write(path: str, bytes: std.Vec<u8>) fails { std.sys.IoError } {
+        provide { ConsoleFs } { std.sys.Fs.write_atomic(path, bytes)? }
     }
     fn list(dir: str) -> std.Vec<std.sys.DirEntry> fails { std.sys.IoError } {
         fail std.sys.io_of(std.os.ENOTSUP, dir)
@@ -165,12 +222,8 @@ priv layer ConsoleFs: std.sys.Fs needs { FileShim } {
     fn stat(path: str) -> std.sys.Stat fails { std.sys.IoError } {
         fail std.sys.io_of(std.os.ENOTSUP, path)
     }
-    fn remove(path: str) fails { std.sys.IoError } {
-        fail std.sys.io_of(std.os.ENOTSUP, path)
-    }
-    fn rename(from: str, _to: str) fails { std.sys.IoError } {
-        fail std.sys.io_of(std.os.ENOTSUP, from)
-    }
+    fn remove(path: str) fails { std.sys.IoError } { fs_remove(path)? }
+    fn rename(from: str, to: str) fails { std.sys.IoError } { fs_rename(from, to)? }
     fn create_dir_mode(path: str, _mode: u32) fails { std.sys.IoError } {
         fail std.sys.io_of(std.os.ENOTSUP, path)
     }
@@ -189,17 +242,23 @@ priv layer ConsoleFs: std.sys.Fs needs { FileShim } {
     fn remove_tree(path: str) fails { std.sys.IoError } {
         fail std.sys.io_of(std.os.ENOTSUP, path)
     }
-    fn write_all(_fd: std.os.Fd, _bytes: [u8]) fails { std.sys.IoError } {
-        fail std.sys.io_of(std.os.ENOTSUP, "")
+    fn write_all(fd: std.os.Fd, bytes: [u8]) fails { std.sys.IoError } {
+        let id = fd.borrow().raw_fd()
+        let _ = fs_send(-1i32, bytes, |p: i32, chunk: [u8]| { FileShim.fs_write(id, p, chunk) })?
     }
-    fn sync(_fd: std.os.Fd, _how: std.os.SyncMode) fails { std.sys.IoError } {
-        fail std.sys.io_of(std.os.ENOTSUP, "")
+    fn sync(fd: std.os.Fd, how: std.os.SyncMode) fails { std.sys.IoError } {
+        // FatFs flushes its buffers but diskio cannot force a device cache flush.
+        if how is .Stable { fail std.sys.io_of(std.os.ENOTSUP, "") }
+        let status = FileShim.fs_sync(fd.borrow().raw_fd())
+        if status < 0i32 { fail fs_error(status, "") }
     }
     fn lock(_fd: std.os.Fd, _how: std.os.FlockMode) fails { std.sys.IoError } {
         fail std.sys.io_of(std.os.ENOTSUP, "")
     }
-    fn write_at(_fd: std.os.Fd, _at: u64, _bytes: [u8]) -> u64 fails { std.sys.IoError } {
-        fail std.sys.io_of(std.os.ENOTSUP, "")
+    fn write_at(fd: std.os.Fd, at: u64, bytes: [u8]) -> u64 fails { std.sys.IoError } {
+        let pos = fs_write_at(at, bytes.len)?
+        let id = fd.borrow().raw_fd()
+        fs_send(pos, bytes, |p: i32, chunk: [u8]| { FileShim.fs_write(id, p, chunk) })?
     }
     fn truncate(_fd: std.os.Fd, _len: u64) fails { std.sys.IoError } {
         fail std.sys.io_of(std.os.ENOTSUP, "")
@@ -207,8 +266,8 @@ priv layer ConsoleFs: std.sys.Fs needs { FileShim } {
     fn copy_file_with(from: str, _to: str, _opts: std.sys.CopyOptions) -> u64 fails { std.sys.IoError } {
         fail std.sys.io_of(std.os.ENOTSUP, from)
     }
-    fn write_os(_path: std.path.OsPath, _bytes: std.Vec<u8>) fails { std.sys.IoError } {
-        fail std.sys.io_of(std.os.ENOTSUP, "")
+    fn write_os(path: std.path.OsPath, bytes: std.Vec<u8>) fails { std.sys.IoError } {
+        provide { ConsoleFs } { std.sys.Fs.write_atomic_os(path, bytes)? }
     }
     fn stat_os(_path: std.path.OsPath) -> std.sys.Stat fails { std.sys.IoError } {
         fail std.sys.io_of(std.os.ENOTSUP, "")
@@ -219,11 +278,9 @@ priv layer ConsoleFs: std.sys.Fs needs { FileShim } {
     fn exists_os(_path: std.path.OsPath) -> bool fails { std.sys.IoError } {
         fail std.sys.io_of(std.os.ENOTSUP, "")
     }
-    fn remove_os(_path: std.path.OsPath) fails { std.sys.IoError } {
-        fail std.sys.io_of(std.os.ENOTSUP, "")
-    }
-    fn rename_os(_from: std.path.OsPath, _to: std.path.OsPath) fails { std.sys.IoError } {
-        fail std.sys.io_of(std.os.ENOTSUP, "")
+    fn remove_os(path: std.path.OsPath) fails { std.sys.IoError } { fs_remove(fs_utf8(path)?)? }
+    fn rename_os(from: std.path.OsPath, to: std.path.OsPath) fails { std.sys.IoError } {
+        fs_rename(fs_utf8(from)?, fs_utf8(to)?)?
     }
     fn link_os(_from: std.path.OsPath, _to: std.path.OsPath) fails { std.sys.IoError } {
         fail std.sys.io_of(std.os.ENOTSUP, "")

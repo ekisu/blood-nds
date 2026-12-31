@@ -77,7 +77,7 @@ test "right moves the hero" {
 | `nds.Stream` | Sound your program computes |
 | `nds.Mic` | Loudness and samples from the microphone |
 | `nds.Save` | One save of up to 4 KB, as `NAME.sav` on the flashcard |
-| [`nds.Fs`](docs/fs.md) | Read regular files on the card and in NitroFS through `std.sys.Fs`, including bounded and positional reads |
+| [`nds.Fs`](docs/fs.md) | Read NitroFS and read or write regular card files through `std.sys.Fs`, including positional I/O and best-effort replacement |
 | `nds.Files` | Files and folders on the SD card, with sizes and dates, and the game's own at `nitro:/`. One can stay open for quick reads anywhere in it |
 | `nds.Memory` | Load a picture, texture or sound ahead of time and keep it |
 | `nds.Clock`, `nds.Machine` | Date, microseconds, battery, user name, DSi speed, stack used |
@@ -521,7 +521,7 @@ The lab has no password. Anyone on your network can read ROMs and results in `/l
 - When `main` returns 0, the console goes back to the loader that opened the program, or restarts if there is none. Any other number stays on the screen.
 - The DS has no floating point unit. Use integers, like the 1/256 pixels in `examples/breakout/game/rules.blood`.
 - In hot loops, a `u32` counter is faster than `u64`.
-- Provide the console layers above for `std.sys.Fs` (read-only) and networking. Host processes and thread pools are unavailable.
+- Provide the console layers above for `std.sys.Fs` and networking. Host processes and thread pools are unavailable.
 
 ## How it works
 

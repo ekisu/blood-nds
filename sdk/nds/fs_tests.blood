@@ -56,3 +56,37 @@ test "card failures keep the path and distinguish missing files, stale slots and
     assert fs_error(-9i32, "").kind == .NotDir
     assert fs_error(-11i32, "").kind == std.sys.io_of(std.os.ENOTSUP, "").kind
 }
+
+test "creation modes preserve exclusivity on the wire" {
+    assert fs_mode(.ReadNonBlockNoFollow)? == 0i32
+    assert fs_mode(.ReadWriteCreateNoFollow)? == 3i32
+    assert fs_mode(.Append)? == 5i32
+    assert fs_mode(.CreateNew)? == 6i32
+    assert fs_mode(.ReadWriteCreateNew)? == 7i32
+    assert fs_mode(.ReadWriteCreateTrunc)? == 8i32
+    assert (try fs_mode(.ReadCreate)) is .Err(_)
+    assert fs_error(-12i32, "card").kind == .Exists
+}
+
+test "file writes respect queue limits and retry partial progress" {
+    let data = Vec.filled<u8>(FS_INPUT + 2, 65u8)
+    data[FS_INPUT] = 66u8
+    assert fs_send(7i32, data, |at: i32, part: [u8]| {
+        if at == 7i32 && part.len == FS_INPUT { return 2i32 }
+        if at == 9i32 && part.len == FS_INPUT && part[FS_INPUT - 2] == 66u8 { return part.len.to_i32() }
+        -5i32
+    })? == data.len()
+    assert fs_send(-1i32, data, |at: i32, part: [u8]| {
+        if at != -1i32 { return -5i32 }
+        part.len.to_i32()
+    })? == data.len()
+    assert (try fs_send(0i32, b"a", |_at: i32, _part: [u8]| { 0i32 })) is .Err(_)
+    assert (try fs_send(0i32, b"", |_at: i32, _part: [u8]| { -2i32 })) is .Err(_)
+    assert (try fs_send(0i32, b"x", |_at: i32, _part: [u8]| { 2i32 })) is .Err(_)
+}
+
+test "positional writes reject overflow before narrowing" {
+    assert fs_write_at(2147483646, 1)? == 2147483646i32
+    assert (try fs_write_at(2147483647, 1)) is .Err(_)
+    assert (try fs_write_at(std.sys.MAX_FILE_LEN, 1)) is .Err(e) && e.kind == .Invalid
+}

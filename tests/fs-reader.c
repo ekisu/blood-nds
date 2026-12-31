@@ -1,4 +1,4 @@
-// Run the ARM9 FileShim against short reads, failed I/O and fragmented files.
+// Run the ARM9 FileShim against short transfers, failed I/O and fragmented files.
 // Every simulated device operation checks that the same mutex is held.
 #define _DEFAULT_SOURCE
 #undef NDEBUG
@@ -23,6 +23,9 @@ static int cards, roms, exits, restores, tables, opens, stats, closes, seeks, re
 static int table, open_error, stat_error, seek_error, close_error, fail_read, early_end;
 static bool live[8], on_rom, cwd_error;
 static int32_t pos[8];
+static int access_flags[8], writes, syncs, removes, replaces;
+static int interrupt_write, fail_write, full_write, zero_write, sync_error, path_error;
+static uint8_t medium[1024] = "ABCDEFGH";
 static int64_t length = 8;
 static int kind = S_IFREG;
 static int error(int e) { errno = e; return -1; }
@@ -51,20 +54,24 @@ static bool nitroFSExit(void) { assert(held && !on_rom); exits++; return true; }
 int __real_fatInitLookupCache(int fd, uint32_t room) {
     assert(held);
     if (fd == ROM) { assert(room == 2048 && !roms); return 1026; }
-    assert(live[fd] && room == 4096);
+    assert(live[fd] && access_flags[fd] == O_RDONLY && room == 4096);
     tables++;
     return table;
 }
 
-static int begin(const char *path, int flags) {
-    assert(held && !on_rom && cards && flags == O_RDONLY);
+static int begin(const char *path, int flags, ...) {
+    assert(held && !on_rom && cards);
     if (!strncmp(path, "nitro:", 6)) assert(roms == 2);
     if (open_error) return error(open_error);
     if (!strcmp(path, "missing") || !strcmp(path, "dir") || !strcmp(path, "file/child")) return error(ENOENT);
+    if ((flags & O_EXCL) && strcmp(path, "new")) return error(EEXIST);
+    if ((flags & O_TRUNC) || !strcmp(path, "new")) length = 0;
     int fd = 0;
     while (fd < 8 && live[fd]) fd++;
     assert(fd < 8);
     live[fd] = true;
+    access_flags[fd] = flags;
+    pos[fd] = 0;
     opens++;
     return fd;
 }
@@ -84,7 +91,7 @@ static int by_fd(int fd, struct stat *st) {
     return 0;
 }
 static off_t seek_to(int fd, off_t at, int origin) {
-    assert(held && live[fd] && origin == SEEK_SET && at >= 0 && at < length);
+    assert(held && live[fd] && origin == SEEK_SET && at >= 0 && at <= length);
     seek_lock = lock_count;
     seeks++;
     if (seek_error) return error(seek_error);
@@ -97,8 +104,43 @@ static ssize_t take(int fd, uint8_t *out, size_t count) {
     if (reads == fail_read) return error(EIO);
     if (reads == early_end) return 0;
     if (count > 2) count = 2;
-    for (size_t i = 0; i < count; i++) out[i] = 'A' + pos[fd]++ % 8;
+    for (size_t i = 0; i < count; i++) {
+        int32_t p = pos[fd]++;
+        out[i] = (size_t)p < sizeof medium ? medium[p] : 'A' + p % 8;
+    }
     return count;
+}
+static ssize_t put(int fd, const uint8_t *data, size_t count) {
+    assert(held && live[fd] && seek_lock == lock_count && count && data);
+    assert(access_flags[fd] != O_RDONLY && pos[fd] <= length);
+    writes++;
+    if (writes == interrupt_write) return error(EINTR);
+    if (writes == fail_write) return error(EIO);
+    if (writes == full_write) return error(ENOSPC);
+    if (writes == zero_write) return 0;
+    if (count > 2) count = 2;
+    assert((size_t)pos[fd] + count <= sizeof medium);
+    memcpy(medium + pos[fd], data, count);
+    pos[fd] += count;
+    if (pos[fd] > length) length = pos[fd];
+    return count;
+}
+static int flush(int fd) {
+    assert(held && live[fd]);
+    syncs++;
+    return sync_error ? error(sync_error) : 0;
+}
+static int drop(const char *path) {
+    assert(held && !on_rom && cards && !strcmp(path, "file"));
+    removes++;
+    return path_error ? error(path_error) : 0;
+}
+int nds_fat_replace(const char *from, const char *to) {
+    assert(held && !on_rom && cards && !strcmp(from, "sd:/tmp"));
+    assert(!strcmp(to, "fat:/dest") || !strcmp(to, "dest"));
+    replaces++;
+    if (!strcmp(to, "fat:/dest")) return error(EXDEV);
+    return path_error ? error(path_error) : 0;
 }
 static int finish(int fd) {
     assert(held && live[fd]);
@@ -114,6 +156,9 @@ static int finish(int fd) {
 #define fstat by_fd
 #define lseek seek_to
 #define read take
+#define write put
+#define fsync flush
+#define unlink drop
 #define close finish
 #include "../sdk/runtime/arm9/fs_reader.h"
 
@@ -141,8 +186,9 @@ static void paths(void) {
 }
 
 static void failures(void) {
-    const int errors[] = {ENOENT, EBADF, EINVAL, EMFILE, EIO, EISDIR, EACCES, EFBIG, ENOTDIR, ENOMEM, ENOTSUP};
-    for (int i = 0; i < 11; i++) {
+    const int errors[] = {ENOENT, EBADF, EINVAL, EMFILE, EIO, EISDIR, EACCES, EFBIG, ENOTDIR, ENOMEM, ENOTSUP,
+                          EEXIST, ENOSPC, EBUSY, EXDEV, EROFS, ENOTEMPTY};
+    for (int i = 0; i < 17; i++) {
         open_error = errors[i];
         assert(start("/file") == -1 - i);
     }
@@ -210,13 +256,113 @@ static void cursor(void) {
     assert(nds_fs_close(id) == 0);
 }
 
+static int32_t writer(const char *name, int32_t mode) {
+    return nds_fs_open_write((const uint8_t *)name, strlen(name), mode);
+}
+
+static void modes(void) {
+    const int flags[] = {
+        O_WRONLY, O_RDWR, O_RDWR | O_CREAT, O_WRONLY | O_CREAT | O_TRUNC,
+        O_WRONLY | O_CREAT | O_APPEND, O_WRONLY | O_CREAT | O_EXCL,
+        O_RDWR | O_CREAT | O_EXCL, O_RDWR | O_CREAT | O_TRUNC
+    };
+    int before = opens, cached = tables;
+    assert(writer("file", 0) == -3 && writer("file", 9) == -3);
+    assert(writer("nitro:/file", 4) == -16 && writer("nand:/file", 1) == -3);
+    assert(writer("file/", 4) == -9 && writer("dir", 4) == -6);
+    assert(writer("missing", 1) == -1 && writer("missing", 2) == -1);
+    assert(writer("file", 6) == -12 && writer("file", 7) == -12 && length == 8);
+    assert(opens == before);
+    table = 1042;
+    uint8_t b;
+    for (int i = 0; i < 8; i++) {
+        length = 8;
+        int32_t id = writer(i == 5 || i == 6 ? "new" : "file", i + 1);
+        assert(id > 0 && access_flags[0] == flags[i] && opens == before + i + 1);
+        assert(nds_fs_size(id) == ((flags[i] & O_TRUNC) || (flags[i] & O_EXCL) ? 0 : 8));
+        assert(nds_fs_read(id, -1, &b, 0) == ((flags[i] & O_WRONLY) ? -2 : 0));
+        assert(nds_fs_write(id, -1, NULL, 0) == 0 && nds_fs_close(id) == 0);
+    }
+    table = 0;
+    assert(tables == cached && !writes);
+    length = 8;
+    int32_t id = start("file");
+    assert(nds_fs_write(id, 0, NULL, 0) == -2 && nds_fs_write(id, -1, &b, 1) == -2);
+    assert(nds_fs_close(id) == 0);
+}
+
+static void writing(void) {
+    const uint8_t data[] = "uvwxyz";
+    uint8_t b[8];
+    int32_t id = writer("sd:/file", 2);
+    assert(id > 0 && nds_fs_read(id, -1, b, 2) == 2 && !memcmp(b, "AB", 2));
+    assert(nds_fs_write(id, -2, data, 1) == -3 && nds_fs_write(id, 0, NULL, 1) == -3);
+    assert(nds_fs_write(id, INT32_MAX, data, 1) == -8 && nds_fs_write(id, 0, data, UINT32_MAX) == -8);
+    assert(nds_fs_write(id, INT32_MAX, NULL, 0) == 0 && !writes && length == 8);
+    interrupt_write = writes + 2;
+    assert(nds_fs_write(id, 5, data, 6) == 6 && nds_fs_size(id) == 11);
+    assert(nds_fs_write(id, -1, data, 3) == 3 && nds_fs_size(id) == 11);
+    assert(nds_fs_read(id, -1, b, 6) == 6 && !memcmp(b, data, 6));
+    assert(nds_fs_read(id, 0, b, 5) == 5 && !memcmp(b, "ABuvw", 5));
+    seek_error = EIO;
+    assert(nds_fs_write(id, -1, data, 1) == -5 && nds_fs_size(id) == 11);
+    seek_error = 0;
+    fail_write = writes + 2;
+    assert(nds_fs_write(id, -1, data, 6) == -5 && nds_fs_size(id) == 13);
+    assert(nds_fs_write(id, -1, data + 2, 4) == 4 && !memcmp(medium + 11, data, 6));
+    assert(nds_fs_size(id) == 17);
+    memset(medium + 17, 0xed, sizeof medium - 17);
+    zero_write = writes + 2;
+    assert(nds_fs_write(id, 540, data, 3) == -13 && nds_fs_size(id) == 19);
+    assert(nds_fs_write(id, 540, data, 3) == 3 && nds_fs_size(id) == 543);
+    for (int i = 17; i < 540; i++) assert(medium[i] == 0);
+    assert(!memcmp(medium + 540, "uvw", 3));
+    assert(nds_fs_read(id, -1, b, 1) == 1 && !b[0] && pos[0] == 18);
+    sync_error = ENOSPC;
+    assert(nds_fs_sync(id) == -13);
+    sync_error = 0;
+    assert(nds_fs_sync(id) == 0 && syncs == 2 && nds_fs_close(id) == 0);
+    assert(nds_fs_sync(id) == -2 && nds_fs_write(id, -1, NULL, 0) == -2);
+
+    length = 8;
+    id = writer("file", 5);
+    assert(nds_fs_write(id, 0, NULL, 0) == -3 && nds_fs_write(id, 0, data, 1) == -3);
+    assert(nds_fs_write(id, -1, data, 3) == 3 && nds_fs_size(id) == 11);
+    full_write = writes + 2;
+    assert(nds_fs_write(id, -1, data + 3, 3) == -13 && nds_fs_size(id) == 13);
+    assert(nds_fs_write(id, -1, data + 5, 1) == 1 && !memcmp(medium + 8, data, 6));
+    close_error = EIO;
+    assert(nds_fs_close(id) == -5 && nds_fs_write(id, -1, data, 1) == -2);
+    close_error = 0;
+    length = INT32_MAX;
+    id = writer("file", 5);
+    assert(nds_fs_write(id, -1, data, 1) == -8 && nds_fs_close(id) == 0);
+    length = 8;
+}
+
+#define NAME(s) (const uint8_t *)(s), (sizeof(s) - 1)
+static void changes(void) {
+    assert(nds_fs_remove(NAME("nitro:/file")) == -16);
+    assert(nds_fs_remove(NAME("sd:/")) == -6 && nds_fs_remove(NAME("dir")) == -6);
+    assert(nds_fs_remove(NAME("missing")) == -1 && nds_fs_remove(NAME("f\0ile")) == -3);
+    assert(nds_fs_rename(NAME("nitro:/file"), NAME("dest")) == -16);
+    assert(nds_fs_rename(NAME("sd:/tmp"), NAME("nitro:/dest")) == -16);
+    assert(nds_fs_rename(NAME("sd:/tmp"), NAME("a\0b")) == -3 && !replaces && !removes);
+    assert(nds_fs_rename(NAME("sd:/tmp"), NAME("fat:/dest")) == -15);
+    path_error = EBUSY;
+    assert(nds_fs_remove(NAME("file")) == -14 && nds_fs_rename(NAME("sd:/tmp"), NAME("dest")) == -14);
+    path_error = 0;
+    assert(nds_fs_remove(NAME("file")) == 0 && nds_fs_rename(NAME("sd:/tmp"), NAME("dest")) == 0);
+    assert(removes == 2 && replaces == 3);
+}
+
 static void slots(void) {
     int32_t ids[8];
     for (int i = 0; i < 8; i++) {
         ids[i] = start(i & 1 ? "nitro:/file" : "./file");
         assert(ids[i] > 32 && (!i || ids[i] > ids[i - 1]));
     }
-    assert(start("file") == -4);
+    assert(start("file") == -4 && writer("file", 4) == -4 && length == 8);
     int32_t old = ids[3];
     close_error = EIO;
     assert(nds_fs_close(old) == -5);
@@ -235,7 +381,10 @@ int main(void) {
     failures();
     fragmented();
     cursor();
+    modes();
+    writing();
+    changes();
     slots();
     assert(!held && opens == closes && cards == 1 && roms == 2);
-    puts("ARM9 file reader: ok");
+    puts("ARM9 FileShim: ok");
 }

@@ -65,10 +65,10 @@ peak use on hardware before reducing it. The BIOS System stack is a
 - [fs_reader.h](../../sdk/runtime/arm9/fs_reader.h) wraps `fatInitLookupCache` outside the lab
   program. If NitroFS builds an incomplete lookup table for a fragmented ROM,
   reopen without the table. Check reads near the end of a fragmented ROM.
-  The read-only [`nds.Fs`](../../docs/fs.md) provider also relies on the
+  The [`nds.Fs`](../../docs/fs.md) provider also relies on the
   card fallback when a file exceeds the 4 KiB lookup table. Its ARM9 mutex
   covers seek and read together. The volume lock alone covers individual
-  calls. Keep the file unchanged while open; `FF_FS_LOCK` is disabled.
+  calls. Keep the lookup table off handles that may extend the file.
   Recheck `tests/reader` and the fragmented card test in `tests/suite` after
   changing libnds or FatFs.
 - [mbedtls.nix](../mbedtls.nix) builds the optional ARM9 TLS 1.3 client with
@@ -98,6 +98,36 @@ and its [FatFs submodule](https://github.com/blocksds/wf-fatfs/tree/2b5c26e2a1eb
 The upstream Makefiles generate assets, rename private FatFs symbols and
 produce ARM7 and ARM9 archives in both release and debug configurations.
 `checkPhase` compares their exported symbols and headers with the SDK image.
+
+### [File sharing and replacement](libnds-fatfs.patch) · ARM9
+
+`FF_FS_LOCK=32` makes FatFs arbitrate opens and mutations using the volume
+and directory entry, including aliases. It affects all consumers of the
+mount. This limit is separate from the eight `nds.Fs` slots. Close releases
+the sharing record even if flushing failed. The POSIX adapter maps exclusive
+create without requiring truncation and distinguishes full media, sharing
+conflicts and invalid parents. The unaligned DLDI write path borrows a
+sector from the cache; it must not free the cache's storage on failure.
+
+`nds_fat_replace` is the one additional ARM9 export. The ordinary `f_rename`
+keeps its no-overwrite behavior. The private function compares logical
+drives before stripping prefixes and holds the volume lock while publishing
+a closed regular file. For an existing target, it checks that the cluster
+chains are disjoint, keeps both target names and updates the short entry.
+The chain check is linear in both files' cluster counts. It syncs publication
+before deleting the source entry, then frees the displaced chain. Failures
+writing the second FAT or FSInfo are reported.
+
+If publication becomes uncertain, the volume rejects access until remount,
+including automatic temporary-file deletion by `std.sys.AtomicFile`.
+The flag lives in RAM. A reset or remount clears it without repairing
+cross-links or leaked clusters. Check the volume before using it again.
+See [the provider limits](../../docs/fs.md) for the public guarantees.
+
+Run `bash tests/fatfs PATH_TO_PATCHED_LIBNDS` on the host. This uses
+the actual FatFs sources on a RAM disk, with simulated sector and sync
+errors, plus extracted libnds adapters. Recheck `tests/writer`, the
+emulated suite and a physical card when updating either pin.
 
 ### [Unaligned SD reads](libnds-sd.patch) · ARM9
 

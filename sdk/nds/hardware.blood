@@ -534,4 +534,9 @@ priv shareable extern service FileShim {
     fn fs_size(id: i32) -> i32 = "nds_fs_size";
     fn fs_read(id: i32, at: i32, mut out: [u8]) -> i32 = "nds_fs_read";
     fn fs_close(id: i32) -> i32 = "nds_fs_close";
+    fn fs_open_write(path: [u8], mode: i32) -> i32 = "nds_fs_open_write";
+    fn fs_write(id: i32, at: i32, data: [u8]) -> i32 = "nds_fs_write";
+    fn fs_sync(id: i32) -> i32 = "nds_fs_sync";
+    fn fs_remove(path: [u8]) -> i32 = "nds_fs_remove";
+    fn fs_rename(from: [u8], to: [u8]) -> i32 = "nds_fs_rename";
 }

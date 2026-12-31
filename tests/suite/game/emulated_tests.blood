@@ -134,7 +134,7 @@ test "std.sys.Fs reads the emulated ROM and card with typed errors" {
         assert std.sys.Fs.read_regular_bounded("/empty", 0)?.is_empty()
         assert nds.Files.write("/reader", b"abcdef")
         let unsupported = std.sys.io_of(std.os.ENOTSUP, "").kind
-        assert (try std.sys.Fs.write_atomic("/reader", b"changed")) is .Err(e) && e.kind == unsupported
+        std.sys.Fs.write_atomic("/reader", b"abcdef")?
         assert std.sys.Fs.read("/reader")? == b"abcdef"
         let path = std.path.OsPath.from_str("/reader")
         let buf = std.bytes.Bytes.new()
@@ -283,5 +283,24 @@ test "everything but the noise works from this computer" {
         posters()
         solid()
         assert Tally.missed() == 0u32
+    }
+}
+
+test "std.sys.Fs writes to the emulated card across queue boundaries" {
+    provide { nds.Console.Emulated, nds.Fs } {
+        let path = "/a longer file name.bin"
+        let data = Vec.filled<u8>(262146, 0x5au8)
+        data[131052] = 0x22u8
+        data[262145] = 0x11u8
+        std.sys.Fs.write_atomic(path, data)?
+        assert std.sys.Fs.read(path)? == data
+        assert (try std.sys.Fs.write_atomic("nitro:/words/hello.txt", b"no")) is .Err(_)
+        assert std.sys.Fs.read_text("nitro:/words/hello.txt")? == "from the ROM\n"
+        let name = std.path.OsPath.from_str("/renamed.bin")
+        std.sys.Fs.rename_os(std.path.OsPath.from_str(path), name)?
+        assert (try std.sys.Fs.read(path)) is .Err(e) && e.kind == .NotFound
+        std.sys.Fs.write_atomic_os(name, b"second")?
+        assert std.sys.Fs.read("/renamed.bin")? == b"second"
+        std.sys.Fs.remove_os(name)?
     }
 }
