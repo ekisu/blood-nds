@@ -1,0 +1,26 @@
+namespace nds
+
+/// Append exactly `len` bytes at byte offset `at` to a preallocated buffer.
+/// Returns false without changing the filled bytes or length if the range is
+/// outside the first 2 GiB, the buffer lacks room, or a read comes up short
+/// (EOF or error). Never grows the buffer. Keep the file open and unchanged
+/// until done, then call [[nds.Files.close]].
+pub fn Opened.read_exact_into(file: Opened, at: u64, len: u64, mut into: std.bytes.Bytes) -> bool needs { Files } {
+    // The ARM9 shim accepts signed 32-bit seek positions. Check before narrowing.
+    if at > 2147483647 || len > 2147483648 - at || len > into.cap() - into.len() { return false }
+    let start = into.len()
+    let done = 0u64
+    while done < len {
+        // Console.Emulated can return at most 256 KiB per call (CallBox.out).
+        let take = std.num.min(len - done, 262144)
+        let end = start + done + take
+        into.resize(end, 0u8)
+        let out = into.slice_mut(start + done, end)
+        if Files.read_at(file, (at + done).to_u32(), mut out).to_u64() != take {
+            into.truncate(start)
+            return false
+        }
+        done += take
+    }
+    true
+}

@@ -370,7 +370,7 @@ pub fn last_name(path: str) -> str {
 }
 
 /// A file that stays open, from [[nds.Files.open]]. Forgetting to close it, or using it later, does not
-/// compile.
+/// compile. Use [[nds.Opened.read_exact_into]] to read a complete record into a reusable byte buffer.
 pub linear struct Opened { priv id: u32 }
 
 /// Files on the SD card, by paths such as `/music/list.txt`, and the ones the game carries: what is

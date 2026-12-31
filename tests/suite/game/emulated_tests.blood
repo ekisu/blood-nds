@@ -138,6 +138,12 @@ test "a file in more parts than its table holds stays readable" {
             assert nds.Files.read_at(f, i * 32768u32, mut two) == 2u32
             assert two == [i.to_u8(), (i >> 8u32).to_u8()]
         }
+        // Cross both the fragment table limit and one emulated call's 256 KiB reply.
+        let bytes = std.bytes.Bytes.with_capacity(262146)
+        assert f.read_exact_into(511 * 32768, 262146, mut bytes)
+        assert bytes.view_of()[0..2] == b"\xff\x01" && bytes.view_of()[262144..262146] == b"\x07\x02"
+        bytes.clear()
+        assert !f.read_exact_into(512 * 32768, 262146, mut bytes) && bytes.is_empty()
         nds.Files.close(move f)
     }
 }

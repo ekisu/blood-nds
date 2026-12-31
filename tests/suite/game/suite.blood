@@ -429,7 +429,12 @@ priv fn storage() needs { nds.Game, nds.Device, Tally } {
     check("file in the ROM", (nds.Files.read("nitro:/words/hello.txt") ?? Vec.new()) == b"from the ROM\n".to_vec())
     let word: [u8; 3] = [0u8; 3]
     match nds.Files.open("nitro:/words/hello.txt") {
-        .Some(f) => { check("open in the ROM", nds.Files.read_at(f, 9u32, mut word) == 3u32 && word[0..3].to_vec() == b"ROM".to_vec()); nds.Files.close(move f) }
+        .Some(f) => {
+            check("open in the ROM", nds.Files.read_at(f, 9u32, mut word) == 3u32 && word[0..3].to_vec() == b"ROM".to_vec())
+            let bytes = std.bytes.Bytes.with_capacity(8)
+            check("exact read in the ROM", f.read_exact_into(9, 4, mut bytes) && !f.read_exact_into(10, 4, mut bytes) && bytes.view_of() == b"ROM\n")
+            nds.Files.close(move f)
+        }
         .None => check("open in the ROM", false),
     }
     check("list in the ROM", nds.Files.list("nitro:/words") == [nds.Entry { name: "hello.txt", folder: false, size: 13u32 }])

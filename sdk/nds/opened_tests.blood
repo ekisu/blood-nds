@@ -1,0 +1,79 @@
+namespace nds
+
+test "exact reads agree with MemFs on complete ranges and discard a short prefix" {
+    provide { FakeFiles, std.sys.MemFs } {
+        let path = "/café"
+        assert Files.write(path, b"0123456789")
+        std.sys.Fs.write_atomic(path, b"0123456789")?
+        let fd = std.sys.Fs.open(path, .Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        let .Some(f) = Files.open(path) else { assert false; return }
+        defer Files.close(move f)
+
+        let out = std.bytes.Bytes.with_capacity(32)
+        out.push_byte(42u8)
+        let expected = b"*".to_vec()
+        for (at, len) in [(7u64, 3u64), (10, 0), (0, 5), (9, 2), (11, 1), (3, 4)] {
+            match try std.sys.Fs.read_exact_at(fd, at, len) {
+                .Ok(bytes) => {
+                    assert f.read_exact_into(at, len, mut out)
+                    expected.append_copy(bytes)
+                }
+                .Err(e) => {
+                    assert e.kind is .UnexpectedEof
+                    assert !f.read_exact_into(at, len, mut out)
+                }
+            }
+            assert out.view_of() == expected.view_of()
+        }
+    }
+}
+
+test "exact reads reject wide offsets and insufficient space before narrowing or growing" {
+    provide { FakeFiles } {
+        assert Files.write("/pack", b"abcd")
+        let .Some(f) = Files.open("/pack") else { assert false; return }
+        defer Files.close(move f)
+        let out = std.bytes.Bytes.with_capacity(4)
+        let cap = out.cap()
+        out.resize(cap - 2, 1u8)
+        assert !f.read_exact_into(0, 3, mut out)
+        assert !f.read_exact_into(4294967296, 1, mut out)
+        assert !f.read_exact_into(2147483648, 0, mut out)
+        assert !f.read_exact_into(1, 18446744073709551615, mut out)
+        assert out.cap() == cap && out.len() == cap - 2
+        assert f.read_exact_into(2, 2, mut out)
+        assert out.len() == cap && out.view_of()[cap - 3..cap] == b"\x01cd"
+    }
+}
+
+test "exact reads roll back earlier chunks when the last one is short" {
+    provide { FakeFiles } {
+        let data = Vec.filled<u8>(262146, 9u8)
+        data[262144] = 8u8
+        assert Files.write("/pack", data)
+        let .Some(f) = Files.open("/pack") else { assert false; return }
+        defer Files.close(move f)
+        let out = std.bytes.Bytes.with_capacity(262148)
+        out.push_byte(1u8)
+        assert !f.read_exact_into(0, 262147, mut out) && out.view_of() == b"\x01"
+        assert f.read_exact_into(1, 262145, mut out)
+        assert out.view_of()[1..262146] == data[1..262146]
+    }
+}
+
+test "MemFs replaces an existing name while Files refuses it" {
+    provide { FakeFiles, std.sys.MemFs } {
+        assert Files.write("/src", b"new") && Files.write("/dst", b"old")
+        assert !Files.rename("/src", "/dst")
+        assert Files.read("/src") == .Some(b"new".to_vec()) && Files.read("/dst") == .Some(b"old".to_vec())
+
+        std.sys.Fs.write_atomic("/src", b"new")?
+        std.sys.Fs.write_atomic("/dst", b"old")?
+        let old = std.sys.Fs.open("/dst", .Read)?
+        defer std.sys.Fs.close_quiet(move old)
+        std.sys.Fs.rename("/src", "/dst")?
+        assert std.sys.Fs.read("/dst")? == b"new".to_vec()
+        assert std.sys.Fs.read_exact_at(old, 0, 3)? == b"old".to_vec()
+    }
+}
