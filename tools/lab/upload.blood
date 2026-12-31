@@ -1,0 +1,132 @@
+/// A transfer first goes into .lab-part. Verify the bytes the console read
+/// back before asking it to give a file its final name.
+namespace nds_lab
+
+fn sums_there(fd: std.os.Fd, path: str, from: u64, count: u64, what: str) -> Vec<u8>
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio }
+    fails { Lost, nds_host.Error, std.sys.IoError } {
+    let reply = want(fd, "SUM $from $count $path")?
+    let fields = reply.split_whitespace()
+    let bad = Lost { why: "SUM: $reply" }
+    if fields.len() != 3 || fields[0] != "OK" { fail bad }
+    let size = std.num.parse_u64(fields[1]) ?? fail bad
+    let n = std.num.parse_u64(fields[2]) ?? fail bad
+    if size > 0xffffffff || n > pieces(size) || (count != 0 && n > count) { fail bad }
+    download(fd, n * RECORD, what)?
+}
+
+fn report_sent(n: u64, ms: u64) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    nds_host.say("sent   ${size_of(n)} in ${tenths(ms, 1000)} s, ${speed(n, ms)}")?
+}
+
+/// Return the number of complete pieces verified before writing.
+fn upload(fd: std.os.Fd, path: str, data: [u8], local: [u8]) -> u64
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio }
+    fails { Lost, nds_host.Error, std.sys.IoError } {
+    let from = 0u64
+    if stored(ask(fd, "STAT $path.lab-part")?) is .Some(part) && part.size >= PIECE {
+        let there = sums_there(fd, "$path.lab-part", 0, 0, "look")?
+        from = resume(data.len, part.size, local, there.view_of())
+        if from != 0 { nds_host.say("going on after ${size_of(from)}")? }
+    }
+    let line = "SEND $from ${data.len} $path"
+    let reply = ask(fd, line)?
+    let left = data.len - from
+    if reply == "NO no room on the card" {
+        fail nds_host.error("there is no room on the card for the ${size_of(left)} of $path: nothing that was there changed")
+    }
+    if !reply.starts_with("OK") { fail nds_host.error("$line: $reply") }
+    let start = std.time.Timer.start()
+    pour(fd, data[from..data.len])?
+    let response = answer(fd, 180)?
+    if !response.starts_with("OK") { fail nds_host.error("$path: $response") }
+    if left != 0 { report_sent(left, start.elapsed_ms())? }
+    from / PIECE
+}
+
+@derive(Copy)
+enum Attempt {
+    Done,
+    ReadAgain,
+    SendWhole,
+    Corrupt,
+}
+
+fn send_whole(fd: std.os.Fd, path: str, data: [u8], local: [u8], exists: bool) -> Attempt
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Env, std.sys.Fs }
+    fails { Lost, nds_host.Error, std.sys.IoError } {
+    let from = upload(fd, path, data, local)?
+    let start = std.time.Timer.start()
+    if data.len > from * PIECE {
+        let there = sums_there(fd, "$path.lab-part", from, 0, "check")?
+        if there.view_of() != local[from * RECORD..local.len] {
+            nds_host.say("it did not arrive well, sending that again")?
+            return .Corrupt
+        }
+    }
+    let ms = start.elapsed_ms()
+    let how = if exists { "over" } else { "new" }
+    let reply = want(fd, "MOVE $how ${data.len} $path")?
+    if stored(reply) is .Some(file) { remember_sums(path, file, local) }
+    nds_host.say("ok     $path, ${size_of(data.len)}; read back and checked in ${tenths(ms, 1000)} s")?
+    .Done
+}
+
+/// Check changed ranges for an in-place update, otherwise check the whole file.
+priv fn check_patch(fd: std.os.Fd, path: str, local: [u8], spans: Vec<Span>) -> Option<u64>
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio }
+    fails { Lost, nds_host.Error, std.sys.IoError } {
+    let read = 0u64
+    for span in spans {
+        if span.len == 0 { continue }
+        let from = span.to / PIECE
+        let end = pieces(span.to + span.len)
+        let there = sums_there(fd, path, from, end - from, "check")?
+        if there.view_of() != local[from * RECORD..end * RECORD] { return .None }
+        read += span.len
+    }
+    .Some(read)
+}
+
+priv fn apply_patch(fd: std.os.Fd, total: u64) -> str
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio }
+    fails { Lost, std.sys.IoError } {
+    request(fd, "APPLY")?
+    let progress = progress_start()
+    loop {
+        let line = answer(fd, 180)?
+        if (try line.strip_prefix("+ ")) is .Ok(done) {
+            progress.show("put in", std.num.parse_u64(done) ?? 0u64, total)?
+        } else {
+            progress.clear()?
+            return line
+        }
+    }
+}
+
+fn send_patch(fd: std.os.Fd, path: str, data: [u8], local: [u8], old: Stored, patch: Patch, check: bool) -> Attempt
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Env }
+    fails { Lost, nds_host.Error, std.sys.IoError } {
+    let note = if patch.in_place { "" } else { "; the card makes the new file from the old one, which moved inside" }
+    nds_host.say("${size_of(patch.changed)} of ${size_of(data.len)} changed$note")?
+    let bytes = encode_patch(data, path, old, patch)
+    let digest = sums(bytes.view_of())
+    let _ = upload(fd, "/lab/patch.bin", bytes.view_of(), digest.view_of())?
+    let start = std.time.Timer.start()
+    let response = apply_patch(fd, if patch.in_place { 2 * patch.changed } else { data.len })?
+    let file = stored(response) ?? {
+        nds_host.say("the lab did not do it: $response")?
+        if response.contains("another one") || response.contains("not what it was") { return .ReadAgain }
+        return .SendWhole
+    }
+    nds_host.say("put in in ${tenths(start.elapsed_ms(), 1000)} s")?
+    let touched: Vec<Span> = if patch.in_place && !check { patch.parts.clone() } else { [Span { to: 0, len: data.len }] }
+    let timer = std.time.Timer.start()
+    let read = check_patch(fd, path, local, touched)? ?? {
+        nds_host.say("what the card has is not what it should be: sending all of it")?
+        return .SendWhole
+    }
+    remember_sums(path, file, local)
+    nds_host.say("ok     $path, ${size_of(data.len)}; read back and checked ${size_of(read)} in ${tenths(timer.elapsed_ms(), 1000)} s")?
+    .Done
+}

@@ -1,0 +1,42 @@
+/// The console sends RGB555. A playback picture also contains the other
+/// display engine's registers and memory, reconstructed in screens.blood.
+namespace nds_lab
+
+const WIDTH: u64 = 256
+const HEIGHT: u64 = 192
+const MAIN_BYTES: u64 = WIDTH * HEIGHT * 2
+const ROW_BYTES: u64 = 1 + 3 * WIDTH
+
+priv fn chunk(mut out: Vec<u8>, name: [u8], data: [u8]) {
+    out.push_u32_be(data.len.to_u32())
+    out.push_bytes(name)
+    out.push_bytes(data)
+    out.push_u32_be(std.hash.crc32_from(std.hash.crc32(name), data))
+}
+
+/// Each row begins with filter 0, followed by the three 8-bit channels.
+fn png(rows: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = [137, 80, 78, 71, 13, 10, 26, 10]
+    let header: Vec<u8> = []
+    header.push_u32_be(WIDTH.to_u32())
+    header.push_u32_be((rows.len / ROW_BYTES).to_u32())
+    header.push_bytes([8u8, 2, 0, 0, 0])
+    chunk(mut out, b"IHDR", header.view_of())
+    let compressed = std.compress.deflate.deflate_zlib(rows)
+    chunk(mut out, b"IDAT", compressed.view_of())
+    chunk(mut out, b"IEND", [])
+    out
+}
+
+fn single_screen(data: [u8]) -> Vec<u8> requires data.len == MAIN_BYTES {
+    let rows: Vec<u8> = Vec.with_capacity(ROW_BYTES * HEIGHT)
+    for i in 0..(WIDTH * HEIGHT) {
+        if i % WIDTH == 0 { rows.push(0) }
+        let color = std.bytes.load_u16_le(data, i * 2)
+        for shift in [0u16, 5, 10] {
+            let value = ((color >> shift) & 31).to_u8()
+            rows.push((value << 3) | (value >> 2))
+        }
+    }
+    png(rows.view_of())
+}

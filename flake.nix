@@ -104,7 +104,7 @@
         blood-nds = pkgs.stdenvNoCC.mkDerivation {
           name = "blood-nds";
           src = self;
-          nativeBuildInputs = [ blood pkgs.makeWrapper pkgs.perl ];
+          nativeBuildInputs = [ blood pkgs.makeWrapper ];
           dontConfigure = true;
           buildPhase = ''
             export HOME=$TMPDIR BLOOD_CC=${clang}/bin/clang
@@ -116,7 +116,6 @@
           installPhase = ''
             mkdir -p $out/share/blood-nds $out/bin $out/libexec
             cp -r apps sdk tools template $out/share/blood-nds/
-            patchShebangs --build "$out/share/blood-nds/tools"
             cp build/blood-nds $out/libexec/
             makeWrapper $out/libexec/blood-nds $out/bin/blood-nds \
               --set BLOOD_NDS_HOME $out/share/blood-nds \
@@ -126,7 +125,7 @@
               --set-default BLOOD_NDS_TLS ${mbedtls} \
               --set-default BLOOD_NDS_WIFI ${dswifi} \
               --set-default BLOOD_NDS_EMU ${emulator} \
-              --prefix PATH : ${pkgs.lib.makeBinPath [ blood split pkgs.bash pkgs.coreutils pkgs.findutils pkgs.gnugrep pkgs.gnused pkgs.llvmPackages_21.llvm pkgs.imagemagick pkgs.perl pkgs.curl pkgs.git ]}
+              --prefix PATH : ${pkgs.lib.makeBinPath [ blood split pkgs.coreutils pkgs.llvmPackages_21.llvm pkgs.imagemagick pkgs.curl pkgs.git ]}
           '';
           # tests/run uses the checkout. Exercise the installed wrapper and its copy of the SDK too.
           doInstallCheck = true;

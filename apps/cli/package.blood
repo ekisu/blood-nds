@@ -1,7 +1,7 @@
 Package {
     name: "blood_nds"
     entry: "blood_nds.main"
-    caps: [.Fs, .Env, .Process, .Stdio, .Clock]
+    caps: [.Fs, .Env, .Process, .Stdio, .Clock, .Net]
     ffi: Ffi {}
     deps: [
         Dep { name: "nds_lab", caps: [] }

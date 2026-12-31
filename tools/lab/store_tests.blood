@@ -1,0 +1,32 @@
+namespace nds_lab
+
+test "names on the card include folders and spaces but never Lab's transfer files" {
+    for path in ["/abc", "/folder/my game.nds", "/lab/foo", "/lab/patch.bin.more", "/dados/ç"] {
+        assert (try check_path(path)) is .Ok(_)
+    }
+    for path in ["", "x", "/", "/x/", "/x//y", "/a/../y", "/x./y", "/x ", "/x\ny", "/a:1", "/x?y",
+        "/lab/swap.txt", "/Lab/PATCH.bin", "/lab/patch.bin/x", "/a.lab-PART", "/a.lab-old", "/b.lab-new"] {
+        assert (try check_path(path)) is .Err(_)
+    }
+}
+
+test "Lab control replies distinguish old firmware, folders and files" {
+    assert version("OK lab 2, DSi mode") == .Some(2)
+    assert version("OK lab 3") == .Some(3)
+    assert version("OK") is .None
+    assert stored("OK folder") is .None && stored("NO no such file") is .None
+    assert stored("OK 262144 1570000000") is .Some(file) && file.size == 262144 && file.time == 1570000000
+}
+
+test "a transfer receipt is usable only for that name, size and card time" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Fs.make_dir_all(state_dir())?
+        let file = Stored { size: 5, time: 68 }
+        let local = sums(b"hello")
+        remember_sums("/x", file, local.view_of())
+        assert remembered("/x", file) == .Some(local)
+        assert remembered("/y", file) is .None
+        assert remembered("/x", Stored { size: 3, time: 68 }) is .None
+        assert remembered("/x", Stored { size: 5, time: 69 }) is .None
+    }
+}

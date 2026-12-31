@@ -1,0 +1,92 @@
+/// NDSSHOT1 in sdk/runtime/arm9/play.c: a 5604-byte Picture followed by
+/// two VRAM banks and the captured main display. Offsets below are bytes.
+namespace nds_lab
+
+const HEADER: u64 = 5604
+const BANK: u64 = 131072
+const PALETTE: u64 = 3556
+const OAM: u64 = 4580
+
+fn half(data: [u8], at: u64) -> u64 { std.bytes.load_u16_le(data, at).to_u64() }
+
+@derive(Copy)
+struct Layer {
+    index: u64,
+    control: u64,
+    bitmap: bool,
+}
+
+fn backgrounds(data: [u8], mode: u64, mut missing: Set<str>) -> Vec<Layer> {
+    let kind = mode & 7
+    let layers: Vec<Layer> = []
+    for n in 0..4 {
+        if (mode >> (8 + n) & 1) == 0 { continue }
+        let c = half(data, 24 + n * 2)
+        let flat = (n == 3 && kind >= 3 && kind <= 5) || (n == 2 && kind == 5)
+        if flat && c & 128 != 0 {
+            layers.push(Layer { index: n, control: c, bitmap: true })
+        } else if flat || (n == 3 && kind != 0 && kind < 3) || (n == 2 && (kind == 2 || kind == 4)) || kind > 5 {
+            let _ = missing.insert("layer $n in this mode")
+        } else {
+            if c & 64 != 0 { let _ = missing.insert("a mosaic") }
+            if c & 128 != 0 && mode & (1 << 30) != 0 { let _ = missing.insert("an extended palette") }
+            layers.push(Layer { index: n, control: c, bitmap: false })
+        }
+    }
+    layers
+}
+
+@derive(Copy)
+enum TileBank { Background, Sprite }
+
+/// A tile can be flipped, have a 16-color palette, or use all 256 colors.
+fn tile_index(bank: [u8], base: u64, deep: bool, palette: u64, tile: u64, x: u64, y: u64, source: TileBank) -> u64 {
+    let pixel = tile * 64 + (y & 7) * 8 + (x & 7)
+    let at = base + (if deep { pixel } else { pixel / 2 })
+    if source is .Sprite { at = at % BANK } else if at >= BANK { return 0 }
+    let byte = bank[at].to_u64()
+    if deep { return byte }
+    let value = (byte >> ((x & 1) * 4)) & 15
+    if value == 0 { 0u64 } else { value + palette * 16 }
+}
+
+fn text_pixel(data: [u8], layer: Layer, x: u64, y: u64) -> Option<u64> {
+    let c = layer.control
+    let scroll = 98 + (y * 4 + layer.index) * 4
+    let at = (x + half(data, scroll)) & (if c & 16384 != 0 { 511u64 } else { 255u64 })
+    let row = (y + half(data, scroll + 2)) & (if c & 32768 != 0 { 511u64 } else { 255u64 })
+    let map = ((c >> 8) & 31) * 2048 + ((row >> 3) & 31) * 64 + ((at >> 3) & 31) * 2
+    if row >= 256 { map += if c & 16384 != 0 { 4096 } else { 2048 } }
+    if at >= 256 { map += 2048 }
+    let cell = half(data, HEADER + map)
+    let px = if cell & 1024 == 0 { at & 7 } else { 7 - (at & 7) }
+    let py = if cell & 2048 == 0 { row & 7 } else { 7 - (row & 7) }
+    let base = ((c >> 2) & 15) * 16384
+    let color = tile_index(data[HEADER..HEADER + BANK], base, c & 128 != 0, cell >> 12, cell & 1023, px, py, .Background)
+    if color == 0 { .None } else { .Some(half(data, PALETTE + color * 2)) }
+}
+
+priv fn place(data: [u8], at: u64) -> i64 { std.bytes.load_i32_le(data, at).to_i64() }
+
+fn bitmap_pixel(data: [u8], layer: Layer, x: u64, y: u64) -> Option<u64> {
+    let c = layer.control
+    let size = c >> 14
+    let w = [128i64, 256, 512, 512][size]
+    let h = [128i64, 256, 256, 512][size]
+    let start = 40 + (layer.index - 2) * 24
+    let px = (place(data, start + 16) + place(data, start + 4) * y.to_i64() + place(data, start) * x.to_i64()) >> 8
+    let py = (place(data, start + 20) + place(data, start + 12) * y.to_i64() + place(data, start + 8) * x.to_i64()) >> 8
+    if c & 8192 != 0 { px = px & (w - 1); py = py & (h - 1) }
+    else if px < 0 || py < 0 || px >= w || py >= h { return .None }
+    let at = (py * w + px).to_u64()
+    let base = ((c >> 8) & 31) * 16384
+    if c & 4 != 0 {
+        if base + at * 2 >= BANK { return .None }
+        let color = half(data, HEADER + base + at * 2)
+        if color & 32768 == 0 { .None } else { .Some(color & 32767) }
+    } else {
+        if base + at >= BANK { return .None }
+        let color = data[HEADER + base + at].to_u64()
+        if color == 0 { .None } else { .Some(half(data, PALETTE + color * 2)) }
+    }
+}

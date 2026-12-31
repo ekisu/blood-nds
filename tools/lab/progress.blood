@@ -1,0 +1,42 @@
+namespace nds_lab
+
+fn tenths(n: u64, unit: u64) -> str {
+    let value = (n * 10 + unit / 2) / unit
+    "${value / 10}.${value % 10}"
+}
+
+fn size_of(n: u64) -> str {
+    if n < 1024 * 1024 { "${(n + 1023) / 1024} KB" } else { "${tenths(n, 1024 * 1024)} MB" }
+}
+
+fn speed(n: u64, ms: u64) -> str {
+    let elapsed = if ms < 10 { 10u64 } else { ms }
+    "${n * 1000 / 1024 / elapsed} KB/s"
+}
+
+@derive(Copy)
+struct Progress {
+    timer: std.time.Timer,
+    terminal: bool,
+    last: u64,
+}
+
+fn progress_start() -> Progress needs { std.sys.Stdio, std.sys.Clock } {
+    Progress { timer: std.time.Timer.start(), terminal: std.sys.Stdio.is_tty(1), last: 0 }
+}
+
+fn Progress.show(mut p: Progress, what: str, done: u64, all: u64)
+    needs { std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    let ms = p.timer.elapsed_ms()
+    let every = if p.terminal { 1000u64 } else { 15000u64 }
+    if ms - p.last < every { return }
+    p.last = ms
+    let spaces = if what.len < 6 { " ".repeat(6 - what.len) } else { "" }
+    let text = "$what$spaces ${size_of(done)} of ${size_of(all)}, ${speed(done, ms)}"
+    if p.terminal { std.sys.Stdio.write_out("\r$text\x1b[K")? }
+    else { nds_host.say(text)? }
+}
+
+fn Progress.clear(p: Progress) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if p.terminal && p.last != 0 { std.sys.Stdio.write_out("\r\x1b[K")? }
+}

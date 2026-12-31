@@ -9,7 +9,8 @@ pub fn send_rom(project: nds_build.Project, rom: str, host: str, folder: str)
 }
 
 pub fn install(home: str, host: str, update: bool)
-    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock }
+    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock,
+        std.sys.Net, std.sys.Poll, std.sys.Dns }
     fails { nds_host.Error, std.sys.IoError } {
     nds_build.need_blocksds()?
     nds_build.need_wifi("the lab")?
@@ -18,7 +19,11 @@ pub fn install(home: str, host: str, update: bool)
     let dir = tmp.path()
     nds_build.link(home, dir, .Lab)?
     if update {
-        nds_host.run(nds_host.command(".", "perl", ["$home/tools/lab/client", "update", host.clone(), "$dir/lab.nds"]))?
+        let rom = std.sys.Fs.read("$dir/lab.nds")?
+        try { update_lab(host, rom.view_of())? } catch {
+            Lost { why } => fail nds_host.error(why),
+            _ => ?,
+        }
     } else {
         nds_host.run(nds_host.command(dir, "curl", ["-fsS", "--connect-timeout", "10", "--ftp-create-dirs",
             "-T", "lab.nds", "ftp://$host/lab/lab.nds"]))?
@@ -26,31 +31,16 @@ pub fn install(home: str, host: str, update: bool)
     }
 }
 
-pub struct Transfer {
-    pub host: str,
-    pub file: str,
-    pub path: str,
-    pub mkdir: bool,
-    pub replace: bool,
-    pub check: bool,
-}
-
-pub fn send(home: str, request: Transfer)
-    needs { std.sys.Process } fails { nds_host.Error, std.sys.IoError } {
-    let args: Vec<str> = ["$home/tools/lab/client", "send", request.host.clone(), request.file.clone(), request.path.clone()]
-    if request.mkdir { args.push("--mkdir") }
-    if request.replace { args.push("--replace") }
-    if request.check { args.push("--check") }
-    nds_host.run(nds_host.command(".", "perl", args))?
-}
-
 pub fn run(home: str, p: nds_build.Project, host: str, seconds: str, script: Option<str>)
-    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock }
+    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock,
+        std.sys.Net, std.sys.Poll, std.sys.Dns }
     fails { nds_host.Error, std.sys.IoError } {
     let play = script is .Some(_)
     let rom = nds_build.build(home, p, .Lab { seconds: seconds.clone(), play })?
-    let verb = if play { "play" } else { "run" }
-    let args: Vec<str> = ["$home/tools/lab/client", verb, host.clone(), rom, "build/lab", seconds.clone()]
-    if script is .Some(path) { args.push(path.clone()) }
-    nds_host.run(nds_host.command(p.root, "perl", args))?
+    let bytes = std.sys.Fs.read("${p.root}/$rom")?
+    let limit = std.num.parse_u64(seconds) ?? fail nds_host.error("invalid Lab time limit")
+    try { run_game(host, bytes.view_of(), "${p.root}/build/lab", limit, script)? } catch {
+        Lost { why } => fail nds_host.error(why),
+        _ => ?,
+    }
 }

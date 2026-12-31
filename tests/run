@@ -82,7 +82,7 @@ sed -i '/nds.Console.EmulatedControl.hold/a\        nds.Log.shot()' game/main_te
 mkdir "$tmp/other" "$tmp/tool"
 cp -r game assets workspace.blood nds.toml "$tmp/other/"
 cp -r "$root"/{apps,sdk,tools} "$tmp/tool/"
-echo '# unrelated' >> "$tmp/tool/tools/lab/client"
+echo '// unrelated' >> "$tmp/tool/tools/lab/send.blood"
 echo '// unrelated' >> "$tmp/tool/apps/lab/lab.c"
 (
   cd "$tmp/other"

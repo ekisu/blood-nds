@@ -1,0 +1,173 @@
+/// Lab v3 divides a file into 64 KiB pieces. Each SUM record has the protocol's
+/// 16-byte MD5 checksum and, for a whole piece, its first 32 bytes.
+namespace nds_lab
+
+const PIECE: u64 = 65536
+const RECORD: u64 = 48
+const MAX_PIECES: u64 = 32768
+
+@derive(Copy)
+struct Stored {
+    size: u64,
+    time: u32,
+}
+
+@derive(Copy)
+struct Span {
+    to: u64,
+    len: u64,
+    from: Option<u64> = .None,
+}
+
+struct Patch {
+    in_place: bool,
+    parts: Vec<Span>,
+    changed: u64,
+}
+
+fn pieces(size: u64) -> u64 { (size + PIECE - 1) / PIECE }
+
+fn sums(data: [u8]) -> Vec<u8> {
+    let result: Vec<u8> = Vec.with_capacity(pieces(data.len) * RECORD)
+    for i in 0..pieces(data.len) {
+        let start = i * PIECE
+        let end = if start + PIECE < data.len { start + PIECE } else { data.len }
+        let digest = std.crypto.md5(data[start..end])
+        result.push_bytes(digest)
+        if end - start == PIECE { result.push_bytes(data[start..start + 32]) }
+        else { result.push_bytes([0u8; 32]) }
+    }
+    result
+}
+
+fn resume(size: u64, have: u64, local: [u8], remote: [u8]) -> u64 {
+    if size == have && remote == local { return size }
+    let offset = 0u64
+    while offset + PIECE <= have && offset + PIECE <= size {
+        let pos = offset / PIECE * RECORD
+        if pos + 16 > remote.len || local[pos..pos + 16] != remote[pos..pos + 16] { break }
+        offset += PIECE
+    }
+    offset
+}
+
+priv fn matches(data: [u8], at: u64, size: u64, digest: [u8]) -> bool {
+    if at > data.len || size > data.len - at { return false }
+    let actual = std.crypto.md5(data[at..at + size])
+    actual[0..16] == digest
+}
+
+/// Once one block has moved, its neighbours usually moved by the same distance.
+/// Bound the time spent looking for moved blocks in a completely different file.
+fn unchanged(data: [u8], size: u64, remote: [u8]) -> Vec<Span> needs { std.sys.Clock } {
+    if remote.len != pieces(size) * RECORD { return [] }
+    let start = std.time.Timer.start()
+    let found: Vec<Span> = []
+    let shift = 0i64
+    for i in 0..pieces(size) {
+        let offset = i * PIECE
+        let len = if size - offset > PIECE { PIECE } else { size - offset }
+        let digest = remote[i * RECORD..i * RECORD + 16]
+        let head = remote[i * RECORD + 16..(i + 1) * RECORD]
+        let to = (offset.to_i64() + shift).to_u64()
+        if !matches(data, to, len, digest) {
+            if start.elapsed_ms() > 20000 || head[1..32] == head[0..31] { continue }
+            let from = if to < data.len { to } else { 0u64 }
+            to = std.bytes.find(data, from, data.len, head)
+            if to == data.len && from > 0 { to = std.bytes.find(data, 0, data.len, head) }
+            if !matches(data, to, len, digest) { continue }
+            shift = to.to_i64() - offset.to_i64()
+        }
+        found.push(Span { to, len, from: .Some(offset) })
+    }
+    found.sort_by(|a: Span, b: Span| -> std.Ordering {
+        if a.to < b.to { .Less } else if a.to > b.to { .Greater } else { .Equal }
+    })
+    let runs: Vec<Span> = []
+    for item in found {
+        if !runs.is_empty() {
+            let last = runs.len() - 1
+            let end = runs[last].to + runs[last].len
+            if item.to < end { continue }
+            if item.to == end && runs[last].from is .Some(old) && item.from == .Some(old + runs[last].len) {
+                runs[last].len += item.len
+                continue
+            }
+        }
+        runs.push(item)
+    }
+    runs
+}
+
+priv fn plan(size: u64, kept: Vec<Span>, in_place: bool) -> Patch {
+    let parts: Vec<Span> = []
+    let start = 0u64
+    let changed = 0u64
+    for span in kept {
+        if in_place && span.from != .Some(span.to) { continue }
+        if span.to > start {
+            parts.push(Span { to: start, len: span.to - start })
+            changed += span.to - start
+        }
+        if !in_place { parts.push(span) }
+        start = span.to + span.len
+    }
+    if size > start {
+        parts.push(Span { to: start, len: size - start })
+        changed += size - start
+    }
+    Patch { in_place, parts, changed }
+}
+
+/// Choose the quickest of a full transfer, an in-place edit and a reconstruction
+/// on the card. The three rates are measured bytes per second on a DSi.
+fn choose(size: u64, kept: Vec<Span>) -> Option<Patch> {
+    let net = 1470000.0
+    let read = 7200000.0
+    let write = 2400000.0
+    let edit = plan(size, kept, true)
+    let make = plan(size, kept, false)
+    let total = size.to_f64()
+    let few = edit.changed.to_f64()
+    let whole = total / net + total / read
+    let place = few / net + 3.0 * few / read + few / write
+    let copy = make.changed.to_f64() / net + 2.0 * total / read + total / write
+    if place >= whole && copy >= whole { return .None }
+    let patch = if place <= copy { edit } else { make }
+    if patch.parts.len() > MAX_PIECES { .None } else { .Some(patch) }
+}
+
+/// The table and changed bytes share the layout in apps/lab/lab_files.h.
+fn encode_patch(data: [u8], path: str, old: Stored, patch: Patch) -> Vec<u8> {
+    let start = pieces(288 + 32 * patch.parts.len()) * PIECE
+    let out: Vec<u8> = Vec.with_capacity(start + patch.changed)
+    out.push_bytes(b"LABPAT01")
+    out.push_u32_le(if patch.in_place { 1 } else { 0 })
+    out.push_u32_le(old.size.to_u32())
+    out.push_u32_le(old.time)
+    out.push_u32_le(data.len.to_u32())
+    out.push_u32_le(patch.parts.len().to_u32())
+    out.push_u32_le(start.to_u32())
+    out.push_bytes(path)
+    out.resize_u8(288, 0)
+    let at = start
+    for part in patch.parts {
+        out.push_u32_le(part.to.to_u32())
+        out.push_u32_le(part.len.to_u32())
+        if part.from is .Some(from) {
+            out.push_u32_le(1)
+            out.push_u32_le(from.to_u32())
+        } else {
+            out.push_u32_le(0)
+            out.push_u32_le(at.to_u32())
+            at += part.len
+        }
+        let digest = std.crypto.md5(data[part.to..part.to + part.len])
+        out.push_bytes(digest)
+    }
+    out.resize_u8(start, 0)
+    for part in patch.parts {
+        if part.from is .None { out.push_bytes(data[part.to..part.to + part.len]) }
+    }
+    out
+}
