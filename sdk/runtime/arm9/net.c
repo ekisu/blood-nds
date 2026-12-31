@@ -173,6 +173,8 @@ static void keep_name_servers(void) {
     }
 }
 
+#include "dns.h"
+
 // Left alone, lwIP asks a host that says nothing 13 times, once a second, and then gives up: nix/dswifi.patch.
 #define CONNECT_MS 8000
 // In short waits when there is `leave`, to notice that the program gave up. `wrong` says how it failed, or 0 when

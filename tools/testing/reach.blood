@@ -84,6 +84,9 @@ priv fn console_declaration(target: str, caller: std.json.DocNode) -> bool {
     if (target == "std.sys.TlsRoots.Live" || target == "std.sys.SystemFs") && file == ".nds/nds/security.blood" {
         return (kind == "layer" && name == "nds.ConsoleRoots") || (kind == "bundle" && name == "nds.TlsRoots")
     }
+    if target == "std.sys.Dns.Live" && file == ".nds/nds/dns.blood" {
+        return (kind == "layer" && name == "nds.ConsoleDns") || (kind == "bundle" && name == "nds.Dns")
+    }
     if target != "std.sys.Net.Live" || file != ".nds/nds/sockets.blood" { return false }
     (kind == "layer" && name == "nds.ConsoleSockets") || (kind == "bundle" && name == "nds.Sockets")
 }

@@ -92,7 +92,7 @@ priv fn bindings(source: str, service: str) -> str fails { nds_host.Error } {
 pub fn calls(source: str) -> Calls fails { nds_host.Error } {
     // Append services in protocol order so existing call numbers stay stable.
     let all = bindings(source, "Shim")?
-    for service in ["SocketShim", "ClockShim", "RandomShim", "RootShim"] {
+    for service in ["SocketShim", "ClockShim", "RandomShim", "RootShim", "DnsShim"] {
         all.push("\n")
         all.push(bindings(source, service)?)
     }

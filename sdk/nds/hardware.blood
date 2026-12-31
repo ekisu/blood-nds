@@ -518,3 +518,7 @@ priv shareable extern service RandomShim {
 priv shareable extern service RootShim {
     fn root_der(index: u32, mut out: [u8]) -> i32 = "nds_root_der";
 }
+
+priv shareable extern service DnsShim {
+    fn dns_lookup(host: [u8], family: u32, mut out: [u8]) -> i32 = "nds_dns_lookup";
+}

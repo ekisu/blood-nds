@@ -36,6 +36,7 @@ echo "== packed roots for HTTPS"
 cc -std=c11 -Wall -Wextra -Werror "$root/tests/roots.c" -o "$tmp/roots"
 "$tmp/roots"
 echo "== random numbers for HTTPS"; "$root/tests/random"
+echo "== DNS with a simulated resolver"; "$root/tests/dns"
 echo "== TCP and UDP on IPv4 and IPv6 loopback"; "$root/tests/sockets"
 echo "== what TCP does on bad networks"; "$root/tests/tcp"
 echo "== stopwatch"; (cd "$root/examples/stopwatch" && "$tool" test && "$tool" build)

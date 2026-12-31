@@ -228,7 +228,8 @@ For a game loop, use `connect_start` and `connect_finish`, or `listen`
 and `accept_nonblocking`. Set the listener itself to non-blocking first;
 `accept_nonblocking` sets the mode of the accepted socket. Use `send_from`
 to track partial writes. A blocking operation can delay the next frame.
-The layer handles sockets only. Use `nds.Net` for HTTP and HTTPS.
+For name resolution, add [`nds.Dns`](docs/dns.md) to provide `std.sys.Dns`.
+Use `nds.Net` for HTTP and HTTPS.
 
 ### Background transfers
 
