@@ -1,0 +1,95 @@
+#!/usr/bin/env bash
+# Build a disposable host workspace using an unpacked Mbed TLS 3.6.8 release.
+set -euo pipefail
+if (( $# != 1 )); then echo "usage: $0 /path/to/mbedtls-3.6.8" >&2; exit 2; fi
+src=$(cd "$1" && pwd)
+grep -Eq '^#define MBEDTLS_VERSION_STRING +"3\.6\.8"' "$src/include/mbedtls/build_info.h"
+cd "$(dirname "$0")/.."
+mkdir -p build/host/{tests,nds_tls}
+cp ../../sdk/nds_tls/*.blood build/host/nds_tls/
+cp package.lock build/host/
+cp host/client_tests.blood build/host/tests/
+cp host/package.blood build/host/tests/
+cd build/host
+printf 'Workspace {\n    members: ["tests", "nds_tls"]\n    toolchain: "0.0.28"\n}\n' > workspace.blood
+
+# Only self-issued test material. A different CA, matching CN without SAN
+# and a real SAN leaf let the tests distinguish three identity failures.
+umask 077
+work=$(mktemp -d "$PWD/identity.XXXXXX")
+trap 'rm -rf "$work" tests/libpeer.a' EXIT
+(
+  cd "$work"
+  export MSYS2_ARG_CONV_EXCL=/CN=
+  # The test's UTC source is in 2040, deliberately independent of the host.
+  # Give both the CA and its leaves a validity window around that instant.
+  cat > issuer.cnf <<'CONF'
+[ca]
+default_ca = issuer
+[issuer]
+database = index
+new_certs_dir = .
+serial = serial
+default_md = sha256
+policy = names
+unique_subject = no
+[names]
+commonName = supplied
+[root]
+basicConstraints = critical,CA:TRUE
+keyUsage = critical,keyCertSign
+[leaf]
+basicConstraints = critical,CA:FALSE
+keyUsage = critical,digitalSignature
+extendedKeyUsage = serverAuth
+[dns]
+basicConstraints = critical,CA:FALSE
+keyUsage = critical,digitalSignature
+extendedKeyUsage = serverAuth
+subjectAltName = DNS:test.invalid
+CONF
+  : > index
+  echo 01 > serial
+  for ca in ca other; do
+    openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -sha256 \
+      -keyout "$ca.key" -out "$ca.csr" -subj "/CN=Test $ca" 2>/dev/null
+    openssl ca -batch -config issuer.cnf -selfsign -keyfile "$ca.key" -in "$ca.csr" \
+      -extensions root -startdate 391231000000Z -enddate 400106000000Z -out "$ca.pem" -notext
+    openssl x509 -in "$ca.pem" -outform DER -out "$ca.der"
+  done
+  sign() {
+    openssl ca -batch -config issuer.cnf -cert ca.pem -keyfile ca.key -in "$1.csr" \
+      -extensions "$2" -startdate 400102000000Z -enddate 400104000000Z -out "$3.crt" -notext
+    openssl x509 -in "$3.crt" -outform DER -out "$3.der"
+  }
+  openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout leaf.pem \
+    -out leaf.csr -subj '/CN=test.invalid' 2>/dev/null
+  openssl pkey -in leaf.pem -outform DER -out leaf.key
+  sign leaf leaf cn
+  sign leaf dns leaf
+  openssl req -new -newkey rsa:2048 -nodes -keyout rsa.pem -out rsa.csr -subj '/CN=test.invalid' 2>/dev/null
+  openssl pkey -in rsa.pem -outform DER -out rsa.key
+  sign rsa dns rsa
+  for f in ca.der other.der cn.der leaf.der leaf.key rsa.der rsa.key; do
+    echo "static const unsigned char ${f/./_}[] = {"
+    od -An -v -t u1 "$f" | awk '{ for (i=1;i<=NF;i++) printf "%d,", $i; print "" }'
+    echo '};'
+  done > identity.h
+)
+cc=${CC:-cc}
+ar=${AR:-ar}
+flags=(-std=gnu17 -I"$PWD/../../../../nix" '-DMBEDTLS_USER_CONFIG_FILE="tls13.h"' -I"$src/include" -DMBEDTLS_SSL_OUT_CONTENT_LEN=4096)
+# Host defaults retain the server and the OS entropy source. The ARM9 archive
+# has neither and is checked separately by tests/tls-provider/run.
+if [[ -n ${MBEDTLS_HOST_ARCHIVE:-} ]]; then
+  cp "$MBEDTLS_HOST_ARCHIVE" tests/libpeer.a
+else
+  mkdir -p objects
+  (cd objects; "$cc" "${flags[@]}" -I"$src/library" -O1 -c "$src"/library/*.c)
+  "$ar" rcs tests/libpeer.a objects/*.o
+fi
+"$cc" "${flags[@]}" -Wall -Wextra -Werror -I"$work" -c ../../host/peer.c -o "$work/peer.o"
+"$cc" "${flags[@]}" -Wall -Wextra -Werror -c ../../../../sdk/runtime/arm9/mbed.c -o "$work/bio.o"
+"$ar" rcs tests/libpeer.a "$work/peer.o" "$work/bio.o"
+blood test --offline --frozen --timeout 90
+blood test --offline --frozen --release --timeout 90

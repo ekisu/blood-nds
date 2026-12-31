@@ -1,0 +1,191 @@
+namespace nds
+
+// As in std.sim.SimPoll, Poll.Test owns the tokens, queue lifetime and waker.
+// The console only knows a queue ID, the sockets it watches and their interests.
+priv const POLL_TAG: u64 = 0x4e44535000000000u64 // "NDSP" above the native ID, distinct from SimPoll
+priv const POLL_EXISTS: i32 = -16i32
+priv const POLL_MISSING: i32 = -17i32
+priv const POLL_INTERRUPTED: i32 = -18i32
+priv const POLL_READ: u32 = 1u32
+priv const POLL_WRITE: u32 = 2u32
+priv const POLL_HANGUP: u32 = 4u32
+priv const POLL_ERROR: u32 = 8u32
+priv const POLL_SLICE_MS: u64 = 32u64
+
+priv fn poll_id(p: std.sys.Poller) -> i32 fails { std.sys.IoError } {
+    let tag = std.sys.test_poll_tag(p) ?? fail std.sys.io(.Invalid, "closed or foreign poller")
+    if tag <= POLL_TAG || tag > POLL_TAG + 2147483647u64 { fail std.sys.io(.Invalid, "foreign poller") }
+    (tag - POLL_TAG).to_i32()
+}
+
+priv fn poll_change(mut p: std.sys.Poller, fd: i32, token: std.sys.Token, interest: std.sys.Interest, replace: bool)
+    needs { PollShim } fails { std.sys.IoError } {
+    let id = poll_id(p)?
+    if fd < 0i32 { fail std.sys.io_of(std.os.EBADF, "") }
+    let mask = bit(interest.contains(.Readable), POLL_READ) | bit(interest.contains(.Writable), POLL_WRITE)
+    if mask == 0u32 || token == std.sys.WAKE_CHANNEL_TOKEN { fail std.sys.io(.Invalid, "") }
+    if interest.contains(.Edge) { fail std.sys.io_of(std.os.ENOTSUP, "") }
+    let status = PollShim.poll_watch(id, fd, mask, bit(replace, 1u32))
+    if status == POLL_EXISTS { fail std.sys.io(.Exists, "") }
+    if status == POLL_MISSING { fail std.sys.io(.NotFound, "") }
+    let _ = socket_result(status)?
+    // Closing a socket removes all its watches at once. A reused number can
+    // still have the old token in this queue; replace it on a fresh register.
+    provide { std.sys.Poll.Test } {
+        if std.sys.test_poll_registered(p, fd) {
+            std.sys.Poll.modify(mut p, fd, token, interest)?
+        } else {
+            std.sys.Poll.register(mut p, fd, token, interest)?
+        }
+    }
+}
+
+// Each native event packs the descriptor above four readiness bits.
+priv fn poll_ready(word: u32) -> std.sys.ReadySet {
+    let ready = std.sys.ReadySet.empty()
+    if word & (POLL_READ | POLL_HANGUP | POLL_ERROR) != 0u32 { ready = ready.with(.Readable) }
+    if word & (POLL_WRITE | POLL_ERROR) != 0u32 { ready = ready.with(.Writable) }
+    if word & POLL_HANGUP != 0u32 { ready = ready.with(.Hangup) }
+    if word & POLL_ERROR != 0u32 { ready = ready.with(.Failed) }
+    ready
+}
+
+// Round up only the remainder. Short slices let the game service a pending
+// waker and avoid overflowing DSWifi's conversion from ms to microseconds.
+priv fn poll_ms(ns: u64) -> u32 {
+    if ns >= POLL_SLICE_MS * 1000000u64 { return POLL_SLICE_MS.to_u32() }
+    ((ns + 999999u64) / 1000000u64).to_u32()
+}
+
+/// Level-triggered `std.sys.Poll` for `nds.Sockets`. Probe with `.Some(0u64)`
+/// once per frame or use `nds.FramePoll.wait` between frames.
+/// See `docs/poll.md` for the supported events and socket lifetime rules.
+pub layer Poll = { PollShim, ConsolePoll, ConsoleFramePoll }
+
+/// Wait for the registered sockets or give the next frame its turn. Zero
+/// means the caller should present a frame. This never draws or reads input.
+pub service FramePoll {
+    fn wait(mut p: std.sys.Poller, mut out: Vec<std.sys.PollEvent>) -> u64 fails { std.sys.IoError };
+}
+
+// VBlank starts at line 192 of 263. Aim for line 150, leaving time to
+// draw. Round down to whole milliseconds; near the cutoff just probe.
+// A batch that took us past VBlank must yield even if the socket is still ready.
+priv fn frame_timeout(previous: Option<u32>, frame: u32, line: u32) -> Option<u64> {
+    if previous is .Some(last) && last != frame { return .None }
+    if line >= 263u32 || (line >= 150u32 && line < 192u32) { return .None }
+    let lines = if line < 150u32 { 150u32 - line } else { 263u32 - line + 150u32 }
+    .Some((lines * 63u32 / 1000u32).to_u64() * 1000000u64)
+}
+
+priv fn frame_history() -> std.cell.Cell<Option<u32>> {
+    std.cell.Cell.new<Option<u32>>(.None)
+}
+
+priv fn wait_in_frame(mut p: std.sys.Poller, mut out: Vec<std.sys.PollEvent>,
+    previous: std.cell.Cell<Option<u32>>, frame: u32, line: u32)
+    -> u64 needs { std.sys.Poll } fails { std.sys.IoError } {
+    // Do not drain queued events (including a wake) when the frame is due.
+    let last = previous.replace(.None)
+    let ns = frame_timeout(last, frame, line) ?? { out.clear(); return 0u64 }
+    let count = std.sys.Poll.wait(mut p, mut out, .Some(ns))?
+    if count != 0u64 { previous.set(.Some(frame)) }
+    count
+}
+
+priv layer ConsoleFramePoll: FramePoll needs { PollShim } {
+    let previous: std.cell.Cell<Option<u32>> = frame_history()
+    fn wait(mut p: std.sys.Poller, mut out: Vec<std.sys.PollEvent>) -> u64 fails { std.sys.IoError } {
+        out.clear()
+        let _ = poll_id(p)?
+        let scan = PollShim.poll_scan()
+        // Bind the console provider here too. A layer dependency on the
+        // default Poll.Live would require host capabilities in the game.
+        provide { ConsolePoll } {
+            wait_in_frame(mut p, mut out, previous, (scan >> 32u64).to_u32(), (scan & 0xffffffffu64).to_u32())?
+        }
+    }
+}
+
+/// Set a simulated screen's VBlank counter and scanline (0 to 262).
+pub service FakeFramePollControl { fn scan(frame: u32, line: u32); }
+
+priv fn initial_scan() -> std.cell.Cell<(u32, u32)> {
+    std.cell.Cell.new<(u32, u32)>((0u32, 0u32))
+}
+
+/// Drive the same frame policy over a `std.sys.Poll.Test` queue.
+pub layer FakeFramePoll: FramePoll, FakeFramePollControl {
+    let previous: std.cell.Cell<Option<u32>> = frame_history()
+    let screen: std.cell.Cell<(u32, u32)> = initial_scan()
+    fn scan(frame: u32, line: u32) {
+        screen.set((frame, line))
+    }
+    fn wait(mut p: std.sys.Poller, mut out: Vec<std.sys.PollEvent>) -> u64 fails { std.sys.IoError } {
+        let (frame, line) = screen.get()
+        provide { std.sys.Poll.Test } {
+            wait_in_frame(mut p, mut out, previous, frame, line)?
+        }
+    }
+}
+
+priv layer ConsolePoll: std.sys.Poll needs { PollShim } {
+    fn open() -> std.sys.Poller fails { std.sys.IoError } {
+        let p = std.sys.test_poller()
+        let id = socket_result(PollShim.poll_open())?
+        std.sys.test_poll_set_tag(mut p, POLL_TAG + id.to_u64())?
+        p
+    }
+
+    fn register(mut p: std.sys.Poller, fd: i32, token: std.sys.Token, interest: std.sys.Interest) fails { std.sys.IoError } {
+        poll_change(mut p, fd, token, interest, false)?
+    }
+
+    fn modify(mut p: std.sys.Poller, fd: i32, token: std.sys.Token, interest: std.sys.Interest) fails { std.sys.IoError } {
+        poll_change(mut p, fd, token, interest, true)?
+    }
+
+    fn deregister(mut p: std.sys.Poller, fd: i32) fails { std.sys.IoError } {
+        let id = poll_id(p)?
+        if fd < 0i32 { fail std.sys.io_of(std.os.EBADF, "") }
+        let _ = socket_result(PollShim.poll_watch(id, fd, 0u32, 0u32))?
+        provide { std.sys.Poll.Test } { std.sys.Poll.deregister(mut p, fd)? }
+    }
+
+    fn wait(mut p: std.sys.Poller, mut out: Vec<std.sys.PollEvent>, timeout_ns: Option<u64>) -> u64 fails { std.sys.IoError } {
+        out.clear()
+        let id = poll_id(p)?
+        let words: [u32; 32] = [0u32; 32]
+        let ms = match timeout_ns { .Some(ns) => poll_ms(ns), .None => POLL_SLICE_MS.to_u32() }
+        let start = if ms > 0u32 && timeout_ns is .Some(_) { PollShim.poll_now_ns() } else { 0u64 }
+        // A wake already posted must not pay even one blocking slice.
+        if std.sys.test_poll_wake_signals(p) != 0u64 { ms = 0u32 }
+        loop {
+            let status = PollShim.poll_wait(id, ms, mut words)
+            if status == POLL_INTERRUPTED { return 0u64 }
+            let n = socket_count(status, words.len())?
+            for i in 0u64..n {
+                let word = words[i]
+                std.sys.test_poll_ready(mut p, (word >> 4u32).to_i32(), poll_ready(word))?
+            }
+            let count = provide { std.sys.Poll.Test } { std.sys.Poll.wait(mut p, mut out, timeout_ns)? }
+            if count != 0u64 || timeout_ns == .Some(0u64) { return count }
+            if timeout_ns is .Some(ns) {
+                let elapsed = PollShim.poll_now_ns() - start
+                if elapsed >= ns { return 0u64 }
+                ms = poll_ms(ns - elapsed)
+            } else {
+                ms = POLL_SLICE_MS.to_u32()
+            }
+        }
+    }
+
+    fn close(mut p: std.sys.Poller) fails { std.sys.IoError } {
+        if std.sys.test_poll_tag(p) is .Some(_) {
+            let _ = socket_result(PollShim.poll_close(poll_id(p)?))?
+        }
+        provide { std.sys.Poll.Test } { std.sys.Poll.close(mut p)? }
+    }
+
+    fn batch_capacity() -> u64 { 32u64 }
+}

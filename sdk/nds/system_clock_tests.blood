@@ -1,0 +1,79 @@
+namespace nds
+
+test "sleep slices follow one deadline across early and late wakes" {
+    let start = 4294967290u64
+    let end = start.saturating_add(clock_wait_us(std.time.Duration { ns: 300000001i64 }))
+    assert clock_slice_us(start, end) == 250000u32
+    assert clock_slice_us(start + 100000, end) == 200001u32
+    assert clock_slice_us(end - 1, end) == 1u32
+    assert clock_slice_us(end, end) == 0u32
+    assert clock_slice_us(end + 10, end) == 0u32
+    assert clock_slice_us(std.u64.MAX - 3, std.u64.MAX) == 3u32
+}
+
+test "the RTC covers 2099 without inventing a local time zone" {
+    let wall = clock_wall(4102444799u32, 0i32)
+    assert wall.ns == 4102444799000000000i64
+    assert clock_wall(0u32, 0i32).ns == 0
+    provide { TimeSource, Clock.AssumeUtc } {
+        assert (try std.sys.Clock.zone_offset(wall)) is .Err(std.sys.IoError { kind: .Invalid, .. })
+    }
+}
+
+priv layer SampleCounter: Monotonic {
+    fn now() -> u64 { 5000000000u64 }
+    fn sleep(_d: std.time.Duration) { () }
+}
+
+test "a UTC sample advances from capture without an RTC or an invented zone" {
+    let sample = UtcSample { utc: std.time.Timestamp { ns: 1700000000123456789i64 }, at_ns: 3000000000u64 }
+    provide { SampleCounter, Clock.FromUtc(sample) } {
+        assert std.sys.Clock.now() == 5000000000u64
+        let wall = std.sys.Clock.wall()
+        assert wall.ns == 1700000002123456789i64
+        assert (try std.sys.Clock.zone_offset(wall)) is .Err(std.sys.IoError { kind: .Invalid, .. })
+    }
+}
+
+test "a UTC sample saturates instead of wrapping" {
+    let sample = UtcSample { utc: std.time.Timestamp { ns: std.i64.MAX - 1 }, at_ns: 0u64 }
+    provide { SampleCounter, Clock.FromUtc(sample) } {
+        assert std.sys.Clock.wall().ns == std.i64.MAX
+    }
+}
+
+test "fixed offsets subtract seconds east of UTC and cross day boundaries" {
+    assert clock_wall(4102444799u32, 0i32).ns == 4102444799000000000i64
+    assert clock_wall(0u32, 20700i32).ns == -20700000000000i64
+    assert clock_wall(86399u32, -10800i32).ns == 97199000000000i64
+    provide { TimeSource, Clock.FixedOffset(-10800i32) } {
+        assert (try std.sys.Clock.zone_offset(std.time.Timestamp { ns: 0 })) is .Ok(-10800i64)
+    }
+}
+
+test "the fake console can set civil time and count microseconds independently" {
+    provide { FakeDevice, std.sys.Clock.Test } {
+        let time = Clock.now()
+        time.hour = 19u32
+        FakeMachineControl.set_time(time)
+        FakeMachineControl.pass(16)
+        assert Clock.now() == time && Clock.micros() == 16
+        let timer = std.time.Timer.start()
+        std.sys.Clock.sleep(std.time.millis(5))
+        assert timer.elapsed_ns() == 5000000
+        assert std.sys.Clock.wall().ns == 5000000i64
+        assert Clock.now() == time && Clock.micros() == 16
+    }
+}
+
+test "clock conversions round waits up and saturate readings without wrapping" {
+    assert clock_wait_us(std.time.Duration { ns: std.i64.MIN }) == 0
+    assert clock_wait_us(std.time.Duration { ns: 1i64 }) == 1
+    assert clock_wait_us(std.time.Duration { ns: 1000i64 }) == 1
+    assert clock_wait_us(std.time.Duration { ns: 1001i64 }) == 2
+    assert clock_wait_us(std.time.Duration { ns: std.i64.MAX }) == 9223372036854776
+    let last = std.u64.MAX / 1000
+    assert clock_ns(last) == 18446744073709551000u64
+    assert clock_ns(last + 1) == std.u64.MAX
+    assert clock_ns(std.u64.MAX) == std.u64.MAX
+}

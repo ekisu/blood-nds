@@ -1,0 +1,389 @@
+/// Opt-in TLS 1.3 client for Blood 0.0.28. See docs/tls-provider.md for
+/// the supported profile and the single, process-wide connection limit.
+namespace nds_tls
+
+priv shareable extern service Native {
+    fn start(host: [u8], alpn: [u8], signatures: [u16], utc_seconds: i64) -> u32 = "nds_mbed_start"
+    fn anchor(der: [u8]) -> u32 = "nds_mbed_anchor"
+    fn run(op: u32, input: [u8], mut plain: [u8], mut output: [u8], mut counts: [u32]) -> i32 = "nds_mbed_run"
+    fn cert(depth: u32, mut der: [u8]) -> u32 = "nds_mbed_cert"
+    fn free() = "nds_mbed_free"
+}
+
+priv const STEP: u32 = 0
+priv const APPROVE: u32 = 1
+priv const READ_ONE: u32 = 2
+priv const WRITE: u32 = 3
+priv const NOTIFY: u32 = 4
+priv const AGAIN: i32 = 0
+priv const INPUT: i32 = 1
+priv const PATH: i32 = 2
+priv const ESTABLISHED: i32 = 3
+priv const DATA: i32 = 4
+priv const HANDLED: i32 = 5
+priv const CLOSED: i32 = 6
+priv const SENT: i32 = 7
+
+priv fn bad(at: tls.Phase) -> tls.Error { .Protocol { rule: .InternalError, at } }
+priv fn invalid() -> tls.Error { .Protocol { rule: .IllegalParameter, at: .ClientHello } }
+
+priv struct Client {
+    priv gen: u32
+    priv roots: std.sync.Shared<tls.TrustStore>
+    priv name: tls.ServerName
+    priv now: std.time.Timestamp
+    priv protocols: Vec<str>
+    priv signatures: Vec<u16>
+    priv scheme: tls.SigScheme
+    priv chain_len: u8
+    priv not_after: i64
+    priv alive: bool
+    priv closed: bool
+}
+
+// The mutex protects transitions only. No native calls or shared-root visits
+// occur under it. A concurrent close marks the lease for disposal on return.
+priv enum Slot {
+    Empty
+    Ready { client: Client }
+    Busy { gen: u32, closing: bool }
+}
+
+priv fn dispose(move entry: Slot) needs { Native } {
+    if move entry is .Ready { client } {
+        let Client { roots, .. } = move client
+        std.sync.Shared.release<tls.TrustStore>(move roots)
+        Native.free()
+    }
+}
+
+priv fn shutdown(move state: std.sync.Mutex<Slot>) needs { Native } {
+    dispose(std.sync.Mutex.into_inner<Slot>(move state))
+}
+
+priv fn claim(state: view std.sync.Mutex<Slot>, issuer: tls.Conn.Issuer, c: tls.Conn,
+              session: bool) -> Client needs { Native } fails { tls.Error } {
+    let at: tls.Phase = if session { .Connected } else { .ClientHello }
+    let .Some((slot, gen)) = c.parts(issuer) else { fail bad(at) }
+    if slot != 0u32 { fail bad(at) }
+    let entry = std.sync.Mutex.with<Slot, Slot>(state) { mut s =>
+        let take = match s {
+            .Ready { client } => client.gen == gen && client.alive == session
+            _ => false
+        }
+        if take { std.mem.replace(mut s, Slot.Busy { gen, closing: false }) } else { Slot.Empty }
+    }
+    match move entry {
+        .Ready { client } => move client
+        .Empty | .Busy { .. } => fail bad(at)
+    }
+}
+
+priv fn finish(state: view std.sync.Mutex<Slot>, move client: Client, ok: bool) needs { Native } {
+    let (old, unused) = std.sync.Mutex.with<Slot, (Slot, Slot)>(state) { mut s =>
+        let next = Slot.Ready { client: move client }
+        if ok && s is .Busy { closing: false, .. } {
+            (std.mem.replace(mut s, move next), Slot.Empty)
+        } else {
+            (std.mem.replace(mut s, Slot.Empty), move next)
+        }
+    }
+    dispose(move old)
+    dispose(move unused)
+}
+
+priv fn query(state: view std.sync.Mutex<Slot>, issuer: tls.Conn.Issuer, c: tls.Conn, closed: bool) -> bool {
+    let .Some((slot, gen)) = c.parts(issuer) else { return false }
+    if slot != 0u32 { return false }
+    std.sync.Mutex.with<Slot, bool>(state) { mut s =>
+        match s {
+            .Ready { client } => client.gen == gen && client.alive && (!closed || client.closed)
+            _ => false
+        }
+    }
+}
+
+priv fn take_for_close(state: view std.sync.Mutex<Slot>, issuer: tls.Conn.Issuer, move c: tls.Conn) -> Slot {
+    let (slot, gen) = match c.into_parts(issuer) {
+        .Ok(pair) => pair
+        .Err(other) => { tls.Conn.abandon(move other); return .Empty }
+    }
+    if slot != 0u32 { return .Empty }
+    std.sync.Mutex.with<Slot, Slot>(state) { mut s =>
+        let take = match s {
+            .Ready { client } => client.gen == gen
+            .Busy { gen: g, .. } => g == gen
+            .Empty => false
+        }
+        if !take { Slot.Empty }
+        else if s is .Busy { .. } { std.mem.replace(mut s, Slot.Busy { gen, closing: true }) }
+        else { std.mem.replace(mut s, Slot.Empty) }
+    }
+}
+
+priv fn start(state: view std.sync.Mutex<Slot>, issuer: tls.Conn.Issuer, server: tls.ServerName,
+              roots: std.sync.Shared<tls.TrustStore>, alpn: [str], sigs: [tls.SigScheme],
+              now: std.time.Timestamp) -> tls.Conn needs { Native } fails { tls.Error } {
+    let .Dns { name } = server else { fail invalid() }
+    let .Ok(parsed) = try tls.ServerName.parse(name) else { fail invalid() }
+    if parsed != server || alpn.len > 8 { fail invalid() }
+    let wire: Vec<u8> = []
+    let protocols: Vec<str> = []
+    for p in alpn {
+        let bytes: [u8] = p
+        if bytes.len == 0 || bytes.len > 255 || wire.len() + bytes.len + 1 > 512 ||
+            std.bytes.find_byte_opt(bytes, 0) is .Some(_) || protocols.contains(p) { fail invalid() }
+        protocols.push(p.clone())
+        wire.push(bytes.len.to_u8())
+        wire.push_bytes(bytes)
+    }
+    let signatures: Vec<u16> = []
+    for sig in sigs {
+        if !(sig is .EcdsaP256Sha256 | .RsaPssRsaeSha256) || signatures.contains(sig.code()) {
+            fail .Protocol { rule: .NoCommonSignature, at: .ClientHello }
+        }
+        signatures.push(sig.code())
+    }
+    if signatures.is_empty() { signatures = [0x0403u16, 0x0804u16] }
+    let count = std.sync.Shared.with<tls.TrustStore, u64>(roots) { store => store.len() }
+    if count == 0 { fail .Cert { fault: .UnknownIssuer, depth: 0 } }
+    let gen = Native.start(std.bytes.of_str(name), wire.view_of(), signatures.view_of(), now.ns / 1000000000i64)
+    if gen == 0u32 { fail bad(.ClientHello) }
+    let der: Vec<u8> = []
+    for i in 0..count {
+        der.clear()
+        std.sync.Shared.with<tls.TrustStore, ()>(roots) { store =>
+            der.push_bytes(store.anchors()[i].der.view_of())
+        }
+        if Native.anchor(der.view_of()) != 1u32 {
+            Native.free()
+            fail .Cert { fault: .BadEncoding, depth: 0 }
+        }
+    }
+    let client = Client { gen, roots: std.sync.Shared.share<tls.TrustStore>(roots), name: parsed, now,
+        protocols, signatures, scheme: .EcdsaP256Sha256, chain_len: 0, not_after: 0, alive: false, closed: false }
+    let old = std.sync.Mutex.with<Slot, Slot>(state) { mut s =>
+        std.mem.replace(mut s, Slot.Ready { client: move client })
+    }
+    dispose(move old)
+    tls.Conn.mint(issuer, 0u32, gen)
+}
+
+// Mbed TLS has already verified the path at the supplied UTC instant. Recheck the
+// selected path against the caller's timestamp, SAN policy and distrust set
+// before permitting CertificateVerify and the client's Finished.
+priv fn verify(mut client: Client, count: u32) needs { Native } fails { tls.Error } {
+    if count < 2u32 || count > 9u32 { fail bad(.Certificate) }
+    let chain: Vec<u8> = []
+    let spans: Vec<std.bytes.Span> = []
+    let selected = tls.TrustStore.new()
+    for i in 0u32..count {
+        let empty: Vec<u8> = []
+        let n = Native.cert(i, mut empty.slice_mut(0, 0)).to_u64()
+        if n == 0 || n > 65536 - chain.len() { fail bad(.Certificate) }
+        let der: Vec<u8> = Vec.filled(n, 0)
+        if Native.cert(i, mut der.slice_mut(0, n)).to_u64() != n { fail bad(.Certificate) }
+        let anchor = i + 1u32 == count
+        let accepted = std.sync.Shared.with<tls.TrustStore, bool>(client.roots) { store =>
+            let found = !anchor
+            if anchor {
+                for a in store.anchors() { if a.der == der { found = true; break } }
+            }
+            found && !store.is_denied(der.view_of())
+        }
+        if !accepted { fail .Cert { fault: .UnknownIssuer, depth: i.to_u8() } }
+        if anchor {
+            try { selected.insert_der(der.view_of())? } catch {
+                tls.CertRejected { fault, .. } => fail .Cert { fault, depth: i.to_u8() }
+            }
+        } else {
+            spans.push(std.bytes.Span { off: chain.len().to_u32(), len: n.to_u32() })
+            chain.push_bytes(der.view_of())
+        }
+    }
+    let verified = try {
+        tls.verify_server_chain(selected, chain.view_of(), spans, client.name, client.now)?
+    } catch {
+        tls.CertRejected { fault, depth } => fail .Cert { fault, depth }
+    }
+    if verified.chain_len.to_u32() + 1u32 != count { fail bad(.Certificate) }
+    // Each offered key type has exactly one signature scheme. The group is
+    // pinned in C; never guess which of several schemes the peer used.
+    client.scheme = match verified.leaf.key {
+        .P256 { .. } => .EcdsaP256Sha256
+        .Rsa { form: .Rsae, .. } => .RsaPssRsaeSha256
+        _ => fail .Cert { fault: .UnsupportedKey, depth: 0 }
+    }
+    if !client.signatures.contains(client.scheme.code()) { fail bad(.CertificateVerify) }
+    client.chain_len = verified.chain_len
+    client.not_after = verified.leaf.not_after
+}
+
+@derive(Copy)
+priv struct ResultInfo {
+    priv code: i32
+    priv used: u64
+    priv size: u64
+    priv value: u32
+    priv alpn: u32
+}
+
+priv fn run(op: u32, input: [u8], mut plain: [u8], mut tx: Vec<u8>) -> ResultInfo needs { Native } {
+    let start = tx.len()
+    let counts: [u32; 5] = [0u32; 5]
+    if start > 0xffff_ffff - 4608 { return ResultInfo { code: -1, used: 0, size: 0, value: 0, alpn: 0 } }
+    tx.resize_u8(start + 4608, 0)
+    let code = Native.run(op, input, mut plain, mut tx.slice_mut(start, start + 4608), mut counts)
+    let used = counts[0].to_u64()
+    let sent = counts[1].to_u64()
+    let size = counts[2].to_u64()
+    if sent > 4608 || used > input.len || size > plain.len {
+        tx.truncate(start)
+        return ResultInfo { code: -1, used: 0, size: 0, value: 0, alpn: 0 }
+    }
+    tx.truncate(start + sent)
+    ResultInfo { code, used, size, value: counts[3], alpn: counts[4] }
+}
+
+priv fn packet(rx: Vec<u8>, at: tls.Phase) -> u64 fails { tls.Error } {
+    match (try tls.record_frame(rx.view_of())) {
+        .Ok(.Partial) => 0
+        .Ok(.Whole { len, .. }) => tls.RECORD_HEADER_LEN + len
+        .Err(tls.RuleBroken { rule }) => fail .Protocol { rule, at }
+    }
+}
+
+priv fn handshake(mut client: Client, mut rx: Vec<u8>, mut tx: Vec<u8>) -> tls.Step needs { Native } fails { tls.Error } {
+    let feed = 0u64
+    let scratch: [u8; 1] = [0]
+    loop {
+        let out = run(STEP, rx.view_range(0, feed), mut scratch[0..0], mut tx)
+        rx.consume(out.used)
+        feed -= out.used
+        if out.code == INPUT {
+            if feed != 0 { fail bad(.ServerHello) }
+            feed = packet(rx, .ServerHello)?
+            if feed == 0 { return .NeedMore }
+        } else if out.code == PATH {
+            verify(mut client, out.value)?
+            if run(APPROVE, [], mut scratch[0..0], mut tx).code != AGAIN { fail bad(.Certificate) }
+        } else if out.code == ESTABLISHED {
+            if feed != 0 || client.chain_len == 0 || out.value > 65535u32 ||
+                out.alpn.to_u64() > client.protocols.len() { fail bad(.Finished) }
+            let .Some(suite) = tls.CipherSuite.from_code(out.value.to_u16()) else { fail bad(.Finished) }
+            let alpn: Option<str> = if out.alpn == 0u32 { .None } else { .Some(client.protocols[out.alpn.to_u64() - 1].clone()) }
+            client.alive = true
+            return .Established { peer: tls.PeerInfo { suite, group: .Secp256r1, scheme: client.scheme,
+                alpn, chain_len: client.chain_len, not_after: client.not_after } }
+        } else if out.code == -2 { fail .Cert { fault: .NameMismatch, depth: 0 } }
+        else if out.code == -3 { fail .Cert { fault: .NotYetValid, depth: 0 } }
+        else if out.code == -4 { fail .Cert { fault: .Expired, depth: 0 } }
+        else if out.code == -5 { fail .Cert { fault: .UnknownIssuer, depth: 0 } }
+        else if out.code != AGAIN { fail bad(.ServerHello) }
+    }
+}
+
+priv fn read_one(mut client: Client, mut rx: Vec<u8>, mut plain: Vec<u8>, mut tx: Vec<u8>) -> tls.Opened
+    needs { Native } fails { tls.Error } {
+    if client.closed { return .PeerClosed }
+    let feed = packet(rx, .Connected)?
+    if feed == 0 { return .NeedMore }
+    let mark = plain.len()
+    if mark > 0xffff_ffff - 16384 { fail bad(.Connected) }
+    plain.resize_u8(mark + 16384, 0)
+    let out = run(READ_ONE, rx.view_range(0, feed), mut plain.slice_mut(mark, mark + 16384), mut tx)
+    rx.consume(out.used)
+    if out.code == DATA && out.used == feed {
+        plain.truncate(mark + out.size)
+        return .Data
+    }
+    plain.truncate(mark)
+    if out.used != feed { fail bad(.Connected) }
+    if out.code == -6 { fail .Protocol { rule: .BadRecordMac, at: .Connected } }
+    if out.code == HANDLED { return .Handled }
+    if out.code == CLOSED { client.closed = true; return .PeerClosed }
+    fail bad(.Connected)
+}
+
+priv fn send(data: [u8], mut tx: Vec<u8>) needs { Native } fails { tls.Error } {
+    let at = 0u64
+    let scratch: [u8; 1] = [0]
+    while at < data.len {
+        let n = std.num.min<u64>(data.len - at, 4096)
+        let out = run(WRITE, data[at..at + n], mut scratch[0..0], mut tx)
+        if out.code != SENT || out.used == 0 { fail bad(.Connected) }
+        at += out.used
+    }
+}
+
+priv fn notify(move entry: Slot, mut tx: Vec<u8>) -> bool needs { Native } {
+    let sent = false
+    if entry is .Ready { client } && client.alive {
+        let scratch: [u8; 1] = [0]
+        let mark = tx.len()
+        sent = run(NOTIFY, [], mut scratch[0..0], mut tx).code == SENT && tx.len() > mark
+        if !sent { tx.truncate(mark) }
+    }
+    dispose(move entry)
+    sent
+}
+
+priv layer Engine: tls.Tls needs { Native } {
+    let issuer: tls.Conn.Issuer = tls.Conn.Issuer.next()
+    let state: std.sync.Mutex<Slot> = std.sync.Mutex.new<Slot>(Slot.Empty)
+    defer shutdown(move state)
+
+    fn open_client(server_name: tls.ServerName, roots: std.sync.Shared<tls.TrustStore>, alpn: [str],
+                   sig_schemes: [tls.SigScheme], _seed: [u8; 32], now: std.time.Timestamp) -> tls.Conn fails { tls.Error } {
+        start(state, issuer, server_name, roots, alpn, sig_schemes, now)?
+    }
+    // Client only. Consume the caller's private material even on refusal.
+    fn open_server(move config: tls.ServerConfig) -> tls.Server fails { tls.Error, tls.ServerConfigError } {
+        config.wipe()
+        fail tls.Error.Disabled
+    }
+    fn accept(_server: tls.Server, _seed: [u8; 32]) -> tls.Conn fails { tls.Error } {
+        fail tls.Error.Disabled
+    }
+    fn close_server(move server: tls.Server) { tls.Server.abandon(move server) }
+    fn step(c: tls.Conn, mut rx: Vec<u8>, mut tx: Vec<u8>) -> tls.Step fails { tls.Error } {
+        let client = claim(state, issuer, c, false)?
+        let result = try handshake(mut client, mut rx, mut tx)
+        finish(state, move client, result is .Ok(_))
+        match result { .Ok(step) => step, .Err(e) => fail e }
+    }
+    fn open_record(c: tls.Conn, mut rx: Vec<u8>, mut plain: Vec<u8>, mut tx: Vec<u8>) -> tls.Opened fails { tls.Error } {
+        let client = claim(state, issuer, c, true)?
+        let result = try read_one(mut client, mut rx, mut plain, mut tx)
+        finish(state, move client, result is .Ok(_))
+        match result { .Ok(opened) => opened, .Err(e) => fail e }
+    }
+    fn seal_pair(c: tls.Conn, head: [u8], body: [u8], mut tx: Vec<u8>) fails { tls.Error } {
+        // Keep arithmetic within the ARM9 slice ABI before the first write.
+        // Allow for each record's header, content type, tag and the last window.
+        if head.len > 0xffff_ffff || body.len > 0xffff_ffff { fail bad(.Connected) }
+        let total = head.len + body.len
+        let overhead = (total / 4096 + 2) * 22 + 4608
+        if total > 0 && (total + overhead > 0xffff_ffff || tx.len() > 0xffff_ffff - total - overhead) {
+            fail bad(.Connected)
+        }
+        let client = claim(state, issuer, c, true)?
+        let result = try { send(head, mut tx)?; send(body, mut tx)? }
+        finish(state, move client, result is .Ok(_))
+        if result is .Err(e) { fail e }
+    }
+    fn update_keys(c: tls.Conn, _request: tls.UpdateRequest, mut _tx: Vec<u8>) fails { tls.Error } {
+        let client = claim(state, issuer, c, true)?
+        finish(state, move client, false)
+        fail bad(.Connected)
+    }
+    fn is_alive(c: tls.Conn) -> bool { query(state, issuer, c, false) }
+    fn peer_closed(c: tls.Conn) -> bool { query(state, issuer, c, true) }
+    fn close_notify(move c: tls.Conn, mut tx: Vec<u8>) -> bool {
+        notify(take_for_close(state, issuer, move c), mut tx)
+    }
+    fn close(move c: tls.Conn) { dispose(take_for_close(state, issuer, move c)) }
+}
+
+/// Client-only TLS 1.3 over memory buffers. Opt in with `provide { nds_tls.MbedTls }`.
+pub layer MbedTls = { Native, Engine }

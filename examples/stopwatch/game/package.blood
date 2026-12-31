@@ -1,0 +1,9 @@
+Package {
+    name: "stopwatch"
+    entry: "stopwatch.main"
+    caps: []
+    deps: [
+        Dep { name: "nds", caps: [], allow_ffi: true }
+        Dep { name: "assets", caps: [], allow_ffi: true }
+    ]
+}

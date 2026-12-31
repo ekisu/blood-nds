@@ -102,10 +102,24 @@ cancellation and background progress. Repeat join, loss and recovery on a DSi.
 - [device.c](../../sdk/runtime/arm9/device.c) wraps `fatInitLookupCache` outside the lab
   program. If NitroFS builds an incomplete lookup table for a fragmented ROM,
   reopen without the table. Check reads near the end of a fragmented ROM.
-- [mbedtls.nix](../mbedtls.nix) builds the optional ARM9 HTTPS client with
+- [mbedtls.nix](../mbedtls.nix) builds the optional ARM9 TLS 1.3 client with
   [console settings](../mbedtls_nds.h) and [packed trust roots](../roots.pl).
-  This is separate from the ARM7 code DSWifi uses for WPA2. Check
-  `tests/random` and HTTPS on a DSi when updating it.
+  The [TLS 1.3 profile](../tls13.h) also excludes TLS 1.2 key derivations.
+  The build checks the ARM9 archive for the client handshake and verifies
+  that X.509 calls `nds_mbed_time`. This hook supplies the caller’s UTC
+  timestamp during memory-client handshake steps and delegates to `time()`
+  elsewhere. Legacy protocol symbols fail the build. Rebuild the library
+  and its headers together. DSWifi uses a separate ARM7 build for WPA2.
+  [The standard providers](../../docs/security.md) share the ARM9 PSA
+  generator and the ROM's DER records. Keep `MBEDTLS_ENTROPY_HARDWARE_ALT`
+  and `MBEDTLS_NO_PLATFORM_ENTROPY` in sync with `mbedtls_hardware_poll`;
+  check `tests/random` before Wi-Fi initialization, `tests/roots.c`, the
+  emulated store and verified HTTPS on a DSi when updating the library.
+  [mbed.c](../../sdk/runtime/arm9/mbed.c) exchanges TLS records in memory.
+  Blood owns the sockets and HTTP framing. The game supplies its trust
+  store to `tls.Tls`. `tests/run` checks the symbols in both
+  [HTTP examples](../../docs/http.md). Run the [provider tests](../../docs/tls-provider.md)
+  when changing the TLS version, signature schemes or buffer limits.
 
 ## libnds
 

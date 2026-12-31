@@ -1,0 +1,58 @@
+namespace http_demo
+
+// Configure both endpoints for a network you control. The kit's melonDS
+// gateway forwards this IPv4 address to the host. SNTP is unauthenticated.
+const SNTP_HOST: str = "10.64.0.1"
+const HTTPS_URL: str = "https://game.test:8443/"
+const ALLOW_PRIVATE_HTTPS: bool = true
+
+priv fn report(message: str, code: u8) -> u8 needs { nds.Frame, nds.Text, nds.Log } {
+    nds.Text.clear()
+    nds.Text.print(1u32, 1u32, message)
+    nds.Log.line(message)
+    for _ in 0..180 { let _ = nds.Frame.next() }
+    code
+}
+
+pub fn main() -> u8 {
+    provide { nds.Console, ConsoleNetwork, nds.Random, nds.TlsRoots } {
+        let .Some(server) = sntp_server(SNTP_HOST) else { return report("Invalid LAN server", 1u8) }
+        nds.Text.print(1u32, 1u32, "Unauthenticated SNTP")
+        nds.Text.print(3u32, 1u32, "UDP $SNTP_HOST:123")
+        nds.Text.print(5u32, 1u32, HTTPS_URL)
+        nds.Text.print(7u32, 1u32, "Only on a LAN you control.")
+        nds.Text.print(9u32, 1u32, "A: connect   B: cancel")
+        loop {
+            let input = nds.Frame.next()
+            if input.presses(.B) { return 1u8 }
+            if input.presses(.A) { break }
+        }
+
+        nds.Text.clear()
+        nds.Text.print(1u32, 1u32, "Joining Wi-Fi...")
+        let _ = nds.Frame.next()
+        if !nds.Wifi.connect(20u32) { return report("No Wi-Fi", 2u8) }
+        defer nds.Wifi.leave()
+        nds.Text.print(3u32, 1u32, "Waiting for SNTP...")
+        let _ = nds.Frame.next()
+        let sample = sample_sntp(server) catch { err => return report("SNTP: $err", 3u8) }
+        nds.Log.line("SNTP UTC ns: ${sample.utc.ns}")
+        nds.Text.print(5u32, 1u32, "Waiting for HTTPS...")
+        let _ = nds.Frame.next()
+
+        let result = provide {
+            nds.Clock.FromUtc(sample), std.tasks.Tasks.Deterministic,
+            nds_tls.MbedTls,
+        } {
+            try fetch_https(http.ClientRequest.get(HTTPS_URL), ALLOW_PRIVATE_HTTPS)
+        }
+        match result {
+            .Ok(reply) => report("HTTPS ${reply.status}: ${reply.body.len()} bytes", 0u8),
+            .Err(.Request { kind: .Tls { kind, .. }, .. }) => report("TLS: $kind", 4u8),
+            .Err(.Request { kind: .Dns { .. }, .. }) => report("Name lookup failed", 4u8),
+            .Err(.Request { kind: .Timeout { .. }, .. }) => report("Timed out", 4u8),
+            .Err(.Request { .. }) => report("Request failed", 4u8),
+            .Err(.Response { .. }) => report("Invalid response", 4u8),
+        }
+    }
+}

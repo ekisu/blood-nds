@@ -1,0 +1,29 @@
+/// A stopwatch. Press A to measure a blocking pause, B to restart, Start to exit.
+namespace stopwatch
+
+fn pause(ms: i64) -> u64 needs { nds.Monotonic } {
+    let start = nds.Monotonic.now()
+    nds.Monotonic.sleep(std.time.millis(ms))
+    nds.Monotonic.now().saturating_sub(start)
+}
+
+pub fn main() -> u8 {
+    provide { nds.Console, nds.TimeSource } {
+        let start = nds.Monotonic.now()
+        nds.Text.print(2u32, 2u32, "DS stopwatch")
+        nds.Text.print(15u32, 2u32, "A: wait 125 ms")
+        nds.Text.print(16u32, 2u32, "B: reset   START: exit")
+        while true {
+            let elapsed = nds.Monotonic.now().saturating_sub(start)
+            nds.Text.print(5u32, 2u32, "Elapsed: ${elapsed / 1000000} ms       ")
+            let input = nds.Frame.next()
+            if input.presses(.Start) { break }
+            if input.presses(.B) { start = nds.Monotonic.now() }
+            if input.presses(.A) {
+                let us = pause(125) / 1000
+                nds.Text.print(10u32, 2u32, "Last wait: $us us       ")
+            }
+        }
+    }
+    0u8
+}

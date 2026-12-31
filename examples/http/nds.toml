@@ -1,0 +1,5 @@
+name = "http-demo"
+title = "HTTP over TCP"
+author = "blood-nds example"
+entry = "http_demo.main"
+heap_kb = 1792

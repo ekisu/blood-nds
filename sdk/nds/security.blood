@@ -1,0 +1,54 @@
+namespace nds
+
+/// Supply std.sys.Random from the same PSA generator used by Mbed TLS.
+/// Requires https = true. A first request can wait for microphone samples.
+pub layer Random = { RandomShim, ConsoleRandom }
+
+priv layer ConsoleRandom: std.sys.Random needs { RandomShim } {
+    fn bytes(n: u64) -> Vec<u8> fails { std.os.Errno } {
+        random_bytes(n, |mut out: [u8]| RandomShim.random_bytes(mut out))?
+    }
+}
+
+priv fn random_bytes(n: u64, fill: |mut [u8]| -> u32) -> Vec<u8> fails { std.os.Errno } {
+    if n > 0x7fffffffu64 { fail std.os.Errno { code: std.os.ENOMEM } }
+    let bytes = Vec.filled<u8>(n, 0u8)
+    let at = 0u64
+    while at < n {
+        let end = if n - at > 256 { at + 256 } else { n }
+        if fill(mut bytes[at..end]).to_u64() != end - at {
+            bytes.zeroize()
+            fail std.os.Errno { code: std.os.EIO }
+        }
+        at = end
+    }
+    bytes
+}
+
+/// Supply std.sys.TlsRoots from the DER certificates built into the ROM.
+/// Unlike the native TLS client, the standard service materializes all roots.
+pub layer TlsRoots = { RootShim, ConsoleRoots }
+
+priv layer ConsoleRoots: std.sys.TlsRoots needs { RootShim } {
+    fn system_roots() -> std.sys.RootSource fails { std.sys.IoError } {
+        load_roots(|index: u32, mut out: [u8]| RootShim.root_der(index, mut out))?
+    }
+}
+
+priv fn load_roots(read: |u32, mut [u8]| -> i32) -> std.sys.RootSource fails { std.sys.IoError } {
+    let certs: Vec<Vec<u8>> = []
+    let empty: Vec<u8> = []
+    let invalid = std.sys.io(.Invalid, "roots.bin")
+    loop {
+        let index = certs.len().to_u32()
+        let size = read(index, mut empty)
+        if size == 0i32 { break }
+        if size < 0i32 || size > 65535i32 { fail invalid }
+        let der = Vec.filled<u8>(size.to_u64(), 0u8)
+        if read(index, mut der) != size { fail invalid }
+        certs.push(move der)
+    }
+    if certs.is_empty() { fail std.sys.io(.NotFound, "roots.bin") }
+    certs.sort_by(|a, b| std.bytes.cmp(a, b))
+    .Der { certs: move certs, ca_only: false, denied: [] }
+}

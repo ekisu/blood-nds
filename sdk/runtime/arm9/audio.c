@@ -122,8 +122,9 @@ void nds_stream_start(u32 rate) {
     open_audio();
     nds_stream_stop();
     stream_in = stream_out = 0;
+    // ARM9 timers 2 and 3 belong to the libnds sleep dispatcher and system counter.
     mm_stream s = {.sampling_rate = rate < 1024 ? 1024 : rate > 32768 ? 32768 : rate, .buffer_length = 2048,
-                   .callback = stream_fill, .format = MM_STREAM_16BIT_MONO, .timer = MM_TIMER2, .manual = false};
+                   .callback = stream_fill, .format = MM_STREAM_16BIT_MONO, .timer = MM_TIMER1, .manual = false};
     mmStreamOpen(&s);
     streaming = true;
 }

@@ -1,4 +1,4 @@
-/// Blood 0.0.26 reports a test's reachable code only after it runs. Hash all local
+/// Blood 0.0.28 reports a test's reachable code only after it runs. Hash all local
 /// packages up front, together with the assets, compiler, runtime and emulator.
 namespace nds_testing
 
@@ -9,7 +9,7 @@ enum Target {
 }
 
 priv fn include_file(name: str) -> bool {
-    if !name.starts_with("sdk/nds/") && !name.starts_with("sdk/nds_ui/") { return true }
+    if !name.starts_with("sdk/nds/") && !name.starts_with("sdk/nds_ui/") && !name.starts_with("sdk/nds_tls/") { return true }
     if name.count("/") != 2 || name.ends_with("_tests.blood") { return false }
     name.ends_with(".blood") || name.ends_with(".c") || name.ends_with(".h")
 }
@@ -74,7 +74,7 @@ fn common(home: str, p: nds_build.Project, target: Target) -> str
         },
         .Rom => hash.update(nds_llvm.tool_key(home)?),
     }
-    files(mut hash, home, ["sdk/nds_ui"])?
+    files(mut hash, home, ["sdk/nds_ui", "sdk/nds_tls"])?
     files(mut hash, root, ["c", "workspace.blood", "package.lock"])?
     let emulator = if std.os.windows() { "bin/nds-emu.exe" } else { "bin/nds-emu" }
     files(mut hash, nds_host.env("BLOOD_NDS_EMU"), [emulator, "lib/melondsds_libretro.so"])?

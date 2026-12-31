@@ -1,0 +1,49 @@
+namespace nds
+
+test "DNS literals use canonical bare IP text without a resolver" {
+    assert dns_literal("192.0.2.1")? == .Some("192.0.2.1")
+    assert dns_literal("2001:0DB8:0000:0000:1:0:0:1")? == .Some("2001:db8::1:0:0:1")
+    assert dns_literal("::")? == .Some("::")
+    assert dns_literal("::1")? == .Some("::1")
+    assert dns_literal("::ffff:192.0.2.1")? == .Some(std.sys.Ipv6Addr.parse("::ffff:c000:201")?.text())
+}
+
+test "DNS validates the full host and each label before calling lwIP" {
+    let longest = "abc.".repeat(62)
+    longest.push("abcde")
+    assert longest.len == 253 && dns_literal(longest)? is .None
+    let label = "a".repeat(63)
+    assert dns_literal("$label.example.")? is .None
+    for host in ["", "a\0b", "a b", "a\nb", "a..b", ".example", "example..", "[::1]", "fe80::1%1",
+                 "host:80", "192.0.2.01", "127.1", "0x7f.1", "0x7f000001", "a".repeat(64), "$longest."] {
+        assert (try dns_literal(host)) == .Err(std.sys.DnsError.InvalidHost { host: host.clone() })
+    }
+}
+
+test "DNS preserves first occurrences in resolver order over both families" {
+    let v4: [u8; 16] = [192u8, 0u8, 2u8, 9u8, 192u8, 0u8, 2u8, 1u8,
+                         192u8, 0u8, 2u8, 9u8, 192u8, 0u8, 2u8, 2u8]
+    let v6: [u8; 64] = [0u8; 64]
+    for i in 0..3 {
+        std.bytes.store_u64_be_slice(mut v6, i * 16, 0x20010db800000000u64)
+        std.bytes.store_u64_be_slice(mut v6, i * 16 + 8, 0x0102030405060708u64)
+    }
+    v6[47] = 1u8
+    assert dns_answers("host", 4i32, v4, 3i32, v6)? == [
+        "192.0.2.9", "192.0.2.1", "192.0.2.2", "2001:db8::102:304:506:708", "2001:db8::102:304:506:701",
+    ]
+    assert dns_answers("host", 1i32, v4, -2i32, v6)? == ["192.0.2.9"]
+    assert dns_answers("host", -2i32, v4, 1i32, v6)? == ["2001:db8::102:304:506:708"]
+}
+
+test "DNS reports missing answers, resolver errors and capacity failures" {
+    let v4: [u8; 16] = [0u8; 16]
+    let v6: [u8; 64] = [0u8; 64]
+    assert (try dns_answers("h", 0i32, v4, 0i32, v6)) == .Err(std.sys.DnsError.NotFound { host: "h" })
+    assert (try dns_answers("h", 0i32, v4, -2i32, v6)) == .Err(std.sys.DnsError.ServerFailure { host: "h" })
+    assert (try dns_answers("h", -1i32, v4, 0i32, v6)) == .Err(std.sys.DnsError.TemporaryFailure { host: "h" })
+    assert (try dns_answers("h", -204i32, v4, -2i32, v6)) == .Err(std.sys.DnsError.Platform { host: "h", code: 204i32 })
+    for status in [-3i32, 5i32] {
+        assert (try dns_answers("h", 1i32, v4, status, v6)) == .Err(std.sys.DnsError.OutOfMemory { host: "h" })
+    }
+}

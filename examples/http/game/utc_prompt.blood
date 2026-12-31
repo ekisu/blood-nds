@@ -1,0 +1,23 @@
+namespace http_demo
+
+priv fn two(n: u32) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+// Show the civil fields as configured. Only the player can confirm UTC.
+priv fn confirm_utc() -> bool needs { nds.Clock, nds.Text, nds.Frame } {
+    nds.Text.print(1u32, 1u32, "Console date and time")
+    nds.Text.print(5u32, 1u32, "Is this the current UTC time?")
+    nds.Text.print(7u32, 1u32, "A: Yes, RTC is set to UTC")
+    nds.Text.print(8u32, 1u32, "B: Cancel")
+    let shown: Option<nds.Time> = .None
+    loop {
+        let t = nds.Clock.now()
+        if shown != .Some(t) {
+            let date = "${t.year}-${two(t.month)}-${two(t.day)}"
+            nds.Text.print(3u32, 1u32, "$date ${two(t.hour)}:${two(t.minute)}:${two(t.second)}")
+            shown = .Some(t)
+        }
+        let input = nds.Frame.next()
+        if input.presses(.B) { return false }
+        if input.presses(.A) { return true }
+    }
+}

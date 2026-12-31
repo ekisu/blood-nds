@@ -180,6 +180,58 @@ test "a second console starts fresh" {
     }
 }
 
+test "the emulator supplies ROM roots but never seeds a game with replayable noise" {
+    provide { nds.Console.Emulated, nds.Random, nds.TlsRoots } {
+        assert std.sys.Random.bytes(0)?.is_empty()
+        assert (try std.sys.Random.bytes(32)) is .Err(e) && e.code == std.os.EIO
+        let .Der { certs, ca_only, denied } = std.sys.TlsRoots.system_roots()? else { assert false; return }
+        assert certs.len() > 50 && !ca_only && denied.is_empty()
+        for cert in certs { assert cert.len() > 0 && cert[0] == 48u8 }
+    }
+}
+
+test "console DNS resolves literals while offline and sends names to the DS" {
+    provide { nds.Console.Emulated, nds.Dns } {
+        assert (try std.sys.Dns.resolve("2001:0DB8::1")) == .Ok(["2001:db8::1"])
+        assert (try std.sys.Dns.resolve("example.invalid")) == .Err(std.sys.DnsError.TemporaryFailure { host: "example.invalid" })
+    }
+}
+
+test "sockets cannot open before the game joins Wi-Fi" {
+    provide { nds.Console.Emulated, nds.Sockets } {
+        assert !nds.Wifi.online()
+        // This synthetic descriptor never belongs to the console socket pool.
+        let foreign = std.os.from_raw(0i32)
+        assert (try nds.SocketInfo.peer(foreign)) is .Err(_)
+        let rejected = nds.Transfer.attach_socket(move foreign)
+        match move rejected {
+            .Err(back) => {
+                assert std.os.into_raw(move back) == 0i32
+                assert nds.Transfer.problem() == "expected a connected TCP socket"
+            },
+            .Ok(c) => { nds.Transfer.close(move c); assert false },
+        }
+        assert !nds.Transfer.wait()
+        match try std.sys.Net.socket(.V4, .Datagram) {
+            .Ok(fd) => { std.sys.Net.close_quiet(move fd); assert false },
+            .Err(e) => { assert e.kind == std.sys.io_of(std.os.ENETUNREACH, "").kind },
+        }
+    }
+}
+
+test "an empty socket poll works before Wi-Fi starts" {
+    provide { nds.Console.Emulated, nds.Poll } {
+        let queue = std.sys.Poll.open()?
+        defer { let _ = try std.sys.Poll.close(mut queue) }
+        let events: Vec<std.sys.PollEvent> = []
+        let token = std.sys.Token { raw: 1u64 }
+        assert (try std.sys.Poll.register(mut queue, 0i32, token, std.sys.Interest.of(.Readable))) is .Err(_)
+        assert std.sys.Poll.wait(mut queue, mut events, .Some(0u64))? == 0u64
+        assert std.sys.Poll.wait(mut queue, mut events, .Some(1000000u64))? == 0u64
+        assert nds.FramePoll.wait(mut queue, mut events)? == 0u64 && events.is_empty()
+    }
+}
+
 test "everything but the noise works from this computer" {
     provide { nds.Console.Emulated, Misses } {
         flat()

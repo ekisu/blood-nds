@@ -1,0 +1,13 @@
+Package {
+    name: "interop"
+    caps: [.Fs, .Random]
+    deps: [
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
+        Dep { name: "nds_tls", caps: [.Fs, .Random], allow_ffi: true }
+    ]
+    ffi: Ffi {
+        symbols: ["peer_der", "peer_now", "peer_reset", "peer_exchange"]
+        common: Link { lib_dirs: ["."], libs: ["peer"] }
+        windows: Link { libs: ["bcrypt", "ws2_32"] }
+    }
+}

@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# Run the game's std.sys.Net and std.sys.Poll layers and ARM9 socket code against Linux loopback.
+# No radio: the connection is already up and the kernel replaces lwIP.
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+cd "$tmp"
+cp "$root"/sdk/nds/*.blood .
+rm -f *_tests.blood
+cp "$root/tests/socket-tests.blood" socket_tests.blood
+cp "$root/tests/poll-tests.blood" poll_tests.blood
+cp "$root/sdk/runtime/arm9/sockets.h" .
+cat > emulated.c <<'C'
+#define _POSIX_C_SOURCE 200809L
+#include <arpa/inet.h>
+#include <errno.h>
+#include <netinet/tcp.h>
+#include <poll.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <sys/socket.h>
+#include <sys/uio.h>
+#include <unistd.h>
+
+typedef uint8_t u8;
+typedef uint32_t u32;
+static bool sock_online(void) { return true; }
+#include "sockets.h"
+C
+blood test --offline --timeout 15
+cc -Wall -I"$root/sdk/runtime/arm9" "$root/tests/transfer-socket.c" -o transfer-socket
+timeout 15 ./transfer-socket

@@ -1,0 +1,222 @@
+namespace interop
+
+priv extern service Peer {
+    fn der(which: u32, mut out: [u8]) -> u32 = "peer_der"
+    fn now() -> i64 = "peer_now"
+    fn exchange(op: u32, rx: [u8], mut out: [u8]) -> i32 = "peer_exchange"
+    fn reset() = "peer_reset"
+}
+
+priv fn der(which: u32) -> Vec<u8> needs { Peer } {
+    let out = Vec.filled<u8>(4096, 0)
+    let n = Peer.der(which, mut out.slice_mut(0, 4096))
+    assert n > 0u32
+    out.truncate(n.to_u64())
+    out
+}
+
+priv fn exchange(op: u32, data: [u8]) -> Vec<u8> needs { Peer } {
+    let out = Vec.filled<u8>(16384, 0)
+    let n = Peer.exchange(op, data, mut out.slice_mut(0, 16384))
+    assert n >= 0i32
+    out.truncate(n.to_u64())
+    out
+}
+
+priv fn start(host: str, days: i64, anchor: u32, deny: Option<u32>) -> tls.Conn needs { Peer, tls.Tls } fails { tls.Error } {
+    let store = tls.TrustStore.new()
+    assert (try store.insert_der(der(anchor).view_of())) is .Ok(_)
+    if deny is .Some(i) { store.insert_denied_der(der(i).view_of()) }
+    let roots = std.sync.Shared.new<tls.TrustStore>(move store)
+    defer std.sync.Shared.release<tls.TrustStore>(move roots)
+    let now = std.time.Timestamp { ns: (Peer.now() + days * 86400) * 1000000000 }
+    tls.Tls.open_client(.Dns { name: host.clone() }, roots, ["h2", "http/1.1"], [.EcdsaP256Sha256], [0u8; 32], now)?
+}
+
+priv fn hello(c: tls.Conn, server: u32) -> Vec<u8> needs { Peer, tls.Tls } fails { tls.Error } {
+    let rx: Vec<u8> = []
+    let tx: Vec<u8> = [42]
+    assert !tls.Tls.is_alive(c)
+    assert (try tls.Tls.seal(c, [], mut tx)) is .Err(_)
+    assert tls.Tls.step(c, mut rx, mut tx)? is .NeedMore
+    assert tx.len() > 6 && tx[0] == 42u8 && tx[1] == 22u8
+    let flight = exchange(server, tx.view_range(1, tx.len()))
+    assert flight.len() > 5
+    tx.clear()
+    rx.push_bytes(flight.view_range(0, 4))
+    assert tls.Tls.step(c, mut rx, mut tx)? is .NeedMore && rx.len() == 4 && tx.is_empty()
+    flight
+}
+
+priv fn connected() -> tls.Conn needs { Peer, tls.Tls } fails { tls.Error } {
+    let c = start("test.invalid", 0, 0u32, .None)?
+    try {
+        let rx = hello(c, 0u32)?
+        let tx: Vec<u8> = []
+        let .Established { peer } = tls.Tls.step(c, mut rx, mut tx)? else { fail tls.Error.Protocol { rule: .InternalError, at: .Finished } }
+        assert peer.alpn == .Some("http/1.1") && peer.chain_len == 1u8 && peer.not_after > Peer.now()
+        assert peer.scheme == .EcdsaP256Sha256 && peer.group == .Secp256r1
+        assert rx.is_empty() && !tx.is_empty() && exchange(1u32, tx.view_of()).is_empty()
+        assert tls.Tls.is_alive(c) && !tls.Tls.peer_closed(c)
+        assert (try tls.Tls.step(c, mut rx, mut tx)) is .Err(_)
+    } catch {
+        e => { tls.Tls.close(move c); fail e }
+    }
+    move c
+}
+
+priv fn round_trip() needs { Peer, tls.Tls } fails { tls.Error } {
+    let c = connected()?
+    let tx: Vec<u8> = []
+    try {
+        tls.Tls.seal_pair(c, [], [], mut tx)?
+        assert tx.is_empty()
+        tls.Tls.seal_pair(c, b"head", Vec.filled<u8>(9001, 7).view_of(), mut tx)?
+        let rx = exchange(2u32, tx.view_of())
+        tx.clear()
+        let plain: Vec<u8> = [45]
+        let partial = rx.view_range(0, 6).to_vec()
+        assert tls.Tls.open_record(c, mut partial, mut plain, mut tx)? == .NeedMore && partial.len() == 6
+        assert tls.Tls.open_record(c, mut rx, mut plain, mut tx)? == .Data
+        assert plain == b"-one".to_vec() && !rx.is_empty()
+        assert tls.Tls.open_record(c, mut rx, mut plain, mut tx)? == .Data
+        assert plain == b"-onetwo".to_vec() && !tls.Tls.peer_closed(c)
+        assert tls.Tls.open_record(c, mut rx, mut plain, mut tx)? == .PeerClosed
+        assert tls.Tls.peer_closed(c) && rx.is_empty() && tx.is_empty()
+    } catch {
+        e => { tls.Tls.close(move c); fail e }
+    }
+    assert tls.Tls.close_notify(move c, mut tx)
+    assert exchange(3u32, tx.view_of()).is_empty()
+}
+
+priv fn rejected(host: str, days: i64, root: u32, deny: Option<u32>, server: u32) needs { Peer, tls.Tls } fails { tls.Error } {
+    let c = start(host, days, root, deny)?
+    let rx = try { hello(c, server)? } catch { e => { tls.Tls.close(move c); fail e } }
+    let tx: Vec<u8> = []
+    let result = try tls.Tls.step(c, mut rx, mut tx)
+    if days < 0 { assert result is .Err(.Cert { fault: .NotYetValid, .. }) }
+    else if days > 0 { assert result is .Err(.Cert { fault: .Expired, .. }) }
+    else { assert result is .Err(_) }
+    assert !tls.Tls.is_alive(c) && !tls.Tls.peer_closed(c)
+    assert (try tls.Tls.step(c, mut rx, mut tx)) is .Err(_)
+    tx.clear()
+    assert !tls.Tls.close_notify(move c, mut tx) && tx.is_empty()
+}
+
+priv fn unsupported() needs { Peer, tls.Tls } fails { tls.Error } {
+    let store = tls.TrustStore.new()
+    assert (try store.insert_der(der(0u32).view_of())) is .Ok(_)
+    let roots = std.sync.Shared.new<tls.TrustStore>(move store)
+    defer std.sync.Shared.release<tls.TrustStore>(move roots)
+    let now = std.time.Timestamp { ns: Peer.now() * 1000000000 }
+    for mode in 0u32..4u32 {
+        let server = if mode == 0u32 { tls.ServerName.Ip4 { addr: 1u32 } } else { tls.ServerName.Dns { name: "test.invalid" } }
+        let alpn: Vec<str> = if mode == 1u32 { [""] } else { [] }
+        let scheme: Vec<tls.SigScheme> = if mode == 2u32 { [.Ed25519] } else { [.EcdsaP256Sha256, .EcdsaP256Sha256] }
+        match (try tls.Tls.open_client(server, roots, alpn.view_of(), scheme.view_of(), [0u8; 32], now)) {
+            .Err(_) => {}
+            .Ok(c) => { tls.Tls.close(move c); assert false }
+        }
+    }
+    let c = connected()?
+    let tx: Vec<u8> = []
+    assert (try tls.Tls.update_keys(c, .Requested, mut tx)) is .Err(_)
+    assert !tls.Tls.is_alive(c) && tx.is_empty()
+    tls.Tls.close(move c)
+}
+
+priv fn client_only() needs { tls.Tls } fails { tls.Error, tls.ServerConfigError } {
+    // Refuse before validation, even when there is a key to dispose of.
+    let identity = tls.ServerIdentity { chain: [], key: tls.ServerKey.ed25519([0u8; 32]) }
+    let disabled = try {
+        let server = tls.Tls.open_server(tls.ServerConfig { identities: [move identity] })?
+        tls.Tls.close_server(move server)
+        false
+    } catch {
+        tls.Error.Disabled => true
+        err => fail err
+    }
+    assert disabled
+    let foreign = tls.Server.mint(tls.Conn.Issuer.next(), 0u32, 1u32)
+    match (try tls.Tls.accept(foreign, [0u8; 32])) {
+        .Err(err) => assert err is .Disabled
+        .Ok(c) => { tls.Tls.close(move c); assert false }
+    }
+    tls.Tls.close_server(move foreign)
+}
+
+priv fn lifetime() needs { Peer, tls.Tls } fails { tls.Error } {
+    let c = connected()?
+    let tx: Vec<u8> = []
+    let other = tls.Conn.mint(tls.Conn.Issuer.next(), 0u32, 1u32)
+    assert !tls.Tls.is_alive(other)
+    assert !tls.Tls.close_notify(move other, mut tx)
+    match (try start("test.invalid", 0, 0u32, .None)) {
+        .Err(_) => {}
+        .Ok(unexpected) => { tls.Tls.close(move unexpected); assert false }
+    }
+    assert tls.Tls.is_alive(c)
+    let rx: Vec<u8> = []
+    let plain: Vec<u8> = [42]
+    // A syntactically complete record that fails authentication must retire
+    // this generation and must never append unauthenticated plaintext.
+    let record: Vec<u8> = [23, 3, 3, 0, 17]
+    record.resize_u8(22, 0)
+    assert (try tls.Tls.open_record(c, mut record, mut plain, mut tx)) is .Err(_)
+    assert plain == [42u8] && !tls.Tls.is_alive(c) && !tls.Tls.peer_closed(c)
+    let next = try { start("test.invalid", 0, 0u32, .None)? } catch {
+        e => { tls.Tls.close(move c); fail e }
+    }
+    tls.Tls.close(move c)
+    tx.clear()
+    assert (try tls.Tls.step(next, mut rx, mut tx)) is .Ok(.NeedMore) && !tx.is_empty()
+    tx.clear()
+    assert !tls.Tls.close_notify(move next, mut tx) && tx.is_empty()
+}
+
+priv fn default_profile() needs { Peer, tls.Tls } fails { tls.Error } {
+    let store = tls.TrustStore.new()
+    assert (try store.insert_der(der(0u32).view_of())) is .Ok(_)
+    store.insert_denied_der(der(2u32).view_of())
+    let roots = std.sync.Shared.new<tls.TrustStore>(move store)
+    defer std.sync.Shared.release<tls.TrustStore>(move roots)
+    let now = std.time.Timestamp { ns: Peer.now() * 1000000000 }
+    let c = tls.Tls.open_client(.Dns { name: "test.invalid" }, roots, [], [], [0u8; 32], now)?
+    defer tls.Tls.close(move c)
+    let rx = hello(c, 5u32)?
+    let tx: Vec<u8> = []
+    let .Established { peer } = tls.Tls.step(c, mut rx, mut tx)? else { assert false; return }
+    assert peer.scheme == .RsaPssRsaeSha256 && peer.alpn is .None
+    assert exchange(1u32, tx.view_of()).is_empty()
+}
+
+test "TLS 1.3 verified memory transport and explicit trust" {
+    provide { Peer, nds_tls.MbedTls } {
+        defer Peer.reset()
+        round_trip()?
+        rejected("test.invalid", 0, 2u32, .None, 0u32)?
+        rejected("wrong.invalid", 0, 0u32, .None, 0u32)?
+        rejected("test.invalid", 0, 0u32, .None, 4u32)?
+        rejected("test.invalid", -2, 0u32, .None, 0u32)?
+        rejected("test.invalid", 2, 0u32, .None, 0u32)?
+        rejected("test.invalid", 0, 0u32, .Some(0u32), 0u32)?
+        rejected("test.invalid", 0, 0u32, .Some(1u32), 0u32)?
+        unsupported()?
+        lifetime()?
+        default_profile()?
+        let abandoned = start("test.invalid", 0, 0u32, .None)?
+        tls.Conn.abandon(move abandoned)
+    }
+    // Leaving the previous scope must release even an abandoned client.
+    provide { Peer, nds_tls.MbedTls } {
+        defer Peer.reset()
+        let c = connected()?
+        defer tls.Tls.close(move c)
+        client_only()?
+        assert tls.Tls.is_alive(c)
+        let tx: Vec<u8> = []
+        tls.Tls.seal(c, b"still connected", mut tx)?
+        assert !tx.is_empty()
+    }
+}

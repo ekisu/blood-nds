@@ -1,0 +1,188 @@
+namespace http_demo
+
+priv layer SimulatedTicks: nds.Monotonic needs { std.sys.Clock } {
+    fn now() -> u64 { std.sys.Clock.now() }
+    fn sleep(d: std.time.Duration) { std.sys.Clock.sleep(d) }
+}
+
+priv const TEST_NONCE: u64 = 0x0102_0304_0506_0708u64
+priv const BEFORE_WRAP: u64 = 0xffff_ffff_c000_0000u64 // 2036-02-07 06:28:15.75
+priv const AFTER_WRAP: u64 = 0x0000_0000_4000_0000u64  // 2036-02-07 06:28:16.25
+
+priv fn sntp_packet(rx: u64, tx: u64) -> [u8; 48] {
+    let data = [0u8; 48]
+    data[0] = 0x24u8
+    data[1] = 2u8
+    std.bytes.store_u64_be_slice(mut data, 24u64, TEST_NONCE)
+    std.bytes.store_u64_be_slice(mut data, 32u64, rx)
+    std.bytes.store_u64_be_slice(mut data, 40u64, tx)
+    data
+}
+
+test "SNTP accepts a configured LAN host and encodes one random transmit field" {
+    for host in ["10.64.0.1", "172.16.0.1", "172.31.2.3", "192.168.1.2"] {
+        assert sntp_server(host) is .Some(_)
+    }
+    for host in ["", "pc.test", "10.0.0.1:123", "10.0.0.255", "10.0.0.0", "0.0.0.0", "172.32.0.1", "192.0.2.1", "::1"] {
+        assert sntp_server(host) is .None
+    }
+    let q = sntp_request(TEST_NONCE)?
+    assert q[0] == 0x23u8
+    for i in 1u64..40u64 { assert q[i] == 0u8 }
+    for i in 0u64..8u64 { assert q[40u64 + i] == (i + 1u64).to_u8() }
+    assert (try sntp_request(0u64)) is .Err(.Random)
+}
+
+test "SNTP unfolds 2036 and converts fractions at both window boundaries" {
+    assert (try sntp_utc_ns(0u64)) is .Err(.Packet)
+    assert (try sntp_utc_ns(0xed00_377f_ffff_ffffu64)) is .Err(.OutOfRange)
+    assert sntp_utc_ns(0xed00_3780_0000_0000u64)? == 1_767_225_600_000_000_000u64
+    assert sntp_utc_ns(std.u64.MAX)? == 2_085_978_495_999_999_999u64
+    assert sntp_utc_ns(1u64)? == 2_085_978_496_000_000_000u64
+    assert sntp_utc_ns(0x8000_0000u64)? == 2_085_978_496_500_000_000u64
+    assert sntp_utc_ns(0x0000_0001_0000_0000u64)? == 2_085_978_497_000_000_000u64
+    assert sntp_utc_ns(0x7830_d57f_ffff_ffffu64)? == 4_102_444_799_999_999_999u64
+    assert (try sntp_utc_ns(0x7830_d580_0000_0000u64)) is .Err(.OutOfRange)
+    assert (try sntp_utc_ns(0x83aa_7e7f_ffff_ffffu64)) is .Err(.OutOfRange)
+}
+
+test "SNTP rejects malformed, unsynchronized and unpaired replies" {
+    let reply = sntp_packet(AFTER_WRAP, AFTER_WRAP)
+    assert (try sntp_response(reply[0..47], TEST_NONCE, 0, 1)) is .Err(.Packet)
+    let long = [0u8; 49]
+    assert (try sntp_response(long, TEST_NONCE, 0, 1)) is .Err(.Packet)
+    assert sntp_response(reply, TEST_NONCE + 1u64, 0, 1)? is .None
+    assert sntp_response(reply, TEST_NONCE + 0x1000_0000_0000_0000u64, 0, 1)? is .None
+    for header in [0x1cu8, 0x23u8, 0x25u8] {
+        reply[0] = header
+        assert (try sntp_response(reply, TEST_NONCE, 0, 1)) is .Err(.Packet)
+    }
+    reply[0] = 0xe4u8
+    assert (try sntp_response(reply, TEST_NONCE, 0, 1)) is .Err(.Unsynced)
+    reply[0] = 0x24u8
+    for stratum in [0u8, 16u8, 255u8] {
+        reply[1] = stratum
+        assert (try sntp_response(reply, TEST_NONCE, 0, 1)) is .Err(.Unsynced)
+    }
+    assert (try sntp_response(sntp_packet(0, AFTER_WRAP), TEST_NONCE, 0, 1)) is .Err(.Packet)
+    assert (try sntp_response(sntp_packet(AFTER_WRAP, 0), TEST_NONCE, 0, 1)) is .Err(.Packet)
+}
+
+test "SNTP checks elapsed time, server processing and the corrected UTC without wrapping" {
+    let near = std.u64.MAX - 500u64
+    assert sntp_remaining(near, near + 1u64)? == SNTP_WAIT_NS - 1u64
+    assert (try sntp_remaining(near, std.u64.MAX)) is .Err(.Timing)
+    assert (try sntp_remaining(near, 0u64)) is .Err(.Timing)
+    assert (try sntp_remaining(0u64, SNTP_WAIT_NS)) is .Err(.Timeout)
+    let crossing = sntp_packet(BEFORE_WRAP, AFTER_WRAP)
+    assert (try sntp_response(crossing, TEST_NONCE, 0, 499_999_999)) is .Err(.Timing)
+    let reverse = sntp_packet(AFTER_WRAP, BEFORE_WRAP)
+    assert (try sntp_response(reverse, TEST_NONCE, 0, 750_000_000)) is .Err(.Timing)
+    // Two distinct fractions can round down to the same nanosecond.
+    assert (try sntp_response(sntp_packet(2, 1), TEST_NONCE, 0, 1)) is .Err(.Timing)
+    let last = 0x7830_d57f_ffff_ffffu64
+    assert (try sntp_response(sntp_packet(last, last), TEST_NONCE, 0, 2)) is .Err(.OutOfRange)
+}
+
+// The real send, receive and poll services below are all backed by std.sim.
+priv layer NonceForTest: std.sys.Random {
+    fn bytes(n: u64) -> Vec<u8> fails { std.os.Errno } {
+        assert n == 8u64
+        [1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8, 8u8]
+    }
+}
+
+priv layer NoEntropy: std.sys.Random {
+    fn bytes(_n: u64) -> Vec<u8> fails { std.os.Errno } { fail std.os.Errno { code: std.os.EIO } }
+}
+
+@derive(Copy)
+priv enum SntpCase { Valid, Flood, StaleOnly, Late, Invalid, Oversized, ShortSend }
+
+priv layer TimePeer(how: SntpCase): std.sys.Net needs { std.sys.Net, std.sim.ClockCtrl } {
+    fn send_to(fd: std.os.Fd, addr: std.sys.SocketAddr, bytes: [u8]) -> u64 fails { std.sys.IoError } {
+        assert addr.text() == "10.64.0.1:123" && bytes.len == 48u64
+        assert bytes[0] == 0x23u8 && std.bytes.load_u64_be(bytes, 40u64) == TEST_NONCE
+        if how is .ShortSend { return 47u64 }
+        let server = std.sys.bind_udp(addr)?
+        defer std.sys.Net.close_quiet(move server)
+        let n = std.sys.Net.send_to(fd, addr, bytes)?
+        let input = std.bytes.Bytes.new()
+        let from = std.sys.Net.recv_from(server, mut input, 48u64)?
+        assert input.view_of() == bytes
+        let reply = sntp_packet(BEFORE_WRAP, AFTER_WRAP)
+        std.sim.ClockCtrl.advance(if how is .Late { SNTP_WAIT_NS } else { 750_000_000u64 })
+        if how is .Oversized {
+            let long = [0u8; 49]
+            let _ = std.sys.Net.send_to(server, from.addr, long)?
+            return n
+        }
+        if how is .Invalid {
+            reply[1] = 0u8
+        } else {
+            // A matching nonce from the wrong port or IP must be ignored.
+            let other = std.sys.bind_udp(addr.with_port(124u16))?
+            defer std.sys.Net.close_quiet(move other)
+            let local = std.sys.bind_udp(std.sys.SocketAddr.localhost(123u16))?
+            defer std.sys.Net.close_quiet(move local)
+            let bad = sntp_packet(0, 0)
+            let _ = std.sys.Net.send_to(other, from.addr, bad)?
+            let _ = std.sys.Net.send_to(local, from.addr, bad)?
+            // Stale transaction from the expected endpoint.
+            bad[24] = 0u8
+            let count = if how is .Flood { SNTP_ATTEMPTS - 2u64 } else { 1u64 }
+            for _ in 0u64..count { let _ = std.sys.Net.send_to(server, from.addr, bad)? }
+            if how is .StaleOnly { return n }
+        }
+        let _ = std.sys.Net.send_to(server, from.addr, reply)?
+        n
+    }
+    ..
+}
+
+test "SNTP virtual UDP crosses 2036 and Clock.FromUtc supplies HTTPS verification time" {
+    provide { TestNetwork, SimulatedTicks } {
+        let .Some(ip) = sntp_server("10.64.0.1") else { assert false; return }
+        std.sim.ClockCtrl.set_mono(123u64)
+        let sample = provide { NonceForTest, TimePeer(.Valid) } { sample_sntp(ip)? }
+        closed()
+        assert sample.at_ns == 750_000_123u64
+        assert sample.utc.ns == 2_085_978_496_375_000_000i64
+        std.sim.ClockCtrl.set_wall_base(0i64)
+        std.sim.ClockCtrl.advance(9000u64)
+        let expected = std.time.Timestamp { ns: sample.utc.ns + 9000i64 }
+        provide { nds.Clock.FromUtc(sample), std.tasks.Tasks.Deterministic, RejectCertificate(expected, .NameMismatch) } {
+            assert std.sys.Clock.wall() == expected
+            let listener = listen()?
+            let result = try fetch_https(http.ClientRequest.get("https://game.test:8080/"), true)
+            expect_no_request(move listener)?
+            assert result is .Err(.Request { kind: .Tls { kind: .HostnameMismatch, .. }, .. })
+        }
+        closed()
+    }
+}
+
+test "SNTP stops on the packet and time budgets and cleans up every error" {
+    provide { TestNetwork, SimulatedTicks } {
+        let .Some(ip) = sntp_server("10.64.0.1") else { assert false; return }
+        provide { NoEntropy } { assert (try sample_sntp(ip)) is .Err(.Random) }
+        closed()
+        provide { NonceForTest } {
+            let start = nds.Monotonic.now()
+            assert (try sample_sntp(ip)) is .Err(.Timeout)
+            assert nds.Monotonic.now() - start == SNTP_WAIT_NS
+            closed()
+            for (how, expected) in [
+                (SntpCase.Flood, SntpError.NoMatch), (.Late, .Timeout),
+                (.Invalid, .Unsynced), (.Oversized, .Network), (.ShortSend, .Network),
+                (.StaleOnly, .Timeout),
+            ] {
+                let before = nds.Monotonic.now()
+                let result = provide { TimePeer(how) } { try sample_sntp(ip) }
+                assert result is .Err(e) && e == expected
+                if how is .StaleOnly { assert nds.Monotonic.now() - before == SNTP_WAIT_NS }
+                closed()
+            }
+        }
+    }
+}

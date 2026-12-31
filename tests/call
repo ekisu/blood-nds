@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# tests/call: how long nds.Net.open_soon goes on calling a host: the code of sdk/runtime/arm9/net.c with made-up sockets and
+# tests/call: how long nds.Transfer.open_soon goes on calling a host: the code of sdk/runtime/arm9/net.c with made-up sockets and
 # a made-up clock. lwIP gives up on a host that says nothing after 13 seconds, whatever time the program gave.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)

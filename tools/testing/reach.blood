@@ -66,6 +66,35 @@ priv fn foreign(root: str, paths: Vec<str>) -> Option<Set<str>> needs { std.sys.
     .Some(bindings)
 }
 
+/// Blood lists SDK implementations under the service's default Live provider.
+/// Only the declarations below are known to be host-independent. Tests in
+/// the same caller graph still go through the normal host-read check.
+priv fn console_declaration(target: str, caller: std.json.DocNode) -> bool {
+    let name = string(caller, "name")
+    let file = string(caller, "file")
+    let kind = string(caller, "kind")
+    if target == "std.sys.Clock.Live" && file == ".nds/nds/system_clock.blood" {
+        return kind == "layer" && (name == "nds.Clock.AssumeUtc" || name == "nds.Clock.FromUtc" || name == "nds.Clock.FixedOffset")
+    }
+    if target == "std.sys.Random.Live" && file == ".nds/nds/security.blood" {
+        return (kind == "layer" && name == "nds.ConsoleRandom") || (kind == "bundle" && name == "nds.Random")
+    }
+    // Blood also lists these two declarations under SystemFs through the
+    // default TlsRoots layer. This SDK implementation reads only RootShim.
+    if (target == "std.sys.TlsRoots.Live" || target == "std.sys.SystemFs") && file == ".nds/nds/security.blood" {
+        return (kind == "layer" && name == "nds.ConsoleRoots") || (kind == "bundle" && name == "nds.TlsRoots")
+    }
+    if target == "std.sys.Dns.Live" && file == ".nds/nds/dns.blood" {
+        return (kind == "layer" && name == "nds.ConsoleDns") || (kind == "bundle" && name == "nds.Dns")
+    }
+    if target == "std.sys.Poll.Live" && file == ".nds/nds/poll.blood" {
+        return (kind == "layer" && (name == "nds.ConsolePoll" || name == "nds.ConsoleFramePoll" || name == "nds.FakeFramePoll"))
+            || (kind == "bundle" && name == "nds.Poll")
+    }
+    if target != "std.sys.Net.Live" || file != ".nds/nds/sockets.blood" { return false }
+    (kind == "layer" && name == "nds.ConsoleSockets") || (kind == "bundle" && name == "nds.Sockets")
+}
+
 fn callers(doc: std.json.Doc, targets: Vec<str>, bindings: Set<str>, all: Map<str, str>) -> Option<Vec<str>> {
     let reply = doc.root()
     let items = reply.get("items") ?? return .None
@@ -96,6 +125,7 @@ fn callers(doc: std.json.Doc, targets: Vec<str>, bindings: Set<str>, all: Map<st
             } else if !file.starts_with("std/") || count(caller, "line") != .Some(0) {
                 // The source walk cannot rule out implicit calls through an impl.
                 // A layer may provide a game's own C service just in a ROM.
+                if console_declaration(target, caller) { continue }
                 if bindings.contains(target) && kind == "layer" { continue }
                 if target == CONSOLE || kind != "fn" { return .None }
             }

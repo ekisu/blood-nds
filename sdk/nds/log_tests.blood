@@ -1,0 +1,74 @@
+namespace nds
+
+test "std log filters helpers and direct emits without changing raw lines or shots" {
+    provide { Fake(Vec.new()), StdLog(.Info) } {
+        assert !std.Log.enabled(.Debug, "game") && std.Log.enabled(.Info, "game")
+        std.Log.trace("too quiet")
+        std.Log.debug("too quiet")
+        std.Log.emit(.Debug, "game", .None, "too quiet", [])
+        Log.line("ready")
+        std.Log.info("start")
+        Log.shot()
+        std.Log.warn("low battery")
+        std.Log.error("stop")
+        assert FakeControl.log() == ["ready", "[info] start", "[warn] low battery", "[error] stop"]
+    }
+}
+
+test "std log keeps targets and all five kinds of fields in order" {
+    provide { Fake(Vec.new()), StdLog(.Trace) } {
+        std.Log.trace("hello")
+        std.Log.log(.Debug, "score", "changed", [
+            .Str("name", "João"), .Int("delta", -2i64), .Uint("total", 18446744073709551615u64),
+            .Float("rate", 1.25f64), .Bool("bonus", true)
+        ])
+        assert FakeControl.log() == ["[trace] hello", "[debug] score: changed name=João delta=-2 total=18446744073709551615 rate=1.25 bonus=true"]
+    }
+}
+
+test "std log replaces controls and preserves percent signs" {
+    provide { Fake(Vec.new()), StdLog(.Info) } {
+        std.Log.log(.Info, "m\np", "100% %s\r\nok\0!", [.Str("a\tb", "x\x01y")])
+        assert FakeControl.log() == ["[info] m p: 100% %s  ok ! a b=x y"]
+    }
+}
+
+test "std log fits 119 bytes and stops before a cut UTF-8 scalar" {
+    let pad = ""
+    for _ in 0..108 { pad.push("x") }
+    provide { Fake(Vec.new()), StdLog(.Info) } {
+        std.Log.info("$pad🎮")
+        std.Log.info("${pad}x🎮", [.Bool("b", true)])
+        std.Log.log(.Info, "${pad}xx€", "no room")
+        std.Log.info(pad, [.Str("a", "é"), .Uint("b", 1)])
+        std.Log.info("${pad}xxxxx")
+        let lines = FakeControl.log()
+        assert lines[0] == "[info] $pad🎮" && lines[0].len() == 119
+        assert lines[1] == "[info] ${pad}x"
+        assert lines[2] == "[info] ${pad}xx"
+        assert lines[3] == "[info] $pad a="
+        assert lines[4] == "[info] ${pad}xxxx"
+    }
+}
+
+test "std log leaves spans closed and still records their events" {
+    provide { Fake(Vec.new()), StdLog(.Info) } {
+        let span = std.Log.span("load")
+        assert span.context() is .None
+        std.Log.info("loaded")
+        std.log.Span.end(move span)
+        assert FakeControl.log() == ["[info] loaded"]
+    }
+}
+
+test "std log can be shared by workers while the fake owns the log" {
+    provide { std.tasks.Tasks.Deterministic, Fake(Vec.new()), StdLog(.Info) } {
+        let _ = std.tasks.for_n_bounded<u64>(32, 4, |i: u64| {
+            std.Log.info("worker", [.Uint("id", i)])
+            i
+        })
+        let lines = FakeControl.log()
+        assert lines.len() == 32
+        for i in 0..32 { assert lines.contains("[info] worker id=$i") }
+    }
+}

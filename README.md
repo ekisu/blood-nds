@@ -5,7 +5,7 @@ Make Nintendo DS games in [Blood](https://blood-lang.org). Your game is plain Bl
 ```sh
 nix run github:ekisu/blood-nds -- new mygame
 cd mygame
-nix develop           # Blood 0.0.26, LLVM, blood-nds and an emulator
+nix develop           # Blood 0.0.28, LLVM, blood-nds and an emulator
 blood-nds test
 blood-nds run
 ```
@@ -26,11 +26,11 @@ mygame/
 
 `.nds/` and `build/` are generated. `.nds/nds` is the DS package, copied from the tool on every build so it always matches the C runtime. To try local changes to blood-nds in a game, create it with `--from path:/your/blood-nds`.
 
-To move a game to a newer blood-nds, run `nix flake update blood-nds`. For the move from an older Blood, up to 0.0.25:
+To move a game to a newer blood-nds, run `nix flake update blood-nds`. When upgrading to Blood 0.0.28:
 
-1. Set `toolchain: "0.0.26"` in each `workspace.blood` and enter the new shell.
-2. Run `blood-nds sync`, then `blood pkg lock` for dependencies from Blood such as `ui`, and `blood pkg fetch` for locked dependencies. Commit the new pins and locks.
-3. Run `blood-nds check`. Each external package must declare its namespace. List sibling packages you call in `deps` or `test_deps`, and use public accessors for another package's private fields. In a pattern, `{ NAME }` now always makes a local: write `{ NAME: NAME }` to match a constant.
+1. Set `toolchain: "0.0.28"` in each `workspace.blood` and enter the new shell.
+2. Run `blood-nds sync`, then `blood pkg update` in workspaces with Blood dependencies such as `ui` or `tls`. Review `package.lock` and run `blood pkg fetch --frozen`. Commit the new pins and locks.
+3. Run `blood-nds check`. If you are moving from 0.0.25 or earlier, check the following rules. Each external package must declare its namespace. List sibling packages you call in `deps` or `test_deps`, and use public accessors for another package's private fields. In a pattern, `{ NAME }` now always makes a local: write `{ NAME: NAME }` to match a constant.
 
 A function asks for the parts of the console it uses, and `main` provides the real ones:
 
@@ -77,11 +77,15 @@ test "right moves the hero" {
 | `nds.Stream` | Sound your program computes |
 | `nds.Mic` | Loudness and samples from the microphone |
 | `nds.Save` | One save of up to 4 KB, as `NAME.sav` on the flashcard |
-| `nds.Files` | Files and folders on the SD card, with sizes, dates and copies in the background, and the game's own at `nitro:/`. One can stay open for quick reads anywhere in it |
+| `nds.Files` | Files and folders on the SD card, with sizes and dates, and the game's own at `nitro:/`. One can stay open for quick reads anywhere in it |
 | `nds.Memory` | Load a picture, texture or sound ahead of time and keep it |
 | `nds.Clock`, `nds.Machine` | Date, microseconds, battery, user name, DSi speed, stack used |
+| [`nds.TimeSource`](docs/system-clock.md) | Monotonic timing and waits. Supply `std.sys.Clock` explicitly with `nds.Clock.AssumeUtc`, a UTC sample or a known fixed offset. |
 | `nds.Camera` | The DSi's two cameras, onto the canvas |
-| `nds.Net` | Wi-Fi with the console's saved networks: HTTP, HTTPS, TCP both ways, and connections and whole files that open and travel in the background |
+| `nds.Wifi` | Join saved networks, check the connection and leave |
+| `nds.Transfer` | Background copies, TCP dialing, file transfers, cancellation and combined wait |
+| `nds.Sockets` | IPv4 and IPv6 TCP streams and UDP datagrams through `std.sys.Net` |
+| [`nds.Random`, `nds.TlsRoots`](docs/security.md) | Optional `std.sys.Random` and `std.sys.TlsRoots` over Mbed TLS and the ROM trust store (`https = true`) |
 | `nds.Log` | Notes and screenshots for you while developing |
 
 `nds.Keyboard` is a ready-made stylus keyboard, and `nds.inflate` unpacks deflate, the compression of zip, PNG and many protocols. `sdk/nds/nds.blood` documents every call, and `tests/suite` uses them all. `nds.Fake` covers the picture, sound, save and log in tests; put `nds.FakeDevice` inside or around it for the rest.
@@ -134,31 +138,169 @@ An emulated DS at 67 MHz takes:
 
 `nds.toml` is read as TOML. Quote string values and use `true` or `false` for switches. It takes `name`, `title`, `author`, `entry`, `heap_kb` (up to 3072), `test_heap_kb` (the heap in the ROM of `test --rom`, the same as `heap_kb` unless given), `stack_kb` (see [Limits](#limits)), `dsi`, `https`, `ui` and `crash_log` (see [On a real DS](#on-a-real-ds)). With `dsi = true` the game opens only on a DSi, runs at 134 MHz and may use up to 12288 KB. Without it the game runs on every model, and `nds.Machine.is_dsi` tells them apart.
 
-### HTTP headers
+### Joining Wi-Fi
 
-`nds.Net.get` and `post` send only what HTTP needs and `User-Agent: blood-nds`. Many servers want to know what a posted body is; `get_with` and `post_with` take headers of your own:
+`nds.Console` supplies `nds.Wifi`. The console tries the networks saved in
+its settings. `nds.Wifi.connect(15u32)` waits up to 15 seconds. To keep the
+game running while joining, start once and check the result on later frames:
 
 ```blood
-let headers = [nds.Header { name: "Content-Type", value: "application/json" }, nds.Header { name: "User-Agent", value: "mygame/1.0" }]
-let answer = nds.Net.post_with("https://example.com/scores", headers, body)
+priv fn join() -> bool needs { nds.Wifi, nds.Frame } {
+    nds.Wifi.join(15u32)
+    while nds.Wifi.joining() { let _ = nds.Frame.next() }
+    nds.Wifi.online()
+}
 ```
 
-A header with a line break, or with a name the console fills in (`Host`, `Connection`, `Content-Length`, `Transfer-Encoding`), is refused: the answer is `.None` and nothing is sent. In tests, `nds.FakeNetControl.headers` gives the headers of the last request.
+`nds.Wifi` and `nds.Transfer` share the console's
+network. `nds.Console.Emulated` runs these services on the emulated DS.
+`nds.FakeDevice` simulates them in memory. Close connections and sockets
+before calling `nds.Wifi.leave()`.
+
+### TCP and UDP with the Blood standard library
+
+Join Wi-Fi first. In `provide { nds.Console, nds.Sockets }`,
+`std.sys.Net` uses lwIP on the console. Code that only needs `std.sys.Net`
+can also run with `std.sys.Net.Live` on a computer or `std.sim.SimNet` in a
+test. Use the layer on the game thread. Close sockets before leaving Wi-Fi
+and reopen them after joining.
+
+The socket addresses are numeric IPv4 or IPv6. An IPv6 scope ID must fit
+lwIP's 8-bit interface index. The game can join with either address family;
+`nds.Wifi.address()` reports IPv4 only. On an IPv6-only link the SDK checks
+association and address lifetime, since the router probe needs IPv4.
+
+#### Datagrams
+
+This example works with either family. For example, use
+`.V4 { ip: std.sys.Ipv4Addr { addr: 0u32 }, port: 47777u16 }` for all local
+IPv4 addresses. The port is in host byte order.
+
+```blood
+priv fn echo(here: std.sys.SocketAddr) needs { std.sys.Net, nds.Frame } fails { std.sys.IoError } {
+    let fd = std.sys.bind_udp(here)?
+    defer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.set_nonblocking(fd, true)?
+    let packet = std.bytes.Bytes.with_capacity(1224u64)
+    for _ in 0u32..600u32 {
+        let _ = nds.Frame.next()
+        packet.clear()
+        let from = try {
+            std.sys.Net.recv_from(fd, mut packet, 1200u64)?
+        } catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => continue,
+            e => fail e,
+        }
+        let _ = std.sys.Net.send_to(fd, from.addr, packet.view_of())?
+    }
+}
+```
+
+Datagram sockets start non-blocking. `recv_from` appends one datagram.
+`clear()` keeps storage. Reserve the maximum payload plus 24 bytes: a
+truncation probe and 23 bytes for the sender's family, address, port and
+scope. An oversized packet is discarded with `EMSGSIZE` and leaves previous
+contents intact. An empty datagram succeeds with `len == 0`; an empty queue
+gives `WouldBlock`. `std.sys.dial_udp` selects a fixed peer.
+
+#### Streams
+
+`connect` takes an optional timeout. The returned socket is blocking.
+`recv_upto` appends up to the requested count, and with a positive limit a
+zero result means EOF. A stream read can return only part of a message.
+
+```blood
+priv fn request(peer: std.sys.SocketAddr) -> std.bytes.Bytes
+    needs { std.sys.Net } fails { std.sys.IoError } {
+    let timeout = std.os.Timespec { sec: 3i64, nsec: 0i64 }
+    let fd = std.sys.Net.connect(peer, .Some(timeout))?
+    defer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.send(fd, b"status\n")?
+    std.sys.Net.shutdown_write(fd)?
+    let answer = std.bytes.Bytes.with_capacity(256u64)
+    let _ = std.sys.Net.recv_upto(fd, mut answer, 256u64)?
+    answer
+}
+```
+
+For a game loop, use `connect_start` and `connect_finish`, or `listen`
+and `accept_nonblocking`. Set the listener itself to non-blocking first;
+`accept_nonblocking` sets the mode of the accepted socket. Use `send_from`
+to track partial writes. A blocking operation can delay the next frame.
+For name resolution, add [`nds.Dns`](docs/dns.md) to provide `std.sys.Dns`.
+For Blood’s `http.Client`, see the [HTTP and HTTPS examples](docs/http.md).
+On a controlled LAN, the [SNTP example](docs/sntp.md) can supply UTC
+without reading the console calendar. SNTP does not authenticate the time.
+See [socket readiness and TCP migration](docs/poll.md) for `nds.Poll`,
+`nds.FramePoll`, `nds.SocketInfo` and handing streams to `nds.Transfer`.
+
+### Background transfers
+
+`nds.Transfer` runs one local copy at a time, even with Wi-Fi off.
+`copy(from, to)` requires a new destination. Leave both files alone until
+`copied()` reports `Done`, `Broken` or `Full`. `stop_copy()` keeps the bytes
+already written. A game that only copies files can use `needs { nds.Transfer }`.
+
+After joining with `nds.Wifi`, use `nds.Transfer` to send a file over TCP.
+Press B to cancel.
+
+```blood
+priv fn upload(host: str, path: str) -> bool needs { nds.Transfer, nds.Frame } {
+    let .Some(c) = nds.Transfer.open_soon(host, 9000u32, 10u32) else { return false }
+    defer nds.Transfer.close(move c)
+    let sending = false
+    loop {
+        let .Some(p) = nds.Transfer.progress(c) else { return false }
+        if p.state == .Done {
+            if sending { return true }
+            if !nds.Transfer.send_file(c, path, 0u32) { return false }
+            sending = true
+        } else if p.state != .Moving { return false }
+        if nds.Frame.next().presses(.B) { return false }
+    }
+}
+```
+
+`open_soon` runs DNS lookup and the TCP handshake in the background. The
+timeout starts after lookup. `send_file` and `receive_file` use plain TCP
+connections from `attach_socket` or `open_soon`. `receive_file` runs until the peer
+closes. `progress(c)` reports the current job on that connection. Check
+`nds.Transfer.problem()` immediately after a failed start or a `Broken`
+or `Full` result. `nds.Transfer.close(move c)` cancels a pending job and
+releases the connection. `nds.Transfer.wait()` wakes for completed network
+jobs, idle transfer streams, TCP sockets and listeners. On `false`, draw the next
+frame. For individual socket events use [`nds.Poll`](docs/poll.md).
+
+`nds.TransferConnection` is linear. Close it or return the stream to
+`nds.Sockets` with `nds.Transfer.detach_socket(move c)`.
+Success gives a nonblocking `std.os.Fd`; use `nds.SocketInfo.peer(fd)` for
+its address. Failure returns the connection to retry or close.
+
+### HTTP and HTTPS
+
+Use Blood's `http.ClientRequest` builders and `http.Client.execute`.
+The [HTTP example](docs/http.md) shows GET and POST with custom headers,
+DNS, limits, a frame-driven GET and a DSi HTTPS build. The client reports
+`http.ClientError` directly. For tests, use simulated sockets and DNS as
+in [the request tests](examples/http/game/official_tests.blood).
+
+For cleartext HTTP the example uses `http.ClientFetch` with `tls.Disabled`.
+For HTTPS it uses `http.Client.Reactor` with
+[`nds_tls.MbedTls`](docs/tls-provider.md). Set `https = true` to link
+the ARM9 TLS 1.3 client, [random source and trust roots](docs/security.md).
+The game supplies an explicit UTC clock for certificate checks. The demo
+asks you to confirm the RTC already shows UTC before joining Wi-Fi.
+Request deadlines use only the monotonic counter.
+
+The first request for random bytes in each run collects microphone noise
+for a quarter of a second. If the game is recording, the runtime uses the
+game's samples: keep the recording private. A saved seed alone is never
+enough. An absent, silent, stuck or looping microphone can prevent TLS.
+The entropy source is experimental; avoid sensitive credentials.
 
 ### Faster Wi-Fi with `dsi = true`
 
-A DSi has memory to spare, so its programs get their own build of [DSWifi](https://github.com/blocksds/dswifi), from `nix/dswifi.nix`: larger windows and queues, 19 connections instead of 7, and fewer copies of each packet. The changes are in `nix/dswifi.patch`. To move a file, use `nds.Net.send_file` and `receive_file` instead of reading and sending it in pieces.
-
-### HTTPS
-
-With `https = true`, `nds.Net.get` and `post` take `https://` addresses and `nds.Net.open_secure` opens TCP through TLS 1.2 or 1.3. It adds about 510 KB to the ROM. When something fails, `nds.Net.problem` says why.
-
-- The console's date must be right, because certificates have dates. With the clock unset, every HTTPS call fails and says so.
-- A request keeps the game waiting: 1 to 2.5 seconds on a DSi, 2 to 5 in an emulated DS. Show a message first.
-- Hosts are checked against Mozilla's trusted roots, as they were when you last updated blood-nds. There is no way to skip the check.
-- The console has no random number generator. The runtime makes keys from microphone noise, and stirs in timing and a seed it keeps in `/_nds/blood-nds.seed`. The first HTTPS call of each run listens for a quarter of a second. If the game is recording, it uses the game's samples instead: don't send that recording to anyone.
-- Without that noise there is no HTTPS: `get`, `post` and `open_secure` fail, and `nds.Net.problem` says `no noise from the microphone to make keys from`. The next call listens again. The seed on the card is not enough, because cards are copied and restored. `http://`, `nds.Net.open` and the Wi-Fi do not need noise.
-- The runtime refuses a microphone that is absent, silent or stuck, or that repeats a short loop. It cannot prove that the rest is good noise. That is fine for scores and public data. Do not trust it with payments or important passwords.
+A DSi has memory to spare, so its programs get their own build of [DSWifi](https://github.com/blocksds/dswifi), from `nix/dswifi.nix`: larger windows and queues, 19 connections instead of 7, and fewer copies of each packet. The changes are in `nix/dswifi.patch`.
 
 ## Interfaces with `ui`
 
@@ -251,6 +393,8 @@ Run these with `blood-nds test`. It builds a ROM with the runtime and your asset
 ### The whole game: `emu run`
 
 `blood-nds emu run` builds the game and runs it. It prints what `nds.Log.line` wrote, saves `out.log`, each `nds.Log.shot` and the last screen in `build/emu/`, and exits with 1 if the game crashed, hung or returned anything but 0. It stops after 60 seconds of the console's time; `emu run 10` stops after 10. If the emulator itself stops making progress, a separate watchdog allows 300 real seconds to start and 30 between frames. Set `NDS_EMU_START_TIMEOUT` and `NDS_EMU_PROGRESS_TIMEOUT` in whole seconds to change these limits.
+
+To send [structured `std.Log` events](docs/logging.md) to the same log, add `nds.StdLog(.Info)` alongside `nds.Console`.
 
 A script plays the game: `blood-nds emu run 10 tests/start.txt`. Each line starts with the frame it happens in, and there are about 60 a second:
 
@@ -401,7 +545,7 @@ Blood compiles `tools/llvm/split.cpp` into the CLI. The `nds_llvm.Splitter` serv
 
 All your games share `$XDG_CACHE_HOME/blood-nds` (by default `~/.cache/blood-nds`). Compiled C is removed after 30 days without use. Compiled ARM parts (in `arm/`) and test results are removed after 7 days without use. Deleting the folder is safe.
 
-Blood 0.0.26 keeps each workspace in `$BLOOD_CACHE_DIR/v1/ws/<key>/f43/`. The cache defaults to `$XDG_CACHE_HOME/blood` or `~/.cache/blood`. Locked packages live in `v1/pkgs/`. Removing a worktree leaves its stores behind. With Blood stopped, check the `physical_path` in each `v1/ws/<key>/origin` and delete only the key directories for that worktree, including its ROM test workspaces under `build/`. For a temporary checkout you can set `BLOOD_CACHE_DIR` to a fresh absolute directory and delete that directory afterwards. Old project-local `.blood/` stores can be removed once you stop using the old compiler.
+Blood 0.0.28 keeps each workspace in `$BLOOD_CACHE_DIR/v1/ws/<key>/f47/`. The cache defaults to `$XDG_CACHE_HOME/blood` or `~/.cache/blood`. Locked packages live in `v1/pkgs/`. Removing a worktree leaves its stores behind. With Blood stopped, check the `physical_path` in each `v1/ws/<key>/origin` and delete only the key directories for that worktree, including its ROM test workspaces under `build/`. For a temporary checkout you can set `BLOOD_CACHE_DIR` to a fresh absolute directory and delete that directory afterwards. Old project-local `.blood/` stores can be removed once you stop using the old compiler.
 
 The rewrite edits text the compiler prints, so blood-nds accepts one Blood version. To move to a new one, change it in `tools/build/toolchain.blood`, `flake.nix` and every `workspace.blood`, update the root `package.lock` and `hostDeps.outputHash` in the flake, refresh `examples/timer/package.lock` with `blood pkg lock` after `blood-nds sync`, check the rewrites and function names against `build/ir/`, then run `tests/run`.
 

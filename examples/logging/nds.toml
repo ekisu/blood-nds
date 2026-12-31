@@ -1,0 +1,5 @@
+name = "logging"
+title = "Logging"
+author = "blood-nds example"
+entry = "game.main"
+heap_kb = 512

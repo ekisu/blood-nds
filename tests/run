@@ -20,6 +20,9 @@ echo "== host tools"
   blood build blood_nds.main --offline --frozen --release -o "$tool"
 )
 echo "== nds package"; (cd "$root/sdk/nds" && blood test)
+echo "== DS system counter"
+cc -std=c11 -Wall -Wextra "$root/tests/counter.c" -o "$tmp/counter"
+"$tmp/counter"
 echo "== the computer's side of the lab"; "$root/tests/lab"; "$root/tests/lab-old"
 echo "== the lab on an emulated DSi"; "$root/tests/lab-emu"
 echo "== joining a network"; "$root/tests/join"
@@ -29,9 +32,49 @@ echo "== calling a host that says nothing"; "$root/tests/call"
 echo "== the keys of the Wi-Fi"; "$root/tests/keys"
 echo "== the signatures of the Wi-Fi"; "$root/tests/mic"
 echo "== scripts that play"; "$root/tests/script"
+echo "== packed roots for HTTPS"
+cc -std=c11 -Wall -Wextra -Werror "$root/tests/roots.c" -o "$tmp/roots"
+"$tmp/roots"
 echo "== random numbers for HTTPS"; "$root/tests/random"
+echo "== DNS with a simulated resolver"; "$root/tests/dns"
+echo "== TCP and UDP on IPv4 and IPv6 loopback"; "$root/tests/sockets"
 echo "== what TCP does on bad networks"; "$root/tests/tcp"
+echo "== structured events and a literal script marker"
+(
+  cd "$root/examples/logging"
+  "$tool" test
+  "$tool" emu run 5
+  grep -Fxq '[info] game: level ready level=3 bonus=true' build/emu/out.log
+  grep -Fxq 'ready' build/emu/out.log
+  if grep -Fq 'opening the level' build/emu/out.log; then exit 1; fi
+  test -s build/emu/shot-1.png
+)
+echo "== stopwatch"; (cd "$root/examples/stopwatch" && "$tool" test && "$tool" build)
 echo "== breakout"; (cd "$root/examples/breakout" && "$tool" test && "$tool" test --rom && "$tool" build)
+echo "== HTTP/1.1 over sockets"
+(cd "$root/examples/http" && "$tool" sync && blood pkg fetch && "$tool" test && "$tool" build)
+echo "== HTTPS with the Mbed TLS client"
+BLOOD_NDS_TOOL="$tool" "$root/examples/http/build-https"
+http_elf="$root/examples/http/build/game.elf"
+https_elf="$root/examples/http/build/https/build/game.elf"
+llvm-nm --defined-only "$http_elf" > "$tmp/http-names"
+llvm-nm --defined-only "$https_elf" > "$tmp/https-names"
+if grep -E ' (nds_http[^ ]*|tls_(open|send|receive|close))$' "$tmp/http-names" "$tmp/https-names" >&2; then
+    echo "unexpected native HTTP or socket TLS client" >&2; exit 1
+fi
+if grep -E ' (mbedtls_ssl_|nds_mbed_|nds_roots$)' "$tmp/http-names" >&2; then
+    echo "cleartext HTTP pulled TLS into the ROM" >&2; exit 1
+fi
+for name in nds_mbed_time nds_mbed_start mbedtls_ssl_tls13_handshake_client_step; do
+    grep -q " $name\$" "$tmp/https-names" || { echo "missing HTTPS symbol: $name" >&2; exit 1; }
+done
+echo "== HTTPS with a one-shot SNTP sample"
+BLOOD_NDS_TOOL="$tool" "$root/examples/http/build-sntp"
+llvm-nm --defined-only "$root/examples/http/build/sntp/build/game.elf" > "$tmp/sntp-names"
+if grep -E ' (nds_clock_seconds|nds_http[^ ]*|tls_(open|send|receive|close))$' "$tmp/sntp-names" >&2; then
+    echo "unexpected RTC or native HTTP dependency in the SNTP example" >&2; exit 1
+fi
+grep -q ' nds_mbed_time$' "$tmp/sntp-names"
 echo "== timer, with ui"; cd "$root/examples/timer"; "$tool" sync; blood pkg fetch; "$tool" test; "$tool" test --rom; "$tool" build; "$tool" emu run 8
 # Its Start button is green.
 color=$(magick build/emu/end.png -crop 1x1+30+330 +repage -format '%[fx:r<0.3&&g>0.5&&b<0.5]' info:)
@@ -76,7 +119,7 @@ silent() { # WHAT IT MUST NOT SAY, THEN THE COMMAND
   local says=$1; shift
   "$@" > "$tmp/said" 2>&1 && ! grep -q "$says" "$tmp/said" || { echo "\"$says\": $*" >&2; cat "$tmp/said" >&2; exit 1; }
 }
-sed -i '/nds.Console.EmulatedControl.hold/a\        nds.Log.shot()' game/main_tests.blood
+sed -i '/nds.Console.EmulatedControl.hold/a\        assert nds.Transfer.copied() is .None\n        nds.Log.shot()' game/main_tests.blood
 "$tool" test; "$tool" test --rom
 # Another checkout has its own Blood store and no build/. A space in the kit's
 # new path must not leak into the assembler's ITCM section names.
@@ -357,8 +400,46 @@ END
 must_fail "stack overflow" "$tool" test --rom -k deep
 echo 'stack_kb = 64' >> nds.toml; "$tool" test --rom -k deep
 sed -i 's/stack_kb = 64/stack_kb = 13/' nds.toml; must_fail "multiple of 8" "$tool" build
-echo "== a slow program notices that the network is gone"
+echo "== a local copy leaves Wi-Fi out of the ROM"
 "$tool" new "$tmp/offline" --from "path:$root" > /dev/null; cd "$tmp/offline"; rm -f game/*_tests.blood
+cat > game/main.blood <<'END'
+namespace game
+
+priv fn backup() -> u8 needs { nds.Transfer } {
+    if !nds.Transfer.copy("/save.bin", "/backup.bin") { return 1u8 }
+    if nds.Transfer.copied() is .Some(p) && p.state == .Moving { nds.Transfer.stop_copy() }
+    0u8
+}
+
+pub fn main() -> u8 { provide { nds.Console } { backup() } }
+END
+"$tool" build
+llvm-nm build/game.elf > "$tmp/names"
+for name in nds_file_copy nds_file_copied nds_file_copy_stop; do
+    grep -q " $name\$" "$tmp/names"
+done
+if grep -Ei ' (nds_net_|nds_http|nds_sock_|nds_wifi_|dswifi_|wifi_|lwip_)' "$tmp/names" >&2; then
+    echo "the local copy pulled networking into the ROM" >&2; exit 1
+fi
+echo "== sockets and transfer connections require explicit handoff"
+cat > game/wrong_stream.blood <<'END'
+namespace game
+
+fn invalid(c: nds.TransferConnection) -> std.sys.SocketAddr needs { nds.SocketInfo } fails { std.sys.IoError } {
+    nds.SocketInfo.peer(c)?
+}
+END
+must_fail "type_mismatch" blood check --offline
+cat > game/wrong_stream.blood <<'END'
+namespace game
+
+fn invalid(fd: std.os.Fd) -> bool needs { nds.Transfer } {
+    nds.Transfer.send_file(fd, "/test", 0u32)
+}
+END
+must_fail "type_mismatch" blood check --offline
+rm game/wrong_stream.blood
+echo "== a slow program notices that the network is gone"
 cat > game/main.blood <<'END'
 namespace game
 
@@ -366,26 +447,26 @@ namespace game
 pub fn main() -> u8 {
     let good = false
     provide { nds.Console } {
-        if !nds.Net.connect(30u32) { nds.Log.line("no network"); return 1u8 }
+        if !nds.Wifi.connect(30u32) { nds.Log.line("no network"); return 1u8 }
         let start = nds.Clock.micros()
         // A router that never answered is not missed, so the network goes a while later
         let cut = false
-        while nds.Net.online() && nds.Clock.micros() - start < 90000000 {
+        while nds.Wifi.online() && nds.Clock.micros() - start < 90000000 {
             if !cut && nds.Clock.micros() - start > 10000000 { cut = true; nds.Log.line("cut") }
             let _ = nds.Frame.next()
             let end = nds.Clock.micros() + 70000
             while nds.Clock.micros() < end {}
         }
-        good = !nds.Net.online() && nds.Clock.micros() - start > 30000000
-        nds.Log.line("online ${nds.Net.online()} after ${(nds.Clock.micros() - start) / 1000000} s")
-        good = good && nds.Net.connect(40u32) && nds.Net.online()
-        nds.Log.line("back ${nds.Net.online()}")
+        good = !nds.Wifi.online() && nds.Clock.micros() - start > 30000000
+        nds.Log.line("online ${nds.Wifi.online()} after ${(nds.Clock.micros() - start) / 1000000} s")
+        good = good && nds.Wifi.connect(40u32) && nds.Wifi.online()
+        nds.Log.line("back ${nds.Wifi.online()}")
         // Who leaves is out at once, and does not find the old connection when it comes back
-        nds.Net.leave()
-        good = good && !nds.Net.online()
+        nds.Wifi.leave()
+        good = good && !nds.Wifi.online()
         start = nds.Clock.micros()
-        good = good && nds.Net.connect(40u32) && nds.Clock.micros() - start > 900000
-        nds.Log.line("again ${nds.Net.online()} after ${(nds.Clock.micros() - start) / 1000} ms")
+        good = good && nds.Wifi.connect(40u32) && nds.Clock.micros() - start > 900000
+        nds.Log.line("again ${nds.Wifi.online()} after ${(nds.Clock.micros() - start) / 1000} ms")
     }
     if good { 0u8 } else { 1u8 }
 }

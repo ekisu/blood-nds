@@ -1,0 +1,288 @@
+namespace nds
+
+priv const UDP_V4_MAX: u64 = 65507u64
+priv const UDP_V6_MAX: u64 = 65527u64
+// Bound emulator transfers without splitting connected UDP packets. Even the
+// largest datagram fits; one byte more lets the shim reject oversize writes.
+priv const SOCKET_IO_MAX: u64 = UDP_V6_MAX + 1u64
+priv const CONNECT_AS_IS: i32 = -2i32
+priv const CONNECT_PENDING: i32 = -9i32
+
+// SocketShim statuses are independent of the target's errno values.
+priv fn socket_errno(status: i32) -> i32 {
+    match status {
+        -1i32 => std.os.EAGAIN,
+        -2i32 => std.os.EMSGSIZE,
+        -3i32 => std.os.EINVAL,
+        -4i32 => std.os.EADDRINUSE,
+        -5i32 => std.os.ENETUNREACH,
+        -7i32 => std.os.ENOBUFS,
+        -8i32 => std.os.ENOTSUP,
+        -9i32 => std.os.EINPROGRESS,
+        -10i32 => std.os.ETIMEDOUT,
+        -11i32 => std.os.ECONNREFUSED,
+        -12i32 => std.os.ECONNRESET,
+        -13i32 => std.os.EPIPE,
+        -14i32 => std.os.ENOTCONN,
+        -15i32 => std.os.EAFNOSUPPORT,
+        _ => std.os.EIO,
+    }
+}
+
+priv fn socket_result(status: i32) -> i32 fails { std.sys.IoError } {
+    if status < 0i32 { fail std.sys.io_of(socket_errno(status), "") }
+    status
+}
+
+priv fn socket_at(status: i32, addr: std.sys.SocketAddr) -> i32 fails { std.sys.IoError } {
+    if status < 0i32 { fail std.sys.io_of(socket_errno(status), addr.text()) }
+    status
+}
+
+priv fn socket_count(status: i32, limit: u64) -> u64 fails { std.sys.IoError } {
+    let n = socket_result(status)?
+    if n.to_u64() > limit { fail std.sys.io_of(std.os.EIO, "") }
+    n.to_u64()
+}
+
+priv fn socket_family(family: std.sys.IpFamily) -> u32 {
+    match family { .V4 => 4u32, .V6 => 6u32 }
+}
+
+// Family, 16 address bytes, port and scope in network order. lwIP stores
+// the IPv6 zone in one byte; never silently truncate an interface index.
+priv fn endpoint(addr: std.sys.SocketAddr) -> [u8; 23] fails { std.sys.IoError } {
+    let out: [u8; 23] = [0u8; 23]
+    match addr {
+        .V4 { ip, .. } => {
+            out[0] = 4u8
+            std.bytes.store_u32_be_slice(mut out, 1u64, ip.addr)
+        },
+        .V6 { ip, scope_id, .. } => {
+            if scope_id > 255u32 { fail std.sys.io_of(std.os.EINVAL, addr.text()) }
+            out[0] = 6u8
+            std.bytes.store_u64_be_slice(mut out, 1u64, ip.hi)
+            std.bytes.store_u64_be_slice(mut out, 9u64, ip.lo)
+            std.bytes.store_u32_be_slice(mut out, 19u64, scope_id)
+        },
+    }
+    std.bytes.store_u16_be_slice(mut out, 17u64, addr.port())
+    out
+}
+
+priv fn packet_source(source: [u8]) -> std.sys.SocketAddr fails { std.sys.IoError } {
+    let port = std.bytes.load_u16_be(source, 17u64)
+    match source[0] {
+        4u8 => {
+            let ip = std.sys.Ipv4Addr { addr: std.bytes.load_u32_be(source, 1u64) }
+            .V4 { ip, port }
+        },
+        6u8 => {
+            let scope_id = std.bytes.load_u32_be(source, 19u64)
+            if scope_id > 255u32 { fail std.sys.io_of(std.os.EINVAL, "") }
+            let ip = std.sys.Ipv6Addr { hi: std.bytes.load_u64_be(source, 1u64), lo: std.bytes.load_u64_be(source, 9u64) }
+            .V6 { ip, port, scope_id }
+        },
+        _ => fail std.sys.io_of(std.os.EAFNOSUPPORT, ""),
+    }
+}
+
+priv fn open_stream(addr: std.sys.SocketAddr) -> i32 needs { SocketShim } fails { std.sys.IoError } {
+    socket_at(SocketShim.sock_open(socket_family(addr.family()), 1u32), addr)?
+}
+
+priv fn send_once(raw: i32, data: [u8]) -> u64 needs { SocketShim } fails { std.sys.IoError } {
+    let size = if data.len() > SOCKET_IO_MAX { SOCKET_IO_MAX } else { data.len() }
+    socket_count(SocketShim.sock_send(raw, data[0..size]), size)?
+}
+
+/// The other end of a connected TCP stream. `peer` borrows an `nds.Sockets`
+/// descriptor and returns both the remote IP address and the port.
+pub service SocketInfo {
+    fn peer(fd: std.os.Fd) -> std.sys.SocketAddr fails { std.sys.IoError };
+}
+
+priv layer ConsoleSocketInfo: SocketInfo needs { SocketInfoShim } {
+    fn peer(fd: std.os.Fd) -> std.sys.SocketAddr fails { std.sys.IoError } {
+        let addr: [u8; 23] = [0u8; 23]
+        let _ = socket_result(SocketInfoShim.sock_peer(fd.borrow().raw_fd(), mut addr))?
+        packet_source(addr)?
+    }
+}
+
+/// Configure the remote endpoints of simulated TCP streams by descriptor.
+/// Omit listeners, datagrams and streams without a peer.
+pub layer FakeSocketInfo(move peers: Map<i32, std.sys.SocketAddr>): SocketInfo {
+    let endpoints: Map<i32, std.sys.SocketAddr> = move peers
+    fn peer(fd: std.os.Fd) -> std.sys.SocketAddr fails { std.sys.IoError } {
+        endpoints.get(fd.borrow().raw_fd()) ?? fail std.sys.io(.Invalid, "")
+    }
+}
+
+/// TCP and UDP over IPv4 and IPv6 for `std.sys.Net`. Provide alongside
+/// `nds.Console` and use `nds.Wifi` separately to bring up Wi-Fi. Stream
+/// sockets start blocking, datagram sockets non-blocking. Use `nds.SocketInfo.peer`
+/// for the remote address of a connected stream.
+pub layer Sockets = { SocketShim, ConsoleSockets, SocketInfoShim, ConsoleSocketInfo }
+
+priv layer ConsoleSockets: std.sys.Net needs { SocketShim } {
+    fn socket(family: std.sys.IpFamily, kind: std.sys.SockKind) -> std.os.Fd fails { std.sys.IoError } {
+        let raw = SocketShim.sock_open(socket_family(family), bit(kind == .Stream, 1u32))
+        std.os.from_raw(socket_result(raw)?)
+    }
+
+    fn listen(addr: std.sys.SocketAddr, options: std.sys.ListenOptions) -> std.os.Fd fails { std.sys.IoError } {
+        if options.reuse_port || (addr.family() == .V4 && options.v6_only is .Some(_)) {
+            fail std.sys.io_of(std.os.ENOTSUP, addr.text())
+        }
+        let wire = endpoint(addr)?
+        let raw = open_stream(addr)?
+        errdefer { let _ = SocketShim.sock_close(raw) }
+        if options.v6_only is .Some(on) {
+            let _ = socket_at(SocketShim.sock_v6_only(raw, bit(on, 1u32)), addr)?
+        }
+        let status = SocketShim.sock_listen(raw, wire, options.backlog, bit(options.reuse_addr, 1u32))
+        let _ = socket_at(status, addr)?
+        std.os.from_raw(raw)
+    }
+
+    fn accept(listener: std.os.Fd) -> std.os.Fd fails { std.sys.IoError } {
+        std.os.from_raw(socket_result(SocketShim.sock_accept(listener.borrow().raw_fd(), 0u32))?)
+    }
+
+    fn accept_nonblocking(listener: std.os.Fd) -> std.os.Fd fails { std.sys.IoError } {
+        std.os.from_raw(socket_result(SocketShim.sock_accept(listener.borrow().raw_fd(), 1u32))?)
+    }
+
+    fn connect(addr: std.sys.SocketAddr, timeout: Option<std.os.Timespec>) -> std.os.Fd fails { std.sys.IoError } {
+        let wire = endpoint(addr)?
+        let raw = open_stream(addr)?
+        errdefer { let _ = SocketShim.sock_close(raw) }
+        let _ = socket_at(SocketShim.sock_connect(raw, wire, std.os.timeout_ms(timeout)), addr)?
+        std.os.from_raw(raw)
+    }
+
+    fn connect_start(addr: std.sys.SocketAddr) -> std.os.TcpConnectStart fails { std.sys.IoError } {
+        let wire = endpoint(addr)?
+        let raw = open_stream(addr)?
+        errdefer { let _ = SocketShim.sock_close(raw) }
+        let _ = socket_at(SocketShim.sock_nonblocking(raw, 1u32), addr)?
+        let status = SocketShim.sock_connect(raw, wire, CONNECT_AS_IS)
+        if status == CONNECT_PENDING {
+            return .InProgress { fd: std.os.from_raw(raw) }
+        }
+        let _ = socket_at(status, addr)?
+        .Connected { fd: std.os.from_raw(raw) }
+    }
+
+    fn connect_finish(fd: std.os.Fd) fails { std.sys.IoError } {
+        let _ = socket_result(SocketShim.sock_finish(fd.borrow().raw_fd()))?
+    }
+
+    fn connect_fd(fd: std.os.Fd, addr: std.sys.SocketAddr) fails { std.sys.IoError } {
+        let wire = endpoint(addr)?
+        let _ = socket_at(SocketShim.sock_connect(fd.borrow().raw_fd(), wire, CONNECT_AS_IS), addr)?
+    }
+
+    fn set_nonblocking(fd: std.os.Fd, on: bool) fails { std.sys.IoError } {
+        let _ = socket_result(SocketShim.sock_nonblocking(fd.borrow().raw_fd(), bit(on, 1u32)))?
+    }
+
+    fn set_v6_only(fd: std.os.Fd, on: bool) fails { std.sys.IoError } {
+        let _ = socket_result(SocketShim.sock_v6_only(fd.borrow().raw_fd(), bit(on, 1u32)))?
+    }
+
+    fn bind(fd: std.os.Fd, addr: std.sys.SocketAddr) fails { std.sys.IoError } {
+        let wire = endpoint(addr)?
+        let _ = socket_at(SocketShim.sock_bind(fd.borrow().raw_fd(), wire), addr)?
+    }
+
+    fn local_port(fd: std.os.Fd) -> u16 fails { std.sys.IoError } {
+        let port = socket_result(SocketShim.sock_local_port(fd.borrow().raw_fd()))?
+        if port > 65535i32 { fail std.sys.io_of(std.os.EIO, "") }
+        port.to_u16()
+    }
+
+    fn send(fd: std.os.Fd, bytes: [u8]) fails { std.sys.IoError } {
+        let at = 0u64
+        while at < bytes.len() {
+            let n = send_once(fd.borrow().raw_fd(), bytes[at..bytes.len()])?
+            if n == 0u64 { fail std.sys.io_of(std.os.EPIPE, "") }
+            at += n
+        }
+    }
+
+    fn send_from(fd: std.os.Fd, tx: std.bytes.Bytes, from: u64) -> u64 fails { std.sys.IoError } {
+        if from > tx.len() { fail std.sys.io_of(std.os.EINVAL, "") }
+        if from == tx.len() { return 0u64 }
+        send_once(fd.borrow().raw_fd(), tx.view_of()[from..tx.len()])?
+    }
+
+    fn send_vectored2(fd: std.os.Fd, a: [u8], b: [u8]) -> u64 fails { std.sys.IoError } {
+        if a.len() == 0u64 && b.len() == 0u64 { return 0u64 }
+        let raw = fd.borrow().raw_fd()
+        if a.len() == 0u64 { return send_once(raw, b)? }
+        if b.len() == 0u64 || a.len() >= SOCKET_IO_MAX { return send_once(raw, a)? }
+        let room = SOCKET_IO_MAX - a.len()
+        let size = if b.len() < room { b.len() } else { room }
+        socket_count(SocketShim.sock_send_pair(raw, a, b[0..size]), a.len() + size)?
+    }
+
+    fn recv_upto(fd: std.os.Fd, mut into: std.bytes.Bytes, max_bytes: u64) -> u64 fails { std.sys.IoError } {
+        if max_bytes == 0u64 { return 0u64 }
+        let start = into.len()
+        let size = if max_bytes < SOCKET_IO_MAX { max_bytes } else { SOCKET_IO_MAX }
+        into.resize(start + size, 0u8)
+        errdefer { into.truncate(start) }
+        let out = into.slice_mut(start, start + size)
+        let len = socket_count(SocketShim.sock_recv(fd.borrow().raw_fd(), mut out), size)?
+        into.truncate(start + len)
+        len
+    }
+
+    fn readable(fd: std.os.Fd) -> u64 fails { std.sys.IoError } {
+        let count = socket_result(SocketShim.sock_readable(fd.borrow().raw_fd()))?
+        count.to_u64()
+    }
+
+    fn shutdown_write(fd: std.os.Fd) fails { std.sys.IoError } {
+        let _ = socket_result(SocketShim.sock_shutdown_write(fd.borrow().raw_fd()))?
+    }
+
+    fn send_to(fd: std.os.Fd, addr: std.sys.SocketAddr, bytes: [u8]) -> u64 fails { std.sys.IoError } {
+        let limit = if addr.family() == .V4 { UDP_V4_MAX } else { UDP_V6_MAX }
+        if bytes.len() > limit { fail std.sys.io_of(std.os.EMSGSIZE, "") }
+        let wire = endpoint(addr)?
+        let sent = socket_result(SocketShim.sock_send_to(fd.borrow().raw_fd(), wire, bytes))?
+        if sent.to_u64() != bytes.len() { fail std.sys.io_of(std.os.EIO, "") }
+        sent.to_u64()
+    }
+
+    fn recv_from(fd: std.os.Fd, mut into: std.bytes.Bytes, max: u64) -> std.sys.DatagramInfo fails { std.sys.IoError } {
+        let start = into.len()
+        let limit = if max < UDP_V6_MAX { max } else { UDP_V6_MAX }
+        // The source follows the probe area even for a short or empty packet.
+        let probe = limit + 1u64
+        let end = start + probe + 23u64
+        into.resize(end, 0u8)
+        errdefer { into.truncate(start) }
+        let out = into.slice_mut(start, end)
+        let n = socket_result(SocketShim.sock_recv_from(fd.borrow().raw_fd(), mut out))?
+        let len = n.to_u64()
+        if len > limit { fail std.sys.io_of(std.os.EMSGSIZE, "") }
+        let addr = packet_source(out[probe..out.len()])?
+        if addr.family() == .V4 && len > UDP_V4_MAX { fail std.sys.io_of(std.os.EMSGSIZE, "") }
+        into.truncate(start + len)
+        std.sys.DatagramInfo { addr, len }
+    }
+
+    fn native_fd(_fd: std.os.Fd) -> Option<std.sys.NativeSocketFd> { .None }
+
+    fn try_sendfile_os(_fd: std.os.Fd, _file: std.sys.NativeFileFd, _offset: u64, _len: u64) -> Option<u64> {
+        .None
+    }
+
+    fn close(move fd: std.os.Fd) fails { std.sys.IoError } {
+        let _ = socket_result(SocketShim.sock_close(std.os.into_raw(move fd)))?
+    }
+}
