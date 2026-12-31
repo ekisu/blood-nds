@@ -468,10 +468,10 @@ priv fn storage() needs { nds.Game, nds.Device, Tally } {
     check("free space", free > 0)
     check("count", nds.Files.count("/").to_u64() == nds.Files.list("/").len())
     pieces_of_folders()
-    let copying = nds.Files.copy("/blood-suite/big.bin", "/blood-suite/twin.bin")
+    let copying = nds.Transfer.copy("/blood-suite/big.bin", "/blood-suite/twin.bin")
     let frames = 0u32
-    while frames < 600u32 && nds.Files.copied() is .Some(p) && p.state == .Moving { let _ = nds.Frame.next(); frames += 1u32 }
-    check("copy in the background", copying && nds.Files.copied() is .Some(p) && p.state == .Done && nds.Files.read("/blood-suite/twin.bin") == .Some(big.clone()) && nds.Files.remove("/blood-suite/twin.bin"))
+    while frames < 600u32 && nds.Transfer.copied() is .Some(p) && p.state == .Moving { let _ = nds.Frame.next(); frames += 1u32 }
+    check("copy in the background", copying && nds.Transfer.copied() is .Some(p) && p.state == .Done && nds.Files.read("/blood-suite/twin.bin") == .Some(big.clone()) && nds.Files.remove("/blood-suite/twin.bin"))
     nds.Log.line("frames copying $frames")
     check("remove", nds.Files.remove("/blood-suite/a.txt") && nds.Files.remove("/blood-suite/big.bin") && nds.Files.remove("/blood-suite"))
     check("save", nds.Save.write(b"kept") && nds.Save.read() == b"kept".to_vec())
@@ -595,11 +595,11 @@ priv fn network() needs { nds.Game, nds.Device, Tally, std.sys.Net } {
     check("http refuses a line break", nds.Net.get_with("http://example.com/", [nds.Header { name: "X", value: "a\r\nY: b" }]) is .None && nds.Net.problem().starts_with("a header"))
     check("http missing host", nds.Net.get("http://nothing.invalid/") is .None)
     secure()
-    match nds.Net.open_soon("example.com", 80u32, 10u32) {
+    match nds.Transfer.open_soon("example.com", 80u32, 10u32) {
         .Some(c) => {
             let waited = 0u32
-            while waited < 1200u32 && nds.Net.progress(c) is .Some(p) && p.state == .Moving { let _ = nds.Frame.next(); waited += 1u32 }
-            check("opens in the background", waited > 0u32 && nds.Net.progress(c) is .Some(p) && p.state == .Done)
+            while waited < 1200u32 && nds.Transfer.progress(c) is .Some(p) && p.state == .Moving { let _ = nds.Frame.next(); waited += 1u32 }
+            check("opens in the background", waited > 0u32 && nds.Transfer.progress(c) is .Some(p) && p.state == .Done)
             let _ = nds.Net.send_some(c, b"HEAD / HTTP/1.0\r\nHost: example.com\r\n\r\n")
             let got: Vec<u8> = Vec.new()
             for _ in 0u32..600u32 {
