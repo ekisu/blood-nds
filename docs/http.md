@@ -106,6 +106,10 @@ provide { nds.Clock.AssumeUtc } {
 
 ## HTTPS and Mbed TLS
 
+If the RTC shows local time, see the separate [SNTP demo](sntp.md).
+It uses `nds.Clock.FromUtc` with a one-shot, unauthenticated time sample
+and is suitable only for a controlled test network.
+
 Both `http.ClientFetch` and `http.Client.Reactor` use the caller's `tls.Tls`
 in Blood 0.0.28. [The HTTPS example](../examples/http/https/main.blood)
 uses [`http.Client.Reactor`](https://github.com/anomalyco/blood/blob/v0.0.28/pkg/http/h1/egress_reactor.blood#L3927)

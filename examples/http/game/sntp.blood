@@ -1,0 +1,118 @@
+namespace http_demo
+
+// A deliberately small SNTPv4 client for a controlled LAN. Matching a random
+// timestamp filters unrelated packets; it cannot authenticate the time source.
+priv const SNTP_WAIT_NS: u64 = 2_000_000_000u64
+priv const SNTP_ATTEMPTS: u64 = 8u64
+priv const NTP_ERA: u64 = 4_294_967_296u64
+priv const NTP_EPOCH: u64 = 2_208_988_800u64
+priv const FIRST_UTC: u64 = 1_767_225_600u64 // 2026-01-01
+priv const END_UTC: u64 = 4_102_444_800u64   // 2100-01-01, exclusive
+
+@derive(std.Eq, std.Show, Copy)
+priv enum SntpError {
+    Random, Network, Timeout, NoMatch, Packet, Unsynced, OutOfRange, Timing
+}
+
+// A numeric private address avoids DNS and public time pools at bootstrap.
+priv fn sntp_server(host: str) -> Option<std.sys.Ipv4Addr> {
+    let ip = std.sys.Ipv4Addr.parse(host) ?? return .None
+    let b = ip.octets()
+    let lan = b[0] == 10u8 || (b[0] == 172u8 && b[1] >= 16u8 && b[1] <= 31u8)
+        || (b[0] == 192u8 && b[1] == 168u8)
+    if lan && b[3] != 0u8 && b[3] != 255u8 { .Some(ip) } else { .None }
+}
+
+priv fn sntp_request(nonce: u64) -> [u8; 48] fails { SntpError } {
+    if nonce == 0u64 { fail .Random }
+    let request = [0u8; 48]
+    request[0] = 0x23u8 // LI=0, version 4, mode 3 (client)
+    std.bytes.store_u64_be_slice(mut request, 40u64, nonce)
+    request
+}
+
+// Unfold seconds into [1970, 2106) before narrowing to the accepted window.
+// The era rolls at 2036-02-07 06:28:16 UTC. Only the entire zero timestamp
+// means "unspecified"; seconds zero with a nonzero fraction is valid.
+priv fn sntp_utc_ns(stamp: u64) -> u64 fails { SntpError } {
+    if stamp == 0u64 { fail .Packet }
+    let raw = stamp >> 32u64
+    let seconds = (if raw < NTP_EPOCH { raw + NTP_ERA } else { raw }) - NTP_EPOCH
+    if seconds < FIRST_UTC || seconds >= END_UTC { fail .OutOfRange }
+    // Both products fit u64. Floor the 32-bit binary fraction to nanoseconds.
+    let fraction = (stamp & 0xffff_ffffu64) * 1_000_000_000u64 / NTP_ERA
+    seconds * 1_000_000_000u64 + fraction
+}
+
+priv fn sntp_remaining(start: u64, now: u64) -> u64 fails { SntpError } {
+    if now < start || now == std.u64.MAX { fail .Timing }
+    let elapsed = now - start
+    if elapsed >= SNTP_WAIT_NS { fail .Timeout }
+    SNTP_WAIT_NS - elapsed
+}
+
+// Ignore another transaction. An invalid matching response ends this attempt.
+priv fn sntp_response(data: [u8], nonce: u64, start: u64, arrival: u64)
+    -> Option<nds.UtcSample> fails { SntpError } {
+    let elapsed = SNTP_WAIT_NS - sntp_remaining(start, arrival)?
+    if data.len != 48u64 { fail .Packet }
+    if nonce == 0u64 || std.bytes.load_u64_be(data, 24u64) != nonce { return .None }
+    if data[0] & 0x3fu8 != 0x24u8 { fail .Packet } // version 4, mode 4 (server)
+    if data[0] >> 6u8 == 3u8 || data[1] == 0u8 || data[1] > 15u8 { fail .Unsynced }
+    let rx = std.bytes.load_u64_be(data, 32u64)
+    let tx = std.bytes.load_u64_be(data, 40u64)
+    let received = sntp_utc_ns(rx)?
+    let sent = sntp_utc_ns(tx)?
+    if sent < received || (sent == received && tx < rx) { fail .Timing }
+    let processing = sent - received
+    if processing > elapsed { fail .Timing }
+    // Estimate the return path as half the measured network time. The added
+    // value is under one second; check the upper bound again before casting.
+    let utc = sent + (elapsed - processing) / 2u64
+    if utc >= END_UTC * 1_000_000_000u64 { fail .OutOfRange }
+    .Some(nds.UtcSample { utc: std.time.Timestamp { ns: utc.to_i64() }, at_ns: arrival })
+}
+
+priv fn sntp_exchange(server: std.sys.Ipv4Addr, nonce: u64) -> nds.UtcSample
+    needs { std.sys.Net, std.sys.Poll, nds.Monotonic } fails { SntpError, std.sys.IoError } {
+    let request = sntp_request(nonce)?
+    let remote = std.sys.SocketAddr.v4(server, 123u16)
+    let fd = std.sys.bind_udp(std.sys.SocketAddr.unspecified(0u16))?
+    defer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.set_nonblocking(fd, true)?
+    let p = std.sys.Poll.open()?
+    defer { let _ = try std.sys.Poll.close(mut p) }
+    std.sys.Poll.register_fd(mut p, fd.borrow(), std.sys.Token { raw: 1u64 }, std.sys.Interest.of(.Readable))?
+    let events: Vec<std.sys.PollEvent> = []
+    let data = std.bytes.Bytes.with_capacity(72u64)
+    let start = nds.Monotonic.now()
+    if start == std.u64.MAX { fail .Timing }
+    if std.sys.Net.send_to(fd, remote, request)? != 48u64 { fail .Network }
+    // One send, one deadline. Spurious wakes also consume the packet budget.
+    for _ in 0u64..SNTP_ATTEMPTS {
+        let left = sntp_remaining(start, nds.Monotonic.now())?
+        let ready = std.sys.Poll.wait(mut p, mut events, .Some(left))?
+        let _ = sntp_remaining(start, nds.Monotonic.now())?
+        if ready == 0u64 { continue }
+        data.clear()
+        let packet = std.sys.Net.recv_from(fd, mut data, 48u64) catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => continue,
+            e => fail e,
+        }
+        let arrival = nds.Monotonic.now()
+        if packet.addr != remote { continue }
+        if sntp_response(data.view_of(), nonce, start, arrival)? is .Some(sample) { return sample }
+    }
+    fail .NoMatch
+}
+
+priv fn sample_sntp(server: std.sys.Ipv4Addr) -> nds.UtcSample
+    needs { std.sys.Net, std.sys.Poll, std.sys.Random, nds.Monotonic } fails { SntpError } {
+    let random = std.sys.Random.bytes(8u64) catch { _ => fail .Random }
+    if random.len() != 8u64 { fail .Random }
+    let nonce = std.bytes.load_u64_be(random.view_of(), 0u64)
+    sntp_exchange(server, nonce) catch {
+        std.sys.IoError { .. } => fail .Network,
+        e => fail e,
+    }
+}

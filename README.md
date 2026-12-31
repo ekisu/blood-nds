@@ -229,6 +229,8 @@ and `accept_nonblocking`. Set the listener itself to non-blocking first;
 to track partial writes. A blocking operation can delay the next frame.
 For name resolution, add [`nds.Dns`](docs/dns.md) to provide `std.sys.Dns`.
 For Blood’s `http.Client`, see the [HTTP and HTTPS examples](docs/http.md).
+On a controlled LAN, the [SNTP example](docs/sntp.md) can supply UTC
+without reading the console calendar. SNTP does not authenticate the time.
 See [socket readiness and TCP migration](docs/poll.md) for `nds.Poll`,
 `nds.FramePoll`, `nds.SocketInfo` and handing streams to `nds.Transfer`.
 

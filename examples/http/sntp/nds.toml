@@ -1,0 +1,8 @@
+name = "sntp-demo"
+title = "HTTPS with SNTP time"
+author = "blood-nds example"
+entry = "http_demo.main"
+https = true
+dsi = true
+heap_kb = 4096
+stack_kb = 192
