@@ -255,7 +255,9 @@ static void both_go_and_return(void) {
     if (now == 60 * 60) end_of_link(1);
 }
 
-int main(void) {
+void compare_choices(void);
+int main(int argc, char **argv) {
+    if (argc == 2 && !strcmp(argv[1], "--compare")) { compare_choices(); return 0; }
     const Point weak = {{2, 0, 0, 0, 0, 1}, 1, -70, true, HOLDS}, good = {{2, 0, 0, 0, 0, 11}, 11, -45, true, HOLDS};
     Point none = good, bad = weak, near = weak, late = good;
     none.there = false;

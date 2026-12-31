@@ -71,8 +71,16 @@ compile() { # FILE FLAGS...
 for file in arm7/access_point.c arm7/twl/update.twl.c arm7/twl/ath/wmi.twl.c common/mac_addresses.c; do
     compile "$wifi/source/$file" -DARM7
 done
+cat "$root/tests/wifi-choice.h" >> "$tmp/choice.c"
 compile "$tmp/choice.c" -DARM9 -DDSWIFI_ENABLE_LWIP
 compile "$root/tests/loose-sim.c" -DARM9
 compile "$root/tests/loose-sim.c" -DARM9 -DPROGRAM
 ${CC:-cc} "${objects[@]}" -o "$tmp/loose"
 "$tmp/loose"
+
+# Replay the driver's answers on the same scans in the pure Blood policy.
+mkdir "$tmp/compare"
+cp "$root/sdk/nds/wifi.blood" "$tmp/compare/"
+echo 'Package { name: "nds", caps: [] }' > "$tmp/compare/package.blood"
+"$tmp/loose" --compare > "$tmp/compare/choice_tests.blood"
+(cd "$tmp/compare" && blood test --offline)
