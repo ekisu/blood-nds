@@ -66,7 +66,7 @@ is synchronous; choose smaller records for a frame budget. Use
 little-endian 16-bit pixels, and `std.sys.Fs.read_exact_at` on the host
 when you need a `Vec<u8>` and a typed error.
 
-## How the DS services differ from `std.sys.Fs` in Blood 0.0.26
+## How the DS services differ from `std.sys.Fs` in Blood 0.0.28
 
 | Operation | `nds.Fs` and `nds.Storage` on SD/FAT and NitroFS | `std.sys.Fs` and consequences for a bridge |
 |---|---|---|
@@ -107,7 +107,7 @@ pub layer SizeFromCard: Length needs { nds.Fs } {
 }
 ```
 
-Blood 0.0.26 rejects the layer with `layer_service_mismatch`. Removing
+Blood 0.0.28 rejects the layer with `layer_service_mismatch`. Removing
 `shareable` from `Length` makes the example compile. Adding it to
 `nds.Fs` would expose shared state: ARM9's `path_of`
 reuses a static buffer, and `nds_file_at` seeks and then reads the same
