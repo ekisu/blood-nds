@@ -231,6 +231,30 @@ int nds_sock_send_to(int fd, const u8 *addr, u32 len, const u8 *data, u32 count)
     return sock_sent(fd, sendto(fd, count ? data : &empty, count, 0, &to.sa, size), count);
 }
 
+static int sock_encode(const SockAddr *from, socklen_t size, u8 *addr) {
+    if (from->sa.sa_family == AF_INET && size == sizeof(from->v4)) {
+        memset(addr, 0, SOCK_ENDPOINT);
+        addr[0] = 4;
+        memcpy(addr + 1, &from->v4.sin_addr, 4);
+        memcpy(addr + 17, &from->v4.sin_port, 2);
+    } else if (from->sa.sa_family == AF_INET6 && size == sizeof(from->v6)) {
+        u32 scope = htonl(from->v6.sin6_scope_id);
+        addr[0] = 6;
+        memcpy(addr + 1, &from->v6.sin6_addr, 16);
+        memcpy(addr + 17, &from->v6.sin6_port, 2);
+        memcpy(addr + 19, &scope, 4);
+    } else return SOCK_FAILED;
+    return 0;
+}
+
+int nds_sock_peer(int fd, u8 *out, u32 room) {
+    if (!sock_stream(fd) || !out || room != SOCK_ENDPOINT) return SOCK_INVALID;
+    SockAddr peer;
+    socklen_t size = sizeof(peer);
+    if (getpeername(fd, &peer.sa, &size) < 0) return sock_error(errno);
+    return sock_encode(&peer, size, out);
+}
+
 int nds_sock_recv_from(int fd, u8 *out, u32 room) {
     if (!sock_owned(fd) || sock_fds[fd].stream || !out || room <= SOCK_ENDPOINT ||
         room > SOCK_UDP6_MAX + 1 + SOCK_ENDPOINT) return SOCK_INVALID;
@@ -241,20 +265,8 @@ int nds_sock_recv_from(int fd, u8 *out, u32 room) {
     socklen_t size = sizeof(from);
     int n = recvfrom(fd, out, capacity, 0, &from.sa, &size);
     if (n < 0) return sock_error(errno);
-    u8 *addr = out + capacity;
-    if (from.sa.sa_family == AF_INET && size == sizeof(from.v4)) {
-        memset(addr, 0, SOCK_ENDPOINT);
-        addr[0] = 4;
-        memcpy(addr + 1, &from.v4.sin_addr, 4);
-        memcpy(addr + 17, &from.v4.sin_port, 2);
-    } else if (from.sa.sa_family == AF_INET6 && size == sizeof(from.v6)) {
-        u32 scope = htonl(from.v6.sin6_scope_id);
-        addr[0] = 6;
-        memcpy(addr + 1, &from.v6.sin6_addr, 16);
-        memcpy(addr + 17, &from.v6.sin6_port, 2);
-        memcpy(addr + 19, &scope, 4);
-    } else return SOCK_FAILED;
-    return n;
+    int status = sock_encode(&from, size, out + capacity);
+    return status < 0 ? status : n;
 }
 
 int nds_sock_send(int fd, const u8 *data, u32 len) {
@@ -367,6 +379,24 @@ uint64_t nds_poll_now_ns(void) {
     clock_gettime(CLOCK_MONOTONIC, &now);
     return (uint64_t)now.tv_sec * 1000000000 + now.tv_nsec;
 #endif
+}
+
+// Take one snapshot: a VBlank between the two reads would otherwise make
+// the scanline belong to a different screen than the counter.
+uint64_t nds_poll_scan(void) {
+#ifdef __NDS__
+    u32 frame, line;
+    do {
+        frame = frame_count();
+        line = REG_VCOUNT;
+    } while (frame != frame_count());
+#else
+    // Loopback tests have no screen. Model a 60 Hz display from VBlank.
+    uint64_t ns = nds_poll_now_ns();
+    u32 frame = ns / 16666667;
+    u32 line = (192 + ns % 16666667 * 263 / 16666667) % 263;
+#endif
+    return ((uint64_t)frame << 32) | line;
 }
 
 int nds_poll_wait(int id, u32 ms, u32 *out, u32 room) {

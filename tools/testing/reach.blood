@@ -80,7 +80,8 @@ priv fn console_declaration(target: str, caller: std.json.DocNode) -> bool {
         return (kind == "layer" && name == "nds.ConsoleDns") || (kind == "bundle" && name == "nds.Dns")
     }
     if target == "std.sys.Poll.Live" && file == ".nds/nds/poll.blood" {
-        return (kind == "layer" && name == "nds.ConsolePoll") || (kind == "bundle" && name == "nds.Poll")
+        return (kind == "layer" && (name == "nds.ConsolePoll" || name == "nds.ConsoleFramePoll" || name == "nds.FakeFramePoll"))
+            || (kind == "bundle" && name == "nds.Poll")
     }
     if target != "std.sys.Net.Live" || file != ".nds/nds/sockets.blood" { return false }
     (kind == "layer" && name == "nds.ConsoleSockets") || (kind == "bundle" && name == "nds.Sockets")

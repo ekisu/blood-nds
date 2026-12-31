@@ -57,10 +57,77 @@ priv fn poll_ms(ns: u64) -> u32 {
     ((ns + 999999u64) / 1000000u64).to_u32()
 }
 
-/// Level-triggered `std.sys.Poll` for `nds.Sockets`. Use `.Some(0u64)`
-/// once per frame; a positive or infinite timeout blocks the game thread.
+/// Level-triggered `std.sys.Poll` for `nds.Sockets`. Probe with `.Some(0u64)`
+/// once per frame or use `nds.FramePoll.wait` between frames.
 /// See `docs/poll.md` for the supported events and socket lifetime rules.
-pub layer Poll = { PollShim, ConsolePoll }
+pub layer Poll = { PollShim, ConsolePoll, ConsoleFramePoll }
+
+/// Wait for the registered sockets or give the next frame its turn. Zero
+/// means the caller should present a frame. This never draws or reads input.
+pub service FramePoll {
+    fn wait(mut p: std.sys.Poller, mut out: Vec<std.sys.PollEvent>) -> u64 fails { std.sys.IoError };
+}
+
+// VBlank starts at line 192 of 263. Aim for line 150, leaving time to
+// draw. Round down to whole milliseconds; near the cutoff just probe.
+// A batch that took us past VBlank must yield even if the socket is still ready.
+priv fn frame_timeout(previous: Option<u32>, frame: u32, line: u32) -> Option<u64> {
+    if previous is .Some(last) && last != frame { return .None }
+    if line >= 263u32 || (line >= 150u32 && line < 192u32) { return .None }
+    let lines = if line < 150u32 { 150u32 - line } else { 263u32 - line + 150u32 }
+    .Some((lines * 63u32 / 1000u32).to_u64() * 1000000u64)
+}
+
+priv fn frame_history() -> std.cell.Cell<Option<u32>> {
+    std.cell.Cell.new<Option<u32>>(.None)
+}
+
+priv fn wait_in_frame(mut p: std.sys.Poller, mut out: Vec<std.sys.PollEvent>,
+    previous: std.cell.Cell<Option<u32>>, frame: u32, line: u32)
+    -> u64 needs { std.sys.Poll } fails { std.sys.IoError } {
+    // Do not drain queued events (including a wake) when the frame is due.
+    let last = previous.replace(.None)
+    let ns = frame_timeout(last, frame, line) ?? { out.clear(); return 0u64 }
+    let count = std.sys.Poll.wait(mut p, mut out, .Some(ns))?
+    if count != 0u64 { previous.set(.Some(frame)) }
+    count
+}
+
+priv layer ConsoleFramePoll: FramePoll needs { PollShim } {
+    let previous: std.cell.Cell<Option<u32>> = frame_history()
+    fn wait(mut p: std.sys.Poller, mut out: Vec<std.sys.PollEvent>) -> u64 fails { std.sys.IoError } {
+        out.clear()
+        let _ = poll_id(p)?
+        let scan = PollShim.poll_scan()
+        // Bind the console provider here too. A layer dependency on the
+        // default Poll.Live would require host capabilities in the game.
+        provide { ConsolePoll } {
+            wait_in_frame(mut p, mut out, previous, (scan >> 32u64).to_u32(), (scan & 0xffffffffu64).to_u32())?
+        }
+    }
+}
+
+/// Set a simulated screen's VBlank counter and scanline (0 to 262).
+pub service FakeFramePollControl { fn scan(frame: u32, line: u32); }
+
+priv fn initial_scan() -> std.cell.Cell<(u32, u32)> {
+    std.cell.Cell.new<(u32, u32)>((0u32, 0u32))
+}
+
+/// Drive the same frame policy over a `std.sys.Poll.Test` queue.
+pub layer FakeFramePoll: FramePoll, FakeFramePollControl {
+    let previous: std.cell.Cell<Option<u32>> = frame_history()
+    let screen: std.cell.Cell<(u32, u32)> = initial_scan()
+    fn scan(frame: u32, line: u32) {
+        screen.set((frame, line))
+    }
+    fn wait(mut p: std.sys.Poller, mut out: Vec<std.sys.PollEvent>) -> u64 fails { std.sys.IoError } {
+        let (frame, line) = screen.get()
+        provide { std.sys.Poll.Test } {
+            wait_in_frame(mut p, mut out, previous, frame, line)?
+        }
+    }
+}
 
 priv layer ConsolePoll: std.sys.Poll needs { PollShim } {
     fn open() -> std.sys.Poller fails { std.sys.IoError } {

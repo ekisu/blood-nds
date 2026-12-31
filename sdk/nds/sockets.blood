@@ -96,10 +96,34 @@ priv fn send_once(raw: i32, data: [u8]) -> u64 needs { SocketShim } fails { std.
     socket_count(SocketShim.sock_send(raw, data[0..size]), size)?
 }
 
+/// The other end of a connected TCP stream. `peer` borrows an `nds.Sockets`
+/// descriptor and returns both the remote IP address and the port.
+pub service SocketInfo {
+    fn peer(fd: std.os.Fd) -> std.sys.SocketAddr fails { std.sys.IoError };
+}
+
+priv layer ConsoleSocketInfo: SocketInfo needs { SocketInfoShim } {
+    fn peer(fd: std.os.Fd) -> std.sys.SocketAddr fails { std.sys.IoError } {
+        let addr: [u8; 23] = [0u8; 23]
+        let _ = socket_result(SocketInfoShim.sock_peer(fd.borrow().raw_fd(), mut addr))?
+        packet_source(addr)?
+    }
+}
+
+/// Configure the remote endpoints of simulated TCP streams by descriptor.
+/// Omit listeners, datagrams and streams without a peer.
+pub layer FakeSocketInfo(move peers: Map<i32, std.sys.SocketAddr>): SocketInfo {
+    let endpoints: Map<i32, std.sys.SocketAddr> = move peers
+    fn peer(fd: std.os.Fd) -> std.sys.SocketAddr fails { std.sys.IoError } {
+        endpoints.get(fd.borrow().raw_fd()) ?? fail std.sys.io(.Invalid, "")
+    }
+}
+
 /// TCP and UDP over IPv4 and IPv6 for `std.sys.Net`. Provide alongside
 /// `nds.Console` and use `nds.Wifi` separately to bring up Wi-Fi. Stream
-/// sockets start blocking, datagram sockets non-blocking.
-pub layer Sockets = { SocketShim, ConsoleSockets }
+/// sockets start blocking, datagram sockets non-blocking. Use `nds.SocketInfo.peer`
+/// for the remote address of a connected stream.
+pub layer Sockets = { SocketShim, ConsoleSockets, SocketInfoShim, ConsoleSocketInfo }
 
 priv layer ConsoleSockets: std.sys.Net needs { SocketShim } {
     fn socket(family: std.sys.IpFamily, kind: std.sys.SockKind) -> std.os.Fd fails { std.sys.IoError } {

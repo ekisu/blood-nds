@@ -519,4 +519,11 @@ priv shareable extern service PollShim {
     fn poll_wait(id: i32, ms: u32, mut events: [u32]) -> i32 = "nds_poll_wait";
     fn poll_now_ns() -> u64 = "nds_poll_now_ns";
     fn poll_close(id: i32) -> i32 = "nds_poll_close";
+    fn poll_scan() -> u64 = "nds_poll_scan";
+}
+
+// Appended separately: extending SocketShim in place would renumber the
+// clock, DNS and poll operations already on the emulator wire.
+priv extern service SocketInfoShim {
+    fn sock_peer(fd: i32, mut out: [u8]) -> i32 = "nds_sock_peer";
 }

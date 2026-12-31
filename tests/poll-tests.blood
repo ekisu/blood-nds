@@ -202,6 +202,7 @@ test "poll leaves a refused connection's error for connect_finish" {
         // Reserve a local TCP port without listening on it.
         let reserved = std.sys.Net.socket(.V4, .Stream)?
         defer std.sys.Net.close_quiet(move reserved)
+        assert (try SocketInfo.peer(reserved)) is .Err(_)
         std.sys.Net.bind(reserved, ipv4())?
         let address = ipv4().with_port(std.sys.Net.local_port(reserved)?)
         let start = std.sys.Net.connect_start(address)?
@@ -221,5 +222,34 @@ test "poll leaves a refused connection's error for connect_finish" {
             .Ok(_) => { assert false },
             .Err(e) => { assert e.kind == std.sys.io_of(std.os.ECONNREFUSED, "").kind },
         }
+    }
+}
+
+test "frame wait gives the display a turn with an unread datagram" {
+    provide { Sockets, Poll } {
+        let socket = std.sys.bind_udp(ipv4())?
+        defer std.sys.Net.close_quiet(move socket)
+        let here = ipv4().with_port(std.sys.Net.local_port(socket)?)
+        let p = std.sys.Poll.open()?
+        defer { let _ = try std.sys.Poll.close(mut p) }
+        let token = std.sys.Token { raw: 45u64 }
+        std.sys.Poll.register_fd(mut p, socket.borrow(), token, std.sys.Interest.of(.Readable))?
+        let events: Vec<std.sys.PollEvent> = []
+        assert std.sys.Net.send_to(socket, here, b"stay")? == 4u64
+        assert std.sys.Poll.wait(mut p, mut events, .Some(500000000u64))? == 1u64
+        let start = PollShim.poll_now_ns()
+        let yielded = false
+        while PollShim.poll_now_ns() - start < 500000000u64 {
+            if FramePoll.wait(mut p, mut events)? == 0u64 {
+                assert events.is_empty()
+                yielded = true
+                break
+            }
+            assert events[0].token == token && events[0].readable
+        }
+        assert yielded
+        assert std.sys.Poll.wait(mut p, mut events, .Some(0u64))? == 1u64
+        std.sys.Poll.close(mut p)?
+        assert (try FramePoll.wait(mut p, mut events)) is .Err(_) && events.is_empty()
     }
 }

@@ -6,6 +6,62 @@ and `std.sys.Poll` independently of the radio controls. They run on the
 game thread. Only descriptors opened or accepted through `nds.Sockets`
 can be watched.
 
+## Who is connected?
+
+`nds.Sockets` also supplies `nds.SocketInfo`. After `accept`, `connect` or
+a successful `connect_finish`, call `let remote = nds.SocketInfo.peer(fd)?`.
+It borrows the `std.os.Fd` and returns a `std.sys.SocketAddr` with the peer's
+IPv4 or IPv6 address, port and (for IPv6) numeric scope. The caller keeps
+the descriptor. Listeners, datagrams (even connected ones), foreign handles
+and unconnected streams fail with `std.sys.IoError`. Continue to use
+`std.sys.Net.local_port` for the local port.
+
+## Give the next frame a turn
+
+`nds.Poll` supplies `nds.FramePoll` alongside `std.sys.Poll`. Open and
+register a queue once, then use `nds.FramePoll.wait` to handle several
+batches between frames. It returns the usual event count. **On zero, draw
+and call `nds.Frame.next()`**. The wait itself never presents or reads
+input. For example, with one non-blocking stream registered for reading,
+append up to 4096 bytes per frame and return `true` on EOF:
+
+```blood
+priv fn read_frame(fd: std.os.Fd, mut queue: std.sys.Poller,
+    mut events: Vec<std.sys.PollEvent>, mut data: std.bytes.Bytes)
+    -> bool needs { nds.FramePoll, std.sys.Net } fails { std.sys.IoError } {
+    let left = 4096u64
+    while left > 0u64 {
+        if nds.FramePoll.wait(mut queue, mut events)? == 0u64 { break }
+        let chunk = std.num.min<u64>(left, 512u64)
+        try {
+            let n = std.sys.Net.recv_upto(fd, mut data, chunk)?
+            if n == 0u64 { return true }
+            left -= n
+        } catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => continue,
+            e => fail e,
+        }
+    }
+    false
+}
+```
+
+The wait samples the VBlank counter and scanline. It asks `std.sys.Poll`
+for at most the whole milliseconds left before line 150, leaving time to
+draw before VBlank at line 192. A sub-millisecond budget only probes.
+Lines 150 through 191 yield immediately. If processing a ready batch crossed
+VBlank, the next wait yields even with unread data. These two early returns
+clear the output without consuming pending events or a wake. Keep the
+same `nds.Poll` provider around the loop: its frame history is shared
+by the queues on that screen. Bound the work per batch too. Scheduling
+delays and emulator round trips can overrun the budget.
+
+For deterministic tests provide `std.sys.Poll.Test` and `nds.FakeFramePoll`.
+Use `nds.FakeFramePollControl.scan(frame, line)` to set the VBlank count
+and scanline, then post readiness with `std.sys.test_poll_ready`. To simulate peers
+provide `nds.FakeSocketInfo(move peers)`, where `peers` maps raw descriptor
+numbers to `std.sys.SocketAddr` values for connected streams only.
+
 ## A bounded TCP read
 
 This example borrows a connected stream and leaves it non-blocking. It
@@ -76,7 +132,8 @@ set a per-frame packet or byte budget. Reuse the event vector.
   monotonic deadline. `.None` waits indefinitely, even on an empty queue.
   Both block the game thread. Native waits are split into at most 32 ms
   each for the watchdog and pending wakes. They do not draw or read input.
-  Use zero in a frame loop. `nds.Console.Emulated` forwards calls to the
+  Use zero for a once-per-frame probe or `nds.FramePoll.wait` between
+  frames. `nds.Console.Emulated` forwards calls to the
   console ROM, so even a zero-time call costs an emulator round trip.
 - Blood 0.0.26 keeps `Poller` fields private. Like `std.sim.SimPoll`, the
   layer uses public `test_poller`, tag and `Poll.Test` operations for

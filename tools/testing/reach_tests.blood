@@ -34,6 +34,8 @@ test "the SDK socket, clock and poll declarations do not make an unrelated emula
     for (target, file, kind, name) in [
         ("std.sys.Poll.Live", "poll.blood", "bundle", "nds.Poll"),
         ("std.sys.Poll.Live", "poll.blood", "layer", "nds.ConsolePoll"),
+        ("std.sys.Poll.Live", "poll.blood", "layer", "nds.ConsoleFramePoll"),
+        ("std.sys.Poll.Live", "poll.blood", "layer", "nds.FakeFramePoll"),
         ("std.sys.Net.Live", "sockets.blood", "bundle", "nds.Sockets"),
         ("std.sys.Clock.Live", "system_clock.blood", "bundle", "nds.SystemClock"),
         ("std.sys.Clock.Live", "system_clock.blood", "layer", "nds.ConsoleClock"),
