@@ -1,9 +1,46 @@
-/// Run the game's test blocks as ARM code, one emulated console per test.
+/// Build and test ARM code with independent cache entries for individual passes.
 namespace nds_testing
 
-priv fn keys(home: str, root: str, common: str) -> str
-    needs { std.sys.Process } fails { nds_host.Error, std.sys.IoError } {
-    nds_host.capture(nds_host.command(root, "perl", ["$home/tools/testing/kept", "keys", common.clone()]))?
+struct Receipt {
+    shared: str,
+    source: str,
+    all: Map<str, str>,
+}
+
+priv fn receipt(home: str, root: str) -> Option<Receipt>
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let paths = packages(root) ?? return .None
+    let shared = common(home, root, .Rom) ?? return .None
+    let source = sources(root, paths) ?? return .None
+    let all = keys(root, shared, source) ?? return .None
+    .Some(Receipt { shared, source, all })
+}
+
+priv fn entries(tests: Vec<RomTest>, all: Map<str, str>) -> Vec<Verdict> {
+    let plans: Vec<Verdict> = []
+    for n in 0..tests.len() {
+        let key = if all.lookup(tests[n].full) is .Some(digest) { "rom-$digest" } else { "" }
+        plans.push(Verdict { key, prefix: "test-$n-" })
+    }
+    plans
+}
+
+priv fn record_passes(home: str, root: str, dir: str, before: Receipt, plans: Vec<Verdict>, passed: Vec<u64>)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    let items: Vec<Verdict> = []
+    let text = ""
+    for n in passed {
+        if plans[n].key == "" { continue }
+        text.push("$n\n")
+        items.push(plans[n].clone())
+    }
+    nds_host.put("$dir/passed", text)?
+    if items.is_empty() { return }
+    // Even when one test failed, keep the other passes if every input still matches.
+    let after = receipt(home, root) ?? return
+    if before.shared == after.shared && before.source == after.source && before.all == after.all {
+        save("$dir/shots", items)
+    }
 }
 
 pub fn rom(home: str, p: nds_build.Project, only: Option<str>)
@@ -11,31 +48,35 @@ pub fn rom(home: str, p: nds_build.Project, only: Option<str>)
     fails { nds_host.Error, std.sys.IoError } {
     let emu = nds_emulator.executable()?
     let root = p.root
-    let runner = "$home/tools/testing/romtests"
     let out = if only is .Some(_) { "build/rom-k" } else { "build/rom" }
-    let make = nds_host.command(root, "perl", [runner.clone(), "make", p.config.entry.clone(), out.clone()])
-    if only is .Some(filter) { make.args.push(filter.clone()) }
-    nds_host.run(make)?
     let dir = "$root/$out"
-    for name in ["keys.tsv", "passed"] {
-        if std.sys.Fs.exists("$dir/$name")? { std.sys.Fs.remove("$dir/$name")? }
-    }
-    let common = ""
+    let tests = prepare(root, dir, p.config.entry, only)?
+    for name in ["keys.tsv", "passed", "shots"] { std.sys.Fs.remove_tree("$dir/$name")? }
+    std.sys.Fs.make_dir_all("$dir/shots")?
+    let before: Option<Receipt> = .None
     if only is .None && nds_host.env("BLOOD_NO_VERDICT_CACHE") == "" {
         nds_build.need_blood(root)?
         nds_build.sync(home, p)?
-        common = nds_host.capture(kept(home, root, "common")?)?.trim_end()
-        nds_host.put("$dir/keys.tsv", keys(home, root, common)?)?
-        if nds_host.status(nds_host.command(root, "perl", [runner.clone(), "kept", out.clone()]))? == 0 { return }
+        before = receipt(home, root)
     }
-    let tests = nds_build.Project { root: dir.clone(), config: p.config.clone() }
-    let image = nds_build.build(home, tests, .Tests)?
-    let result = nds_host.status(nds_host.command(root, "perl", [runner.clone(), "run", emu.clone(), "$out/$image", out.clone()]))?
-    // Publish only tests whose inputs still match, even when another test failed.
-    if common != "" && nds_host.is_file("$dir/passed")
-        && common == nds_host.capture(kept(home, root, "common")?)?.trim_end()
-        && keys(home, root, common)? == nds_host.read_text("$dir/keys.tsv")? {
-        nds_host.run(nds_host.command(root, "perl", [runner.clone(), "save", out.clone()]))?
+    let plans: Vec<Verdict> = []
+    let kept = Vec.filled(tests.len(), false)
+    if before is .Some(record) {
+        let text = ""
+        let names = record.all.keys()
+        names.sort()
+        for name in names {
+            if record.all.lookup(name) is .Some(key) { text.push("$key\t$name\n") }
+        }
+        nds_host.put("$dir/keys.tsv", text)?
+        plans = entries(tests, record.all)
+        kept = restore("$dir/shots", plans)?
+        let done = for hit in kept { if !hit { break false } } else { true }
+        if done { return nds_host.say(summary(tests.len(), 0, tests.len()))? }
     }
-    nds_host.require_success(result)?
+    let game = nds_build.Project { root: dir.clone(), config: p.config.clone() }
+    let image = nds_build.build(home, game, .Tests)?
+    let results = run_tests(root, Run { emu, rom: "$out/$image", out, tests }, kept)?
+    if before is .Some(record) { record_passes(home, root, dir, record, plans, results.passed)? }
+    if results.failed != 0 { nds_host.require_success(1)? }
 }

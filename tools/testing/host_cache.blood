@@ -1,0 +1,82 @@
+/// Only unfiltered runs participate in this cache. Blood continues to handle
+/// ordinary tests and can report its own cached passes in the same invocation.
+namespace nds_testing
+
+priv fn retry(root: str) needs { std.sys.Process, std.sys.Stdio, std.sys.Env }
+    fails { std.sys.IoError, nds_host.Error } {
+    std.sys.Stdio.eprintln("blood-nds: inputs changed during the run; running all tests again")
+    let cmd = nds_host.command(root, std.sys.Process.self_path()?, ["test"])
+    nds_host.with_env(mut cmd, [("BLOOD_NO_VERDICT_CACHE", "1")])
+    nds_host.run(cmd)?
+}
+
+priv fn group(all: Map<str, str>, names: Vec<str>) -> str {
+    let hash = std.crypto.Sha256.new()
+    for name in names {
+        let key = all.get(name) ?? return ""
+        hash.update(key)
+    }
+    "emulated-${std.enc.hex_32(hash.finish())}"
+}
+
+/// Even --exact accepts a dot-delimited suffix. A filter must not select a kept test.
+fn remaining(all: Map<str, str>, names: Vec<str>) -> Option<Vec<str>> {
+    let rest = all.clone()
+    for name in names { let _ = rest.remove(name) }
+    for name in names {
+        let tail = name.clone()
+        while (try tail.split_once(".")) is .Ok(pair) {
+            tail = pair.after
+            if rest.contains(tail) { return .None }
+        }
+    }
+    let list = rest.keys()
+    list.sort()
+    .Some(list)
+}
+
+/// A hint can save a caller query, but every name still needs its current key.
+priv fn previous(path: str, fingerprint: str, all: Map<str, str>) -> Option<Vec<str>> needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(path) ?? return .None
+    let lines = text.lines()
+    if lines.len() < 2 || lines[0] != fingerprint { return .None }
+    for i in 1..lines.len() { if !all.contains(lines[i]) { return .None } }
+    .Some(lines[1..lines.len()].to_vec())
+}
+
+fn cached_host(home: str, root: str, cmd: std.sys.Command)
+    needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock }
+    fails { nds_host.Error, std.sys.IoError } {
+    // Third-party packages are outside the source scan.
+    if (try std.sys.Fs.stat("$root/package.lock")) is .Ok(lock) && lock.len != 0 { return nds_host.run(cmd)? }
+    let paths = packages(root) ?? return nds_host.run(cmd)?
+    let shared = common(home, root, .Host) ?? return retry(root)?
+    let source = sources(root, paths) ?? return nds_host.run(cmd)?
+    let all = keys(root, shared, source) ?? return nds_host.run(cmd)?
+    let hint = "$root/build/console/kept"
+    let values = all.values()
+    values.sort()
+    let fingerprint = std.enc.hex_32(std.crypto.sha256(std.text.join(values, "\0")))
+    let names = previous(hint, fingerprint, all) ?? emulated(root, paths, all) ?? return nds_host.run(cmd)?
+    let others = remaining(all, names) ?? return nds_host.run(cmd)?
+    let plans: Vec<Verdict> = [Verdict { key: group(all, names), prefix: "" }]
+    let shots = "$root/build/shots"
+    let hit = restore(shots, plans)?[0]
+    let status = 0u8
+    if hit {
+        nds_host.say("kept   ${names.len()} tests on an emulated DS passed before with all they use as it is now, and did not run")?
+        if !others.is_empty() {
+            let fresh = cmd.clone()
+            fresh.args.push("--exact")
+            for name in others { fresh.args.push("-k"); fresh.args.push(name.clone()) }
+            status = nds_host.status(fresh)?
+        }
+    } else { status = nds_host.status(cmd)? }
+
+    // Do not publish or return an old answer if the caller edited a file during the run.
+    if (sources(root, paths) ?? "") != source || (common(home, root, .Host) ?? "") != shared { return retry(root)? }
+    nds_host.require_success(status)?
+    if !hit { save(shots, plans) }
+    let receipt = "$fingerprint\n${std.text.join(names, "\n")}\n"
+    if (try std.sys.Fs.write_atomic(hint, receipt)) is .Err(_) { return }
+}

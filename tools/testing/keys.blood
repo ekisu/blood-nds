@@ -1,0 +1,159 @@
+/// Blood 0.0.26 reports a test's reachable code only after it runs. Hash all local
+/// packages up front, together with the assets, compiler, runtime and emulator.
+namespace nds_testing
+
+@derive(Copy)
+enum Target {
+    Host,
+    Rom,
+}
+
+priv fn include_file(name: str) -> bool {
+    if !name.starts_with("sdk/nds/") && !name.starts_with("sdk/nds_ui/") { return true }
+    if name.count("/") != 2 || name.ends_with("_tests.blood") { return false }
+    name.ends_with(".blood") || name.ends_with(".c") || name.ends_with(".h")
+}
+
+/// Hash relative names in sorted order, so moving a checkout does not invalidate its tests.
+/// Resolve links before descending; a cycle must never lead to a partial receipt.
+priv fn hash_tree(mut hash: std.crypto.Sha256, base: str, name: str, mut stack: Set<str>)
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = "$base/$name"
+    if !std.sys.Fs.exists(path)? { return }
+    let file = nds_host.resolve(path)?
+    let stat = std.sys.Fs.stat(file)?
+    if stat.kind is .Dir {
+        if !stack.insert(file.clone()) { fail std.sys.io(.Invalid, path) }
+        let items = std.sys.Fs.list_lossless(file)?
+        if !items.invalid.is_empty() { fail std.sys.io(.Invalid, path) }
+        for entry in items.entries { hash_tree(mut hash, base, "$name/${entry.name}", mut stack)? }
+        let _ = stack.remove(file)
+    } else if stat.kind is .File && include_file(name) {
+        hash.update("$name\0${stat.len}\0")
+        hash.update(nds_host.digest(file)?)
+    }
+}
+
+priv fn files(mut hash: std.crypto.Sha256, base: str, paths: [str]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let stack: Set<str> = Set.new()
+    for path in paths { hash_tree(mut hash, base, path, mut stack)? }
+}
+
+priv fn setting(mut hash: std.crypto.Sha256, key: str) needs { std.sys.Env } {
+    if std.sys.Env.var(key) is .Some(value) { hash.update("$key=$value\0") }
+}
+
+fn console_key(home: str, root: str) -> str
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    let hash = std.crypto.Sha256.new()
+    hash.update(nds_host.digest(std.sys.Process.self_path()?)?)
+    files(mut hash, home, ["sdk/runtime/arm9", "sdk/runtime/shared", "sdk/runtime/arm7/wpa_keys.h", "sdk/nds"])?
+    files(mut hash, root, ["nds.toml", "assets", "build/gen/assets.c", "build/gen/bank.bin", "build/gen/rom"])?
+    for key in ["BLOCKSDS", "WONDERFUL_TOOLCHAIN", "BLOOD_NDS_TLS", "BLOOD_NDS_LAB_EMU"] { setting(mut hash, key) }
+    std.enc.hex_32(hash.finish())
+}
+
+fn common(home: str, root: str, target: Target) -> str
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { nds_host.Error, std.sys.IoError } {
+    let hash = std.crypto.Sha256.new()
+    let key = console_key(home, root)?
+    hash.update(key)
+    match target {
+        .Host => {
+            let dir = "$root/build/console"
+            if !nds_host.is_file("$dir/console.nds") || (std.sys.Fs.read_text("$dir/sum") ?? "").trim_end() != key {
+                fail nds_host.error("inputs changed while building the console ROM")
+            }
+            files(mut hash, root, ["build/console/console.nds"])?
+        },
+        .Rom => {
+            hash.update(nds_llvm.tool_key(home)?)
+            files(mut hash, home, ["tools/llvm/split.cpp"])?
+        },
+    }
+    files(mut hash, home, ["sdk/nds_ui"])?
+    files(mut hash, root, ["c", "workspace.blood", "package.lock"])?
+    files(mut hash, nds_host.env("BLOOD_NDS_EMU"), ["bin/nds-emu", "lib/melondsds_libretro.so"])?
+    let compiler = std.sys.which("blood", .BinaryOnly) ?? fail nds_host.error("cannot find blood")
+    hash.update(nds_host.resolve(compiler)?)
+    for name in ["BLOOD_NDS_EMU", "BLOOD_NDS_WIFI", "BLOOD_NDS_ASSETS", "NDS_EMU_PACE", "NDS_EMU_VERBOSE"] {
+        setting(mut hash, name)
+    }
+    let options: Vec<str> = []
+    for (name, _) in std.sys.Env.vars() {
+        if name.starts_with("BLOOD_") && !name.starts_with("BLOOD_NDS_") && name != "BLOOD_CACHE_DIR" && name != "BLOOD_CACHE_MAX_GB" {
+            options.push(name.clone())
+        }
+    }
+    options.sort()
+    for name in options { setting(mut hash, name) }
+    std.enc.hex_32(hash.finish())
+}
+
+fn sources(root: str, paths: Vec<str>) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let hash = std.crypto.Sha256.new()
+    files(mut hash, root, paths.view_of())?
+    files(mut hash, root, [".nds"])?
+    std.enc.hex_32(hash.finish())
+}
+
+fn query(root: str, args: Vec<str>) -> Option<str> needs { std.sys.Process } {
+    let cmd = nds_host.command(root, "blood", args)
+    cmd.args.push("--json")
+    .Some(nds_host.capture(cmd) ?? return .None)
+}
+
+fn string(obj: std.json.DocNode, key: str) -> str {
+    let field = obj.get(key) ?? return ""
+    field.as_str() ?? ""
+}
+
+fn count(obj: std.json.DocNode, key: str) -> Option<u64> {
+    let field = obj.get(key) ?? return .None
+    field.as_u64()
+}
+
+fn yes(obj: std.json.DocNode, key: str) -> bool {
+    let field = obj.get(key) ?? return false
+    field.as_bool() ?? false
+}
+
+/// Refuse partial listings. Even a new test with no cached entry must be accounted for.
+fn listing(doc: std.json.Doc, shared: str, source: str) -> Option<Map<str, str>> {
+    let list = doc.root()
+    let compiler = string(list, "compiler_hash")
+    let target = string(list, "target")
+    if !yes(list, "ok") || !yes(list, "listing") || string(list, "scope") != "Workspace"
+        || string(list, "source") != "Default" || compiler.len != 64 || !std.enc.is_lower_hex(compiler)
+        || target == "" || count(list, "omitted") != .Some(0) { return .None }
+    for name in ["exclusions", "refusals"] {
+        let items = list.get(name) ?? return .None
+        if !items.is_array() || items.len() != 0 { return .None }
+    }
+    let choices = list.get("choices") ?? return .None
+    if !choices.is_array() || choices.len() == 0 || count(list, "listed") != .Some(choices.len())
+        || count(list, "picked") != .Some(choices.len()) { return .None }
+    let keys: Map<str, str> = Map.new()
+    let items = choices.elems()
+    while items.next(choices) is .Some(item) {
+        let name = string(item, "name")
+        if name == "" || name.contains("\0") || name.contains("\t") || name.contains("\n") || name.contains("\r")
+            || keys.contains(name) || string(item, "refusal") != "" { return .None }
+        let hash = std.crypto.Sha256.new()
+        hash.update("$shared\0$compiler\0$target\0$source\0$name")
+        for field in ["engine", "tier", "limit_ms", "first", "cases", "process", "tape", "fibers", "widths"] {
+            let value = item.get(field) ?? return .None
+            if value.is_null() || (field == "widths" && !value.is_array()) { return .None }
+            hash.update(b"\0")
+            hash.update(value.raw_bytes())
+        }
+        keys.insert(name, std.enc.hex_32(hash.finish()))
+    }
+    .Some(keys)
+}
+
+fn keys(root: str, shared: str, source: str) -> Option<Map<str, str>> needs { std.sys.Process } {
+    let text = query(root, ["test", "--list"]) ?? return .None
+    let doc = std.json.Doc.parse(text) ?? return .None
+    listing(doc, shared, source)
+}

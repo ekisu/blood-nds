@@ -1,0 +1,182 @@
+/// Turn host test blocks in the entry package into ordinary functions for ARM9.
+namespace nds_testing
+
+struct RomTest {
+    name: str,
+    location: str,
+    full: str,
+    call: str,
+}
+
+struct Program {
+    space: str,
+    main: str,
+    services: Vec<str> = ["nds.Console"],
+    tests: Vec<RomTest> = [],
+    skipped: Vec<str> = [],
+    found: bool = false,
+}
+
+priv fn header(line: str) -> Option<(str, str, str)> {
+    let rest = line.strip_prefix("test") ?? return .None
+    if rest == "" || !std.text.is_ascii_space(rest.byte(0)) { return .None }
+    let text = rest.trim_start().strip_prefix("\"") ?? return .None
+    let end = 0u64
+    while end < text.len && text.byte(end) != '"' {
+        if text.byte(end) == '\\' { end += 1 }
+        end += 1
+    }
+    if end >= text.len { return .None }
+    let parts = text[end + 1..text.len].split_once("{") ?? return .None
+    let params = parts.before.trim()
+    let takes = if params == "" { "" } else {
+        let args = params.strip_prefix("(") ?? return .None
+        (args.strip_suffix(")") ?? return .None).trim()
+    }
+    .Some((text[0..end].clone(), takes, parts.after))
+}
+
+priv fn skip_reason(takes: str, body: str) -> str {
+    if takes != "" && std.text.join(takes.split_whitespace(), "") != "seed:u64" { return "it takes a tape" }
+    let b: [u8] = body
+    for i in 1..b.len {
+        if b[i] == '?' && (word(b[i - 1]) || b[i - 1] == ')' || b[i - 1] == ']')
+            && (i + 1 == b.len || (b[i + 1] != '?' && !word(b[i + 1]))) { return "it uses ?" }
+    }
+    let layer = "nds.Console.Emulated"
+    let pos = 0u64
+    while pos < body.len {
+        let at = body.find_from(layer, pos) ?? break
+        pos = at + layer.len
+        if (at == 0 || !word(b[at - 1])) && (pos == b.len || !word(b[pos])) { return "it has an emulated DS of its own" }
+    }
+    ""
+}
+
+priv fn Program.add(mut p: Program, ns: str, name: str, location: str, only: Option<str>, takes: str, body: str) -> str {
+    let skip = skip_reason(takes, body)
+    if only is .Some(filter) && !name.contains(filter) { return "\n".repeat(body.count("\n")) }
+    if skip != "" {
+        p.skipped.push("$name ($location): $skip")
+        return "\n".repeat(body.count("\n"))
+    }
+    let symbol = "nds_rom_test_${p.tests.len()}"
+    let go = if ns == p.space { symbol.clone() } else { "$ns.$symbol" }
+    let call = if takes != "" { "for seed in 0u64..8u64 { $go(seed) }" } else { "$go()" }
+    p.tests.push(RomTest { name: name.clone(), location: location.clone(), full: "$ns.$name", call })
+    // If these tests were inlined, their locals would take stack space from every other test.
+    let params = if takes == "" { "" } else { "seed: u64" }
+    "@inline(never) pub fn $symbol($params) {$body"
+}
+
+/// A top-level block ends on its opening line or at the first '}' in column one.
+/// Keep the line numbers of skipped tests, including their documentation.
+fn test_source(mut program: Program, path: str, source: str, only: Option<str>) -> str {
+    let lines = source.lines()
+    let ns = program.space.clone()
+    let main = program.main.clone()
+    let result = ""
+    let i = 0u64
+    while i < lines.len() {
+        let start = i
+        while i < lines.len() && lines[i].starts_with("///") { i += 1 }
+        if i == lines.len() {
+            for j in start..i { result.push("${lines[j]}\n") }
+            break
+        }
+        let line = lines[i]
+        let words = line.split_whitespace()
+        if words.len() > 1 && words[0] == "namespace" { ns = words[1].clone() }
+        if words.len() >= 4 && line.starts_with("pub extern service ") { program.services.push(words[3].clone()) }
+        let entry = ns == program.space && (line.starts_with("pub fn $main(") || line.starts_with("fn $main("))
+        let block = header(line)
+        if entry || block is .Some(_) {
+            result.push("\n".repeat(i - start))
+            let location = "$path:${i + 1}"
+            let body = if block is .Some((_, _, rest)) { rest.clone() } else { line.clone() }
+            if !body.trim_end().ends_with("}") {
+                while i + 1 < lines.len() {
+                    i += 1
+                    body.push("\n${lines[i]}")
+                    if lines[i].starts_with("}") { break }
+                }
+            }
+            if entry { program.found = true }
+            else if block is .Some((name, takes, _)) { result.push(program.add(ns, name, location, only, takes, body)) }
+        } else {
+            for j in start..i { result.push("${lines[j]}\n") }
+            result.push(line)
+        }
+        i += 1
+        if i < lines.len() || source.ends_with("\n") { result.push("\n") }
+    }
+    result
+}
+
+priv fn copy_member(root: str, dir: str, path: str, ours: bool, only: Option<str>, mut p: Program)
+    needs { std.sys.Fs } fails { std.sys.IoError, nds_host.Error } {
+    std.sys.Fs.make_dir_all("$dir/$path")?
+    for entry in std.sys.Fs.list("$root/$path")? {
+        let file = "$path/${entry.name}"
+        if entry.kind is .Dir { copy_member(root, dir, file, ours, only, mut p)?; continue }
+        if !ours && file.ends_with("_tests.blood") { continue }
+        if !ours || !file.ends_with(".blood") {
+            let _ = std.sys.Fs.copy_file("$root/$file", "$dir/$file")?
+            continue
+        }
+        let text = test_source(mut p, file, nds_host.read_text("$root/$file")?, only)
+        let to = if (try file.strip_suffix("_tests.blood")) is .Ok(base) { "${base}_tests_nds.blood" } else { file.clone() }
+        nds_host.put("$dir/$to", text)?
+    }
+}
+
+priv fn entry_package(root: str, paths: Vec<str>, entry: str) -> str
+    needs { std.sys.Fs } fails { std.sys.IoError, nds_host.Error } {
+    for path in paths {
+        let manifest = nds_host.read_text("$root/$path/package.blood")?
+        let text = std.text.join(manifest.split_whitespace(), "")
+        if text.contains("entry:\"$entry\"") { return path.clone() }
+    }
+    fail nds_host.error("no package here has the entry $entry")
+}
+
+fn prepare(root: str, dir: str, entry: str, only: Option<str>) -> Vec<RomTest>
+    needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, nds_host.Error } {
+    let name = entry.rsplit_once(".") ?? fail nds_host.error("nds.toml: entry is NAMESPACE.FUNCTION")
+    let paths = packages(root) ?? fail nds_host.error("workspace.blood: expected a list of local members")
+    let home = entry_package(root, paths, entry)?
+    let p = Program { space: name.before, main: name.after }
+    std.sys.Fs.make_dir_all(dir)?
+    for file in ["workspace.blood", "package.lock", "nds.toml", "icon.bmp"] {
+        std.sys.Fs.remove_tree("$dir/$file")?
+        if nds_host.is_file("$root/$file") { let _ = std.sys.Fs.copy_file("$root/$file", "$dir/$file")? }
+    }
+    for folder in ["assets", "c"] {
+        std.sys.Fs.remove_tree("$dir/$folder")?
+        if !nds_host.is_dir("$root/$folder") { continue }
+        if std.os.windows() { nds_host.copy_tree("$root/$folder", "$dir/$folder")? }
+        else { std.sys.Fs.symlink("../../$folder", "$dir/$folder")? }
+    }
+    for member in paths {
+        std.sys.Fs.remove_tree("$dir/$member")?
+        copy_member(root, dir, member, member == home, only, mut p)?
+    }
+    if !p.found { fail nds_host.error("cannot find fn ${p.main} in $home") }
+    for why in p.skipped { nds_host.say("skip   $why")? }
+    if p.tests.is_empty() {
+        if only is .Some(filter) && p.skipped.is_empty() { fail nds_host.error("no test has \"$filter\" in its name") }
+        fail nds_host.error("no tests that can run in a ROM")
+    }
+    let list = ""
+    let code = "/// Generated by blood-nds. Runs the test the emulator asks for.\nnamespace ${p.space}\n\npub fn ${p.main}() -> u8 {\n"
+    code.push("    provide { ${std.text.join(p.services, ", ")} } {\n        let pick = nds.Shim.emu_test()\n")
+    for i in 0..p.tests.len() {
+        let t = p.tests[i]
+        code.push("        if pick == ${i}u32 { ${t.call} }\n")
+        list.push("${t.name}\t${t.location}\t${t.full}\n")
+    }
+    code.push("    }\n    0u8\n}\n")
+    nds_host.put("$dir/$home/nds_rom_main.blood", code)?
+    nds_host.put("$dir/tests.tsv", list)?
+    p.tests
+}

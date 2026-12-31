@@ -1,0 +1,10 @@
+namespace nds_testing
+
+test "exact host filters cannot also match a kept test by suffix" {
+    let all: Map<str, str> = Map.new()
+    all.insert("game.sub.case", "a")
+    all.insert("test", "b")
+    assert remaining(all, ["game.sub.case"]) == .Some(["test"])
+    all.insert("sub.case", "c")
+    assert remaining(all, ["game.sub.case"]) is .None
+}

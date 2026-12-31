@@ -1,0 +1,98 @@
+/// Run one emulator per test. Each gets a private directory, including its own
+/// copy of any screenshot it requests. A failing test also keeps the final frame.
+namespace nds_testing
+
+priv fn duration(log: str) -> str {
+    for line in log.lines() {
+        if (try line.split_once(" s on")) is .Ok(p) { return "${p.before} s" }
+    }
+    ""
+}
+
+priv fn failure(t: RomTest, result: std.sys.Output) -> str {
+    let text = "FAIL   ${t.name}\n       ${t.location}"
+    for line in result.stdout.lines() {
+        if line != "" && line != "end: 0" { text.push("\n       $line") }
+    }
+    if result.status is .Signal { .. } { text.push("\n       the emulator died") }
+    else {
+        for line in result.stderr.lines() {
+            if line != "" && !line.contains(" on the DS,") { text.push("\n       $line") }
+        }
+    }
+    text
+}
+
+fn summary(total: u64, failed: u64, kept: u64) -> str {
+    let text = "${total - failed} passed, $failed failed, in a ROM"
+    if kept != 0 {
+        let count = if kept == total { "all" } else { "$kept" }
+        text.push(": $count before, with all they use as it is now")
+    }
+    text
+}
+
+priv fn workers() -> u64 needs { std.sys.Process, std.sys.Env } {
+    let text = if std.os.windows() { nds_host.env("NUMBER_OF_PROCESSORS") }
+        else { nds_host.capture(nds_host.command(".", "nproc", [])) ?? "" }
+    std.num.parse_u64(text.trim()) ?? 4u64
+}
+
+struct Run {
+    emu: str,
+    rom: str,
+    out: str,
+    tests: Vec<RomTest>,
+}
+
+struct Results {
+    failed: u64,
+    passed: Vec<u64>,
+}
+
+fn run_tests(root: str, run: Run, kept: Vec<bool>) -> Results
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio }
+    fails { std.sys.IoError } {
+    let work = std.r#test.TempDir.with_prefix("blood-nds-rom")?
+    defer std.r#test.TempDir.close_quiet(move work)
+    let tmp = work.path()
+    let jobs: Vec<std.sys.Command> = []
+    let todo: Vec<u64> = []
+    for i in 0..run.tests.len() {
+        if kept[i] { continue }
+        std.sys.Fs.make_dir_all("$tmp/$i")?
+        let cmd = nds_host.command(root, run.emu, [run.rom.clone(), "$tmp/$i", "60", "$i"])
+        cmd.stdout = .Capture
+        cmd.stderr = .Capture
+        jobs.push(cmd)
+        todo.push(i)
+    }
+    let results = std.sys.run_batch(jobs, workers())?
+    let shots = "${run.out}/shots"
+    let passed: Vec<u64> = []
+    let failed = 0u64
+    for i in 0..results.len() {
+        let n = todo[i]
+        let t = run.tests[n]
+        let result = results[i]
+        if nds_host.exit_code(result.status) == 0 {
+            passed.push(n)
+            nds_host.say("ok     ${t.name} (${duration(result.stderr)})")?
+        } else {
+            failed += 1
+            nds_host.say(failure(t, result))?
+            if nds_host.is_file("$tmp/$n/end.png") {
+                let path = "$shots/test-$n.png"
+                let _ = std.sys.Fs.copy_file("$tmp/$n/end.png", "$root/$path")?
+                nds_host.say("       $path")?
+            }
+        }
+        for file in std.sys.Fs.list("$tmp/$n")? {
+            if file.name.starts_with("shot-") && file.name.ends_with(".png") {
+                let _ = std.sys.Fs.copy_file("$tmp/$n/${file.name}", "$root/$shots/test-$n-${file.name}")?
+            }
+        }
+    }
+    nds_host.say(summary(run.tests.len(), failed, run.tests.len() - todo.len()))?
+    Results { failed, passed }
+}

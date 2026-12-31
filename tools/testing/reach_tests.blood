@@ -1,0 +1,25 @@
+namespace nds_testing
+
+test "raw host access always requires a fresh test" {
+    assert scan("let a = 1; // std.os.Libc") is .None
+    assert scan("provide { std.sys.EnvSys }") is .None
+    assert scan("ffi: Ffi { c_sources: [] }") is .None
+    assert scan("pub extern service Read {}") == .Some(true)
+    assert scan("use std.sys.SystemFs") == .Some(false)
+}
+
+test "an incomplete caller walk cannot exclude a host read" {
+    let caller = "{\"name\":\"game.a\",\"binding\":\"game.a\",\"kind\":\"test\",\"file\":\"game/a.blood\",\"line\":2}"
+    let item = "{\"target\":\"$CONSOLE\",\"binding\":\"$CONSOLE\",\"mode\":\"all\",\"edges\":\"all\",\"count\":1,\"callers\":[$caller]}"
+    let text = "{\"ok\":true,\"count\":1,\"items\":[$item]}"
+    let only = std.json.Doc.parse(text)?
+    let all: Map<str, str> = Map.new()
+    all.insert("game.a", "ok")
+    let bindings: Set<str> = Set.new()
+    assert callers(only, [CONSOLE], bindings, all) == .Some(["game.a"])
+    assert callers(only, [CONSOLE, "std.sys.SystemFs"], bindings, all) is .None
+    let _ = bindings.insert("game.Read")
+    let host = item.replace(CONSOLE, "game.Read")
+    let both = std.json.Doc.parse("{\"ok\":true,\"count\":2,\"items\":[$item,$host]}")?
+    assert callers(both, [CONSOLE, "game.Read"], bindings, all) is .None
+}
