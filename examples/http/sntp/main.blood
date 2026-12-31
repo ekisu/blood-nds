@@ -40,10 +40,9 @@ pub fn main() -> u8 {
         nds.Text.print(5u32, 1u32, "Waiting for HTTPS...")
         let _ = nds.Frame.next()
 
-        let issuer = tls.Conn.Issuer.next()
         let result = provide {
             nds.Clock.FromUtc(sample), std.tasks.Tasks.Deterministic,
-            nds_tls.WithIssuer(issuer), nds_tls.MbedTlsCore, ConsoleClientTls(issuer),
+            nds_tls.MbedTls,
         } {
             try fetch_https(http.ClientRequest.get(HTTPS_URL), ALLOW_PRIVATE_HTTPS)
         }

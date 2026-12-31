@@ -4,7 +4,7 @@ This DSi example asks **one time server on a network you control** for
 UTC, then makes a single HTTPS GET. Press **A** to join Wi-Fi or **B** to
 exit before any network access. The request uses the same
 [HTTP reactor](../examples/http/game/official.blood) and
-[TLS adapter](../examples/http/game/console_tls.blood) as the HTTPS demo.
+[Mbed TLS provider](tls-provider.md) as the HTTPS demo.
 There is no automatic retry, RTC write, offset setting or plaintext fallback.
 
 **SNTP is unauthenticated.** A matching source and random nonce reject
@@ -50,7 +50,7 @@ before building. These defaults target the kit's melonDS networking:
    `SNTP UTC ns: ...` followed by `HTTPS 200: 6 bytes` for the response above.
    With the time server silent, expect `SNTP: SntpError.Timeout` and no HTTPS request.
 
-### Local emulator check
+### Local emulator check (before migration to Blood 0.0.28)
 
 With melonDS in DSi mode, the calendar showed 2026. A local time
 responder supplied January 3, 2040, and the leaf was valid from January 2
@@ -67,7 +67,7 @@ These observations do not measure performance on physical hardware.
 
 ## Build and test
 
-Use Blood 0.0.26, a `blood-nds` CLI with `nds_tls` sync and link support,
+Use Blood 0.0.28, a `blood-nds` CLI with `nds_tls` sync and link support,
 and the kit's DSi Wi-Fi and TLS 1.3 libraries. From the checkout root, with
 the five dependencies in `examples/http/package.lock` already cached:
 
