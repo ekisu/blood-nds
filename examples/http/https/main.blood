@@ -11,10 +11,8 @@ pub fn main() -> u8 {
         let _ = nds.Frame.next()
         if !nds.Wifi.connect(20u32) { return 2u8 }
         defer nds.Wifi.leave()
-        let issuer = tls.Conn.Issuer.next()
         let result = provide {
-            nds.Clock.AssumeUtc, std.tasks.Tasks.Deterministic,
-            nds_tls.WithIssuer(issuer), nds_tls.MbedTlsCore, ConsoleClientTls(issuer),
+            nds.Clock.AssumeUtc, std.tasks.Tasks.Deterministic, nds_tls.MbedTls,
         } {
             try fetch_https(http.ClientRequest.get(URL), false)
         }
