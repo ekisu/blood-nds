@@ -7,6 +7,7 @@ Leave the console set to local time. Choose the smallest interface you need:
 | --- | --- |
 | Frame time, a deadline or a blocking wait | `nds.Monotonic` from `nds.TimeSource` |
 | Console date, time and weekday | `nds.Clock.now()` from `nds.Console` |
+| `std.sys.Clock` when the RTC is known to show UTC | `nds.Clock.AssumeUtc` |
 | `std.sys.Clock` with an externally supplied UTC reading | `nds.Clock.FromUtc(sample)` |
 | `std.sys.Clock` with a known constant offset from UTC | `nds.Clock.FixedOffset(seconds_east)` |
 
@@ -56,10 +57,25 @@ pub fn main() -> u8 {
 
 ## When a library needs `std.sys.Clock`
 
-Both adapters delegate `now()` and `sleep()` to the same monotonic counter.
-Neither changes the RTC, sets the clock for native libraries such as
+All adapters delegate `now()` and `sleep()` to the same monotonic counter.
+None changes the RTC, sets the clock for native libraries such as
 mbedTLS, performs network I/O or saves a setting. Choose the adapter in
 `main` when providing the console. There is no automatic fallback to UTC.
+
+### An RTC known to show UTC
+
+```blood
+provide { nds.Console, nds.TimeSource, nds.Clock.AssumeUtc } {
+    let now = std.sys.Clock.wall()
+    nds.Log.line("UTC ns: ${now.ns}")
+}
+```
+
+Choose `AssumeUtc` only when you know the console already displays UTC.
+`wall()` reads whole seconds. It cannot detect an unset clock or a local
+RTC. An unset clock may show 2000; an unrepresentable reading gives the
+Unix epoch. `zone_offset` reports `IoError` (`Invalid`): knowing the UTC
+time tells us nothing about the player's local time zone.
 
 ### A UTC sample
 
@@ -105,7 +121,7 @@ offset still applies.
 ## Tests
 
 The example supplies a deterministic counter with no calendar operations.
-The emulated tests exercise input, audio, both UTC adapters and the standard
+The emulated tests exercise input, audio, all three UTC adapters and the standard
 timer. Keep the emulated console powered on for the lifetime of its clock.
 `nds.FakeDevice` controls civil fields and `nds.Clock.micros()` independently;
 it does not advance `nds.TimeSource`. For a library that already requires a
