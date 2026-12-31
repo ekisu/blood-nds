@@ -1,0 +1,39 @@
+namespace nds_llvm
+
+test "the ARM runtime owns the arena, traps and entry point" {
+    let target = rewrite("unit", [
+        "target triple = \"wasm32-unknown-unknown\"",
+        "declare i32 @llvm.wasm.memory.grow.i32(i32 immarg, i32) nounwind",
+        "@var = private thread_local(localexec) global i32 0",
+        "define i32 @main() {",
+        "  %p = call ptr @llvm.threadlocal.address.p0(ptr nonnull align 4 @var)",
+        "  %g = call i32 @llvm.wasm.memory.grow.i32(i32 0, i32 %delta)",
+        "  call void @llvm.trap()", "}",
+        "@__blood_last_trap = hidden global i32 0",
+        "attributes #0 = { \"target-cpu\"=\"generic\" \"target-features\"=\"+simd\" }",
+    ], "")?
+    assert target.contains(TRIPLE) && !target.contains("wasm") && !target.contains("target-cpu")
+    assert target.contains("@var = private global") && target.contains("@blood_main()")
+    assert target.contains("%p = getelementptr i8, ptr @var, i32 0\n  %g = add i32 0, -1")
+    assert target.contains("@nds_trap(ptr @__blood_last_trap)")
+    assert (try rewrite("unit", ["call i32 @llvm.wasm.unknown()"], "")) is .Err(_)
+}
+
+test "the mutex keeps the deadlock check and discards the blocking part of the block" {
+    let head = "define void @blood$$std.sync.mutex_lock_slow_inner$$hash() {"
+    let wait = "  %v = call i32 @blood$$std.rt.enter_blocking$$hash()"
+    let text = rewrite("unit", [head.clone(), "  call void @blood$$std.sync.mutex_trap_deadlock$$hash()", wait.clone(),
+        "  br label %next", "next:", "  ret void", "}"], "")?
+    assert !text.contains("enter_blocking") && text.contains("trap_deadlock")
+    assert text.contains("  call void @nds_trap(ptr null)\n  unreachable\nnext:")
+    assert (try rewrite("unit", [head, wait, "}"], "")) is .Err(_)
+}
+
+test "UTF-8 translation requires a matching scalar step" {
+    let head = "define hidden fastcc { i64, i64 } @blood$$std.validate_utf8_nonascii$$xx(ptr %arg_0_ptr, i64 %arg_0_len, i64 %arg_1) {"
+    let step = "@blood$$std.utf8_step_non_ascii$$xyz"
+    let call = "  %v = call fastcc { i64, i64 } $step(ptr %arg_0_ptr, i64 %arg_0_len, i64 %n, i8 %x)"
+    let text = rewrite("unit", [head.clone(), call, "}"], "new STEP\n")?
+    assert text == "$head\nnew $step\n}\n"
+    assert (try rewrite("unit", [head, "}"], "new STEP\n")) is .Err(_)
+}

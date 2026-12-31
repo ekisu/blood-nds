@@ -63,7 +63,7 @@ priv fn wrong_at(data: [u8]) -> u32 {
     }
 }
 
-/// tools/llvm/lower gives the DS a check of UTF-8 of its own, so this compares it with Blood's: letters of every
+/// tools/llvm/rewrite.blood gives the DS a check of UTF-8 of its own, so this compares it with Blood's: letters of every
 /// size and broken ones, at every place in a word and in a block of 32, in texts from 0 to 200 bytes.
 pub fn letters() -> u32 {
     let h = 2166136261u32

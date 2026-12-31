@@ -1,0 +1,12 @@
+namespace nds_llvm
+
+test "guard a large frame after all its subtractions, without disturbing a small one" {
+    let small = "small:\n\t.pad\t#128\n\tsub\tsp, sp, #128\n\t.fnend\n"
+    let code = "\t.p2align\t6\n\t.type\tbig,%function\n\t.code\t32\nbig:\n\t.fnstart\n\t.save\t{r4, lr}\n\tpush\t{r4, lr}\n\t.setfp\tr11, sp\n\tmov\tr11, sp\n\t.pad\t#248\n\tsub\tsp, sp, #248\n\t.pad\t#8\n\tsub\tsp, sp, #8\n\tmov\tip, r0\n\t.fnend\n"
+    let guarded = guard_stack("$small$code")?
+    assert guarded.starts_with(small)
+    assert guarded.contains(".Lnds_end1:\n\t.long\tnds_stack_end\nbig:\n")
+    assert guarded.contains("#8\n\tldr\tip, .Lnds_end1\n\tcmp\tsp, ip\n\tbllo\tnds_too_deep\n\tmov\tip, r0")
+    assert (try guard_stack(code.replace("sp, #248", "sp, #1"))) is .Err(_)
+    assert (try guard_stack(code.replace("\t.fnend", "\t.pad\t#4\n\t.fnend"))) is .Err(_)
+}

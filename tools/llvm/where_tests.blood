@@ -1,0 +1,26 @@
+namespace nds_llvm
+
+test "where reports an exact location only if both targets agree" {
+    let a: Vec<Trap> = [
+        Trap { kind: "assert", id: .None, expr: 6 },
+        Trap { kind: "overflow", id: .None, expr: 9 },
+        Trap { kind: "index", id: .None, expr: 14 },
+    ]
+    let b: Vec<Check> = [Check { kind: "assert", line: "p:5" }, Check { kind: "index", line: "p:8" }]
+    assert locate_checks(a, b, "sample", 9) == ["about p:5 to p:8  (overflow)"]
+    assert locate_checks(a, [], "sample", 9) == ["somewhere in sample  (overflow)"]
+    assert locate_checks(a, b, "sample", 15).is_empty()
+    let exact: Vec<Check> = [b[0].clone(), Check { kind: "overflow", line: "p:6" }, b[1].clone()]
+    assert locate_checks(a, exact, "sample", 9) == ["p:6  (overflow)"]
+}
+
+test "line references in an ELF trap site can point backward" {
+    let parts: Vec<Segment> = [Segment { address: 4096, offset: 0, size: 20 }]
+    let data = std.bytes.of_str("p:6\0abcd")
+    data.push_u32_le(0)
+    data.push_u32_le(0xfffffffe)
+    data.push_u32_le(0xfffffff8)
+    assert line_of(data.view_of(), parts, 4104)? == "p:6"
+    assert (try line_of(data.view_of(), parts, 4114)) is .Err(_)
+    assert (try segments(data.view_of())) is .Err(_)
+}

@@ -1,6 +1,6 @@
 namespace nds_build
 
-/// tools/llvm/lower edits this version's exact IR. Keep the pin in step with the flake.
+/// tools/llvm/rewrite.blood edits this version's exact IR. Keep the pin in step with the flake.
 pub const BLOOD_VERSION: str = "0.0.26"
 
 pub fn need_blood(root: str)
@@ -63,5 +63,5 @@ pub fn locate(home: str, project: Project, name: str, expr: str)
     std.sys.Fs.make_dir_all(out)?
     emit_ir(project, "build/where/ir", "$out/log")?
     compile(project.root, ["build", project.config.entry.clone(), "--dev", "--emit", "dylib", "-o", "build/where/lines.so"], "$out/log", true)?
-    nds_host.run(nds_host.command(project.root, "perl", ["$home/tools/llvm/where", "build/where/ir", "build/where/lines.so", name.clone(), expr.clone()]))?
+    nds_llvm.locate(project.root, name, expr)?
 }

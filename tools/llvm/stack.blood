@@ -1,0 +1,58 @@
+/// Before a large frame can jump over the stack guard, compare the new sp to
+/// nds_stack_end. llc must leave the frame setup at the start of the function.
+namespace nds_llvm
+
+priv fn pad(line: str) -> u64 {
+    let word = line.strip_prefix("\t.pad\t#") ?? return 0
+    std.num.parse_u64(word) ?? 0u64
+}
+
+priv fn insertion(lines: [str], room: u64) -> Option<(u64, u64)> {
+    // The constant belongs in the function's section, just before the entry label.
+    for at in 0..lines.len {
+        if lines[at] != "\t.p2align\t2" && lines[at] != "\t.p2align\t6" { continue }
+        if at + 6 >= lines.len || !lines[at + 1].starts_with("\t.type\t") || lines[at + 2] != "\t.code\t32" { continue }
+        let label = at + 3
+        if !lines[label].ends_with(":") || lines[label].starts_with("\t") || lines[label + 1] != "\t.fnstart" { continue }
+        let i = label + 2
+        if i + 1 < lines.len && lines[i].starts_with("\t.save\t") && lines[i + 1].starts_with("\tpush\t") { i += 2 }
+        if i + 1 < lines.len && lines[i].starts_with("\t.setfp\t")
+            && (lines[i + 1].starts_with("\tadd\tr11, sp") || lines[i + 1].starts_with("\tmov\tr11, sp")) { i += 2 }
+        let total = 0u64
+        while i + 1 < lines.len {
+            let n = pad(lines[i])
+            if n == 0 || lines[i + 1] != "\tsub\tsp, sp, #$n" { break }
+            total += n
+            i += 2
+        }
+        // ip and flags may already be live anywhere past the prologue.
+        if total == room { return .Some((label, i)) }
+    }
+    .None
+}
+
+fn guard_stack(asm_text: str) -> str fails { nds_host.Error } {
+    let result = std.text.with_capacity(asm_text.len)
+    let n = 0u64
+    let start = 0u64
+    let room = 0u64
+    let lines = asm_text.lines()
+    for i in 0..lines.len() {
+        if lines[i].starts_with("\t.pad\t") { room += pad(lines[i]) }
+        if lines[i] != "\t.fnend" && i + 1 < lines.len() { continue }
+        let body = lines[start..i + 1]
+        let (before, after) = if room < 256 { (body.len, body.len) } else {
+            n += 1
+            insertion(body, room) ?? fail nds_host.error("this llc makes room in the stack in another way: see tools/llvm/stack.blood")
+        }
+        for j in 0..body.len {
+            if j == before { result.push(".Lnds_end$n:\n\t.long\tnds_stack_end\n") }
+            if j == after { result.push("\tldr\tip, .Lnds_end$n\n\tcmp\tsp, ip\n\tbllo\tnds_too_deep\n") }
+            result.push(body[j])
+            result.push("\n")
+        }
+        room = 0
+        start = i + 1
+    }
+    result
+}

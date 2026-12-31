@@ -285,7 +285,7 @@ done
 rm game/broken_tests.blood
 must_fail "wrong_tests.blood:3" "$tool" test -k "wrong color"
 must_fail "assertion failed in game" "$tool" test --rom
-# tools/llvm/lower cuts the wait for a Mutex, and with it Blood's thread pool.
+# tools/llvm/rewrite.blood cuts the wait for a Mutex, and with it Blood's thread pool.
 cat > game/lock_tests.blood <<'END'
 namespace game
 
@@ -307,7 +307,7 @@ END
 must_fail "crash: requires not met" "$tool" test --rom -k "a lock taken twice"
 says "1 passed, 0 failed" "$tool" test --rom -k "a lock taken again"
 llvm-nm build/rom-k/build/blood.o > "$tmp/names"
-grep -q 'std\.sync\.mutex_lock_slow_inner\$' "$tmp/names" || { echo "Blood locks a Mutex in another way: see no_wait in tools/llvm/lower" >&2; exit 1; }
+grep -q 'std\.sync\.mutex_lock_slow_inner\$' "$tmp/names" || { echo "Blood locks a Mutex in another way: see no_wait in tools/llvm/rewrite.blood" >&2; exit 1; }
 ! grep -E 'std\.rt\.(pool|blocking)_' "$tmp/names" >&2 || { echo "the thread pool is in the ROM" >&2; exit 1; }
 must_fail "crash: stack overflow" "$tool" test --rom -k "too deep"
 [ "$(grep -c "crash: stack overflow" "$tmp/said")" = 3 ] || { cat "$tmp/said" >&2; exit 1; }
@@ -376,7 +376,7 @@ pub fn main() -> u8 {
 END
 echo '"cut" offline 3600' > script.txt; "$tool" emu run 180 script.txt
 echo "== self-test on the DS"; cd "$root/tests/selftest"; "$tool" test; "$tool" test --rom
-# Blood's own check of UTF-8 takes 75 KB on ARM; the one of tools/llvm/lower, not 1.
+# Blood's own check of UTF-8 takes 75 KB on ARM; the one of tools/llvm/rewrite.blood, not 1.
 size=$((16#$(llvm-nm -S build/rom/build/blood.o | awk '/std\.validate_utf8_slow\$/ { print $2 }')))
 ((size > 0 && size < 1024)) || { echo "the check of UTF-8 takes $size bytes" >&2; exit 1; }
 echo "== a ROM in many parts on the card"; cd "$root/tests/parts"; "$tool" emu run 600

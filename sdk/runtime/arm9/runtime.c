@@ -278,7 +278,7 @@ static bool overflowed(const vu32 *end) {
 // stack of its own instead, all in main memory.
 //
 // Two things look after it. A function of the program with 256 bytes of locals or more asks as it begins
-// whether they fit, and stops the program before it writes anything (tools/llvm/lower puts that in). Smaller ones,
+// whether they fit, and stops the program before it writes anything (tools/llvm/stack.blood puts that in). Smaller ones,
 // and C, whose locals are under 200 bytes, cannot pass over the MARKED bytes without writing there.
 extern u32 __sp_usr[], nds_stack_end[];
 #define STACK_END nds_stack_end

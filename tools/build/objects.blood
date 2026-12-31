@@ -7,30 +7,6 @@ struct Unit {
     cached: str,
 }
 
-priv fn cache_dir() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
-    let root = nds_host.env("XDG_CACHE_HOME")
-    if root == "" {
-        let home = nds_host.env("HOME")
-        if home == "" { return .None }
-        root = "$home/.cache"
-    }
-    let dir = "$root/blood-nds/objects"
-    try { std.sys.Fs.make_dir_all(dir)?; .Some(dir) } catch { std.sys.IoError { .. } => .None }
-}
-
-priv fn prune(dir: str) needs { std.sys.Fs, std.sys.Clock } {
-    let before = std.time.wall_ns() - 31i64 * 86400 * 1000000000
-    let entries = std.sys.Fs.list(dir) ?? return
-    for entry in entries {
-        if !(entry.kind is .File) || !entry.name.ends_with(".o") { continue }
-        let path = "$dir/${entry.name}"
-        let stat = std.sys.Fs.stat(path) ?? continue
-        if stat.modified.ns < before {
-            try { std.sys.Fs.remove(path)? } catch { std.sys.IoError { .. } => continue }
-        }
-    }
-}
-
 priv fn gcc(plan: Link, unit: Unit, preprocess: bool) -> std.sys.Command {
     let cmd = nds_host.command(plan.dir, "${plan.prefix}gcc", plan.flags)
     cmd.stdout = .Null
@@ -67,7 +43,7 @@ fn object_key(compiler: str, flags: Vec<str>, source: [u8]) -> str {
 priv fn restore(file: str, dest: str) -> bool needs { std.sys.Fs } {
     try {
         let _ = std.sys.Fs.copy_file(file, dest)?
-        std.sys.Fs.set_times(file, .Now, .Now)?
+        nds_host.touch(file)
         true
     } catch { std.sys.IoError { .. } => false }
 }
@@ -104,7 +80,7 @@ fn objects(plan: Link) -> Vec<str>
         inputs.push(object.clone())
         units.push(Unit { source: file.clone(), object, cached: "" })
     }
-    let cache = cache_dir()
+    let cache = nds_host.cache_dir("objects")
     let todo = if cache is .Some(folder) { missing(plan, folder, units)? } else { units }
     if !todo.is_empty() {
         let results = compile_all(plan, todo, false)?
@@ -116,6 +92,6 @@ fn objects(plan: Link) -> Vec<str>
             }
         }
     }
-    if cache is .Some(folder) { prune(folder) }
+    if cache is .Some(folder) { nds_host.prune(folder, 31, |e| e.kind is .File && e.name.ends_with(".o")) }
     inputs
 }

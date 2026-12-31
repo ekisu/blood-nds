@@ -1,0 +1,22 @@
+namespace nds_llvm
+
+test "short crash names agree with Blood's quoted and truncated symbols" {
+    let hash = "002133445566778899aabbccddeeff00"
+    let line = "define hidden fastcc void @\"blood$$my_pkg_my_pkg.Draw<A,B>_$hash$$$hash\"() {"
+    assert definition(line) is .Some(name) && short_name(name) == "my_pkg.Draw<A,B>"
+    assert short_name("pkg.other+type") == "pkg.other type"
+    assert short_name("foo$$123") == "foo 123"
+}
+
+test "only live traps survive the link, in numeric order" {
+    let names: Map<u32, str> = Map.new()
+    sites(mut names, ["define void @blood$$game_game.main$$0123456789abcdef0123456789abcdef() {",
+        "  call void @__blood_trap_assertion_failed_id(i32 45, i32 3)",
+        "  call void @__blood_trap_index_out_of_bounds_id(i32 8, i32 -1)", "}"])
+    let live: Set<u32> = Set.new()
+    let _ = live.insert(8)
+    let result = functions(names, live)
+    assert result.contains("{8, \"game.main\"}") && !result.contains("45,")
+    assert live_ids("i32 8, i32 -1\ni32 9), i32 12, i32 24") == "8\n12\n"
+    assert trap("call void @__blood_trap_bounds_id(i32 12, i32 63)") is .Some(t) && t.expr == 63 && t.kind == "bounds"
+}

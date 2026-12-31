@@ -62,10 +62,9 @@ sub common {
         files($sha, '.', 'build/console/console.nds');
     } else {
         # Only a ROM of tests links blood.o.
-        files($sha, $root, qw(tools/llvm/lower tools/llvm/split.cpp tools/testing/romtests));
-        open my $tools, '-|', "$root/tools/llvm/lower", '--tools' or die "cannot start lower: $!";
-        $sha->addfile($tools);
-        close $tools or die "cannot identify the ARM tools\n";
+        files($sha, $root, qw(tools/llvm/split.cpp tools/testing/romtests));
+        $sha->add($ARGV[3] // die "cannot identify the ARM tools\n");
+
     }
     files($sha, $root, qw(tools/testing/kept tools/testing/Verdicts.pm sdk/nds_ui));
     files($sha, '.', qw(c workspace.blood package.lock));

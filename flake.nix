@@ -13,7 +13,7 @@
     in
     {
       packages = each (pkgs: system: release: rec {
-        # Must match BLOOD_VERSION in tools/build/toolchain.blood: tools/llvm/lower depends on this compiler's output.
+        # Must match BLOOD_VERSION in tools/build/toolchain.blood: tools/llvm/rewrite.blood depends on this compiler's output.
         blood = pkgs.stdenvNoCC.mkDerivation rec {
           pname = "blood";
           version = "0.0.26";

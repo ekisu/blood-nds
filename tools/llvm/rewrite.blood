@@ -1,0 +1,137 @@
+/// Blood's wasm32 target already has the 32-bit pointers and C ABI used on ARM9.
+/// Rewrite the remaining target-specific parts of Blood 0.0.26's text IR.
+namespace nds_llvm
+
+const TRIPLE: str = "armv5te-none-unknown-eabi"
+
+/// Use the compiler's own step for a non-ASCII letter. The 32-byte vector path costs
+/// 75 KiB on ARM, so utf8.ll tests four aligned ASCII bytes at a time instead.
+priv fn scalar_utf8(head: str, body: [str], template: str) -> str fails { nds_host.Error } {
+    let bad = nds_host.error("this Blood checks UTF-8 in another way: see scalar_utf8 in tools/llvm/rewrite.blood")
+    if !head.starts_with("define hidden fastcc { i64, i64 } ") || !head.contains("(ptr ")
+        || !head.contains("%arg_0_ptr, i64 ") || !head.contains("%arg_0_len, i64 ") || !head.contains("%arg_1)") { fail bad }
+    for line in body {
+        let call = line.split_once("call fastcc { i64, i64 } ") ?? continue
+        let step = call.after.split_once("(ptr %arg_0_ptr, i64 %arg_0_len, i64 %") ?? continue
+        if step.before.starts_with("@blood$$std.utf8_step_non_ascii$$") && step.after.contains(", i8 %") {
+            return template.replace("STEP", step.before)
+        }
+    }
+    fail bad
+}
+
+/// On a single thread a contended Mutex is already a deadlock. Keep Blood's checks,
+/// then trap instead of bringing in the thread pool for an unreachable wait.
+priv fn no_wait(body: [str], why: str) -> str fails { nds_host.Error } {
+    let bad = nds_host.error("this Blood waits for a Mutex in another way: see no_wait in tools/llvm/rewrite.blood")
+    let checked = false
+    let replaced = false
+    let skip = false
+    let code = ""
+    for line in body {
+        if skip && line.starts_with("  ") { continue }
+        skip = false
+        if !checked && line.contains("@blood$$std.rt.") { fail bad }
+        if line.contains("@blood$$std.sync.mutex_trap_deadlock$$") { checked = true }
+        if checked && line.starts_with("  ") && line.contains("call ")
+            && (line.contains("@blood$$std.rt.enter_blocking") || line.contains("@blood$$std.rt.park_")) {
+            code.push("  call void @nds_trap(ptr $why)\n  unreachable\n")
+            skip = true
+            replaced = true
+        } else {
+            code.push(instruction(line, why)?)
+            code.push("\n")
+        }
+    }
+    if !replaced { fail bad }
+    code
+}
+
+/// Replace one call, keeping the result register and any following attributes.
+priv fn replace_call(line: str, prefix: str, value: str) -> str fails { nds_host.Error } {
+    let at = line.find(prefix) ?? return line.clone()
+    let end = line.find_from(")", at + prefix.len) ?? fail nds_host.error("malformed LLVM call: $line")
+    "${line[0..at]}$value${line[end + 1..line.len]}"
+}
+
+priv fn thread_address(line: str) -> str fails { nds_host.Error } {
+    let bad = nds_host.error("unrecognized LLVM thread-local: $line")
+    let start = line.find("call ") ?? fail bad
+    let at = line.find("@llvm.threadlocal.address.p0(ptr ") ?? fail bad
+    let global = line.find_from("@", at + 1) ?? fail bad
+    let end = line.find_from(")", global) ?? fail bad
+    "${line[0..start]}getelementptr i8, ptr ${line[global..end]}, i32 0${line[end + 1..line.len]}"
+}
+
+priv fn instruction(line: str, why: str) -> str fails { nds_host.Error } {
+    if line.starts_with("target datalayout") { return "target datalayout = \"e-m:e-p:32:32-Fi8-i64:64-v128:64:128-a:0:32-n32-S64\"" }
+    if line.starts_with("target triple") { return "target triple = \"$TRIPLE\"" }
+    if line.starts_with("attributes ") {
+        let text = line.clone()
+        for key in ["\"target-cpu\"=\"", "\"target-features\"=\""] {
+            let at = text.find(key) ?? continue
+            let end = text.find_from("\"", at + key.len) ?? fail nds_host.error("malformed LLVM attributes")
+            text = "${text[0..at]}${text[end + 1..text.len]}"
+        }
+        return text
+    }
+    if !line.contains("@") { return line.clone() }
+    if line.contains("@llvm.") {
+        if line.starts_with("declare i32 @llvm.wasm.memory.size.i32(") { return "declare i32 @nds_mem_pages()" }
+        if line.starts_with("declare void @llvm.trap()") { return line.replace("@llvm.trap()", "@nds_trap(ptr)") }
+        if line.contains("@llvm.trap()") { return line.replace("@llvm.trap()", "@nds_trap(ptr $why)") }
+        if line.contains("@llvm.threadlocal.address.") { return thread_address(line)? }
+        if line.contains("@llvm.wasm.memory.size.") {
+            return line.replace("call i32 @llvm.wasm.memory.size.i32(i32 0)", "call i32 @nds_mem_pages()")
+        }
+        if line.contains("@llvm.wasm.memory.grow.") {
+            return replace_call(line, "call i32 @llvm.wasm.memory.grow.i32(i32 0, i32 ", "add i32 0, -1")?
+        }
+    }
+    if line.contains(" thread_local") {
+        let parts = line.split_once(" thread_local") ?? return line.clone()
+        let tail = parts.after
+        if tail.starts_with("(") {
+            let model = tail.split_once(")") ?? fail nds_host.error("malformed LLVM thread local: $line")
+            tail = model.after
+        }
+        return "${parts.before}$tail"
+    }
+    if line.contains("@blood$$std.skip_ascii_ge64$$") {
+        return replace_call(line, "call fastcc i64 @blood$$std.skip_ascii_ge64$$", "add i64 0, 0")?
+    }
+    if line.contains("@mem") {
+        for fn_name in ["memcpy", "memmove", "memset", "memcmp"] {
+            if line.contains("@$fn_name(") { return line.replace("@$fn_name(", "@blood_$fn_name(") }
+        }
+    }
+    if line.contains("@main(") { return line.replace("@main(", "@blood_main(") }
+    line.clone()
+}
+
+fn rewrite(path: str, lines: Vec<str>, template: str) -> str fails { nds_host.Error } {
+    let why = for line in lines { if line.starts_with("@__blood_last_trap = ") { break "@__blood_last_trap" } } else { "null" }
+    let out = ""
+    let i = 0u64
+    while i < lines.len() {
+        let line = lines[i]
+        i += 1
+        if line.starts_with("declare ") && (line.contains("@llvm.wasm.memory.grow") || line.contains("@llvm.threadlocal.address")) { continue }
+        if line.starts_with("define ") {
+            let utf8 = line.contains("@blood$$std.validate_utf8_nonascii$$")
+            if utf8 || line.contains("@blood$$std.sync.mutex_lock_slow_inner$$") {
+                let start = i
+                while i < lines.len() && lines[i] != "}" { i += 1 }
+                if i == lines.len() { fail nds_host.error("$path: missing end of LLVM function") }
+                out.push("$line\n")
+                let body = lines[start..i]
+                if utf8 { out.push(scalar_utf8(line, body, template)?) } else { out.push(no_wait(body, why)?) }
+                continue
+            }
+        }
+        out.push(instruction(line, why)?)
+        out.push("\n")
+    }
+    if out.contains("@llvm.wasm.") { fail nds_host.error("$path: Blood emitted wasm-only code that has no ARM translation") }
+    out
+}
