@@ -197,6 +197,18 @@ test "sockets cannot open before the game joins Wi-Fi" {
     }
 }
 
+test "an empty socket poll works before Wi-Fi starts" {
+    provide { nds.Console.Emulated, nds.Poll } {
+        let queue = std.sys.Poll.open()?
+        defer { let _ = try std.sys.Poll.close(mut queue) }
+        let events: Vec<std.sys.PollEvent> = []
+        let token = std.sys.Token { raw: 1u64 }
+        assert (try std.sys.Poll.register(mut queue, 0i32, token, std.sys.Interest.of(.Readable))) is .Err(_)
+        assert std.sys.Poll.wait(mut queue, mut events, .Some(0u64))? == 0u64
+        assert std.sys.Poll.wait(mut queue, mut events, .Some(1000000u64))? == 0u64
+    }
+}
+
 test "everything but the noise works from this computer" {
     provide { nds.Console.Emulated, Misses } {
         flat()

@@ -1,0 +1,19 @@
+namespace nds
+
+test "poll waits round up to milliseconds and stay within one slice" {
+    assert poll_ms(0u64) == 0u32
+    assert poll_ms(1u64) == 1u32
+    assert poll_ms(1000000u64) == 1u32
+    assert poll_ms(1000001u64) == 2u32
+    assert poll_ms(32000000u64) == 32u32
+    assert poll_ms(18446744073709551615u64) == 32u32
+}
+
+test "poll keeps the descriptor out of readiness flags and wakes both directions on error" {
+    assert poll_ready(30u32 << 4u32).is_empty()
+    assert poll_ready(0x1e1u32) == std.sys.ReadySet.of(.Readable)
+    assert poll_ready(0x1e2u32) == std.sys.ReadySet.of(.Writable)
+    assert poll_ready(0x1e3u32) == std.sys.ReadySet.of(.Readable).with(.Writable)
+    assert poll_ready(0x1e4u32) == std.sys.ReadySet.of(.Readable).with(.Hangup)
+    assert poll_ready(0x1e8u32) == std.sys.ReadySet.of(.Failed).with(.Readable).with(.Writable)
+}

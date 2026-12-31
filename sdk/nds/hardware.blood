@@ -511,3 +511,12 @@ priv shareable extern service ClockShim {
 priv shareable extern service DnsShim {
     fn dns_lookup(host: [u8], family: u32, mut out: [u8]) -> i32 = "nds_dns_lookup";
 }
+
+// Keep these calls after DnsShim on both ends of the emulator protocol.
+priv shareable extern service PollShim {
+    fn poll_open() -> i32 = "nds_poll_open";
+    fn poll_watch(id: i32, fd: i32, mask: u32, replace: u32) -> i32 = "nds_poll_watch";
+    fn poll_wait(id: i32, ms: u32, mut events: [u32]) -> i32 = "nds_poll_wait";
+    fn poll_now_ns() -> u64 = "nds_poll_now_ns";
+    fn poll_close(id: i32) -> i32 = "nds_poll_close";
+}

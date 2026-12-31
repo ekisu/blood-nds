@@ -1,0 +1,225 @@
+namespace nds
+
+priv fn poll_datagrams() needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let receiver = std.sys.bind_udp(ipv4())?
+    defer std.sys.Net.close_quiet(move receiver)
+    let sender = std.sys.bind_udp(ipv4())?
+    defer std.sys.Net.close_quiet(move sender)
+    let here = ipv4().with_port(std.sys.Net.local_port(receiver)?)
+    let p = std.sys.Poll.open()?
+    defer { let _ = try std.sys.Poll.close(mut p) }
+    let events: Vec<std.sys.PollEvent> = []
+    let read = std.sys.Interest.of(.Readable)
+    let write = std.sys.Interest.of(.Writable)
+    let first = std.sys.Token { raw: 1u64 }
+    let second = std.sys.Token { raw: 0xfedcba9876543210u64 }
+    let now = Option.Some(0u64)
+    assert std.sys.Poll.wait(mut p, mut events, now)? == 0u64
+    assert (try std.sys.Poll.register(mut p, 2147483647i32, first, read)) is .Err(_)
+    assert (try std.sys.Poll.register_fd(mut p, receiver.borrow(), std.sys.WAKE_CHANNEL_TOKEN, read)) is .Err(_)
+    assert (try std.sys.Poll.register_fd(mut p, receiver.borrow(), first, std.sys.Interest.empty())) is .Err(_)
+    match try std.sys.Poll.register_fd(mut p, receiver.borrow(), first, read.with(.Edge)) {
+        .Ok(_) => { assert false },
+        .Err(e) => { assert e.kind == std.sys.io_of(std.os.ENOTSUP, "").kind },
+    }
+    std.sys.Poll.register_fd(mut p, receiver.borrow(), first, read)?
+    match try std.sys.Poll.register_fd(mut p, receiver.borrow(), second, write) {
+        .Ok(_) => { assert false },
+        .Err(e) => { assert e.kind is .Exists },
+    }
+    assert std.sys.Poll.wait(mut p, mut events, now)? == 0u64
+    std.sys.Poll.modify_fd(mut p, receiver.borrow(), second, write)?
+    assert (try std.sys.Poll.modify_fd(mut p, receiver.borrow(), first, read.with(.Edge))) is .Err(_)
+    assert std.sys.Poll.wait(mut p, mut events, now)? == 1u64
+    assert events[0].token == second && events[0].writable && !events[0].readable
+    std.sys.Poll.modify_fd(mut p, receiver.borrow(), first, read)?
+    assert std.sys.Poll.wait(mut p, mut events, .Some(1000000u64))? == 0u64
+    assert events.is_empty()
+    assert std.sys.Net.send_to(sender, here, b"")? == 0u64
+    assert std.sys.Poll.wait(mut p, mut events, .Some(500000000u64))? == 1u64
+    assert events[0].token == first && events[0].readable && !events[0].hangup && !events[0].writable
+    // The first wait neither consumes a packet nor turns a level into an edge.
+    std.sys.Poll.register_fd(mut p, sender.borrow(), second, write)?
+    assert std.sys.Poll.wait(mut p, mut events, now)? == 2u64
+    assert events[0].token != events[1].token
+    let data = std.bytes.Bytes.with_capacity(24u64)
+    assert std.sys.Net.recv_from(receiver, mut data, 0u64)?.len == 0u64
+    std.sys.Poll.deregister_fd(mut p, sender.borrow())?
+    std.sys.Poll.deregister_fd(mut p, sender.borrow())?
+    assert std.sys.Poll.wait(mut p, mut events, now)? == 0u64
+    match try std.sys.Poll.modify_fd(mut p, sender.borrow(), second, write) {
+        .Ok(_) => { assert false },
+        .Err(e) => { assert e.kind is .NotFound },
+    }
+    std.sys.Poll.close(mut p)?
+    assert std.sys.Net.local_port(receiver)? == here.port()
+    assert (try std.sys.Poll.deregister_fd(mut p, receiver.borrow())) is .Err(_)
+    assert (try std.sys.Poll.register_fd(mut p, sender.borrow(), first, write)) is .Err(_)
+}
+
+priv fn poll_streams() needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let listener = std.sys.Net.listen(ipv4(), std.sys.ListenOptions { backlog: 2 })?
+    defer std.sys.Net.close_quiet(move listener)
+    std.sys.Net.set_nonblocking(listener, true)?
+    let here = ipv4().with_port(std.sys.Net.local_port(listener)?)
+    let p = std.sys.Poll.open()?
+    defer { let _ = try std.sys.Poll.close(mut p) }
+    let read = std.sys.Interest.of(.Readable)
+    let token = std.sys.Token { raw: 42u64 }
+    let events: Vec<std.sys.PollEvent> = []
+    let timeout = Option.Some(500000000u64)
+    std.sys.Poll.register_fd(mut p, listener.borrow(), token, read)?
+    assert std.sys.Poll.wait(mut p, mut events, .Some(0u64))? == 0u64
+    let start = std.sys.Net.connect_start(here)?
+    let pending = false
+    let client = match move start {
+        .Connected { fd } => move fd,
+        .InProgress { fd } => { pending = true; move fd },
+    }
+    defer std.sys.Net.close_quiet(move client)
+    assert std.sys.Poll.wait(mut p, mut events, timeout)? == 1u64
+    assert events[0].readable
+    let server = std.sys.Net.accept_nonblocking(listener)?
+    defer std.sys.Net.close_quiet(move server)
+    std.sys.Poll.deregister_fd(mut p, listener.borrow())?
+    std.sys.Poll.register_fd(mut p, client.borrow(), token, std.sys.Interest.of(.Writable))?
+    assert std.sys.Poll.wait(mut p, mut events, timeout)? == 1u64
+    assert events[0].writable
+    if pending { std.sys.Net.connect_finish(client)? }
+    std.sys.Poll.modify_fd(mut p, client.borrow(), token, read)?
+    std.sys.Net.send(server, b"ab")?
+    std.sys.Net.shutdown_write(server)?
+    let data = std.bytes.Bytes.with_capacity(8u64)
+    for _ in 0u64..2u64 {
+        assert std.sys.Poll.wait(mut p, mut events, timeout)? == 1u64
+        assert events[0].readable
+        assert std.sys.Net.recv_upto(client, mut data, 1u64)? == 1u64
+    }
+    assert data.view_of() == b"ab"
+    assert std.sys.Poll.wait(mut p, mut events, timeout)? == 1u64 && events[0].readable
+    assert std.sys.Net.recv_upto(client, mut data, 1u64)? == 0u64
+    assert std.sys.Poll.wait(mut p, mut events, .Some(0u64))? == 1u64
+    assert events[0].readable && events[0].hangup && !events[0].error
+    assert std.sys.Net.recv_upto(client, mut data, 1u64)? == 0u64
+    std.sys.Net.send(client, b"!")?
+}
+
+priv fn poll_reuse() needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let a = std.sys.Poll.open()?
+    defer { let _ = try std.sys.Poll.close(mut a) }
+    let b = std.sys.Poll.open()?
+    defer { let _ = try std.sys.Poll.close(mut b) }
+    let events: Vec<std.sys.PollEvent> = []
+    let write = std.sys.Interest.of(.Writable)
+    let old = std.sys.Token { raw: 10u64 }
+    let fresh = std.sys.Token { raw: 20u64 }
+    let now = Option.Some(0u64)
+    let raw = {
+        let fd = std.sys.bind_udp(ipv4())?
+        defer std.sys.Net.close_quiet(move fd)
+        std.sys.Poll.register_fd(mut a, fd.borrow(), old, write)?
+        std.sys.Poll.register_fd(mut b, fd.borrow(), fresh, write)?
+        assert std.sys.Poll.wait(mut a, mut events, now)? == 1u64 && events[0].token == old
+        assert std.sys.Poll.wait(mut b, mut events, now)? == 1u64 && events[0].token == fresh
+        fd.borrow().raw_fd()
+    }
+    let next = std.sys.bind_udp(ipv4())?
+    defer std.sys.Net.close_quiet(move next)
+    assert next.borrow().raw_fd() == raw
+    assert std.sys.Poll.wait(mut a, mut events, now)? == 0u64 && events.is_empty()
+    assert std.sys.Poll.wait(mut b, mut events, now)? == 0u64
+    match try std.sys.Poll.modify_fd(mut a, next.borrow(), fresh, write) {
+        .Ok(_) => { assert false },
+        .Err(e) => { assert e.kind is .NotFound },
+    }
+    std.sys.Poll.register_fd(mut a, next.borrow(), fresh, write)?
+    assert std.sys.Poll.wait(mut a, mut events, now)? == 1u64 && events[0].token == fresh
+    std.sys.Poll.close(mut a)?
+    match try std.sys.Poll.wait(mut a, mut events, now) {
+        .Ok(_) => { assert false },
+        .Err(e) => { assert e.kind is .Invalid && events.is_empty() },
+    }
+    let c = std.sys.Poll.open()?
+    defer { let _ = try std.sys.Poll.close(mut c) }
+    assert std.sys.Poll.wait(mut c, mut events, now)? == 0u64
+    std.sys.Poll.register_fd(mut c, next.borrow(), old, write)?
+    assert std.sys.Poll.wait(mut c, mut events, now)? == 1u64 && events[0].token == old
+}
+
+test "poll reports level readiness for empty UDP packets and replaces tokens" {
+    provide { Sockets, Poll } { poll_datagrams()? }
+}
+
+test "poll follows nonblocking TCP connect, partial reads and EOF" {
+    provide { Sockets, Poll } { poll_streams()? }
+}
+
+test "poll removes a closed socket from every queue before its number is reused" {
+    provide { Sockets, Poll } { poll_reuse()? }
+}
+
+test "poll handles finite empty waits and a coalesced wake before an infinite wait" {
+    provide { Poll } {
+        let p = std.sys.Poll.open()?
+        defer { let _ = try std.sys.Poll.close(mut p) }
+        let events: Vec<std.sys.PollEvent> = []
+        let token = std.sys.Token { raw: 100u64 }
+        let wake = p.waker(token)?
+        defer wake.release()
+        wake.wake()
+        wake.wake()
+        assert std.sys.Poll.wait(mut p, mut events, .None)? == 1u64
+        assert events[0].token == token && events[0].readable
+        let start = PollShim.poll_now_ns()
+        assert std.sys.Poll.wait(mut p, mut events, .Some(35000000u64))? == 0u64
+        assert PollShim.poll_now_ns() - start >= 35000000u64
+        assert events.is_empty()
+    }
+}
+
+test "poll refuses foreign handles and releases its eight queue slots" {
+    provide { Poll } {
+        let queues: Vec<std.sys.Poller> = []
+        for _ in 0u64..8u64 { queues.push(std.sys.Poll.open()?) }
+        match try std.sys.Poll.open() {
+            .Ok(p) => { std.sys.Poll.close(mut p)?; assert false },
+            .Err(e) => { assert e.kind == std.sys.io_of(std.os.ENOBUFS, "").kind },
+        }
+        let foreign = std.sys.test_poller()
+        std.sys.test_poll_set_tag(mut foreign, 1u64)?
+        let events: Vec<std.sys.PollEvent> = []
+        assert (try std.sys.Poll.wait(mut foreign, mut events, .Some(0u64))) is .Err(_)
+        assert (try std.sys.Poll.close(mut foreign)) is .Err(_)
+        for i in 0u64..queues.len() { std.sys.Poll.close(mut queues[i])? }
+        let p = std.sys.Poll.open()?
+        std.sys.Poll.close(mut p)?
+        std.sys.Poll.close(mut p)?
+    }
+}
+
+test "poll leaves a refused connection's error for connect_finish" {
+    provide { Sockets, Poll } {
+        // Reserve a local TCP port without listening on it.
+        let reserved = std.sys.Net.socket(.V4, .Stream)?
+        defer std.sys.Net.close_quiet(move reserved)
+        std.sys.Net.bind(reserved, ipv4())?
+        let address = ipv4().with_port(std.sys.Net.local_port(reserved)?)
+        let start = std.sys.Net.connect_start(address)?
+        let fd = match move start {
+            .Connected { fd } => { std.sys.Net.close_quiet(move fd); assert false; return },
+            .InProgress { fd } => move fd,
+        }
+        defer std.sys.Net.close_quiet(move fd)
+        let p = std.sys.Poll.open()?
+        defer { let _ = try std.sys.Poll.close(mut p) }
+        let token = std.sys.Token { raw: 9u64 }
+        std.sys.Poll.register_fd(mut p, fd.borrow(), token, std.sys.Interest.of(.Writable))?
+        let events: Vec<std.sys.PollEvent> = []
+        assert std.sys.Poll.wait(mut p, mut events, .Some(5000000000u64))? == 1u64
+        assert events[0].token == token && events[0].error && events[0].writable && events[0].readable
+        match try std.sys.Net.connect_finish(fd) {
+            .Ok(_) => { assert false },
+            .Err(e) => { assert e.kind == std.sys.io_of(std.os.ECONNREFUSED, "").kind },
+        }
+    }
+}
