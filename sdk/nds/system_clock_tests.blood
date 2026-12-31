@@ -15,7 +15,7 @@ test "the RTC covers 2099 without inventing a local time zone" {
     let wall = clock_wall(4102444799u32)
     assert wall.ns == 4102444799000000000i64
     assert clock_wall(0u32).ns == 0
-    provide { SystemClock } {
+    provide { TimeSource, Clock.AssumeUtc } {
         assert (try std.sys.Clock.zone_offset(wall)) is .Err(std.sys.IoError { kind: .Invalid, .. })
     }
 }

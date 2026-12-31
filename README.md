@@ -81,7 +81,7 @@ test "right moves the hero" {
 | `nds.Storage` | Free card space, FAT names and timestamps, pixel reads, directory counts and paging |
 | `nds.Memory` | Load a picture, texture or sound ahead of time and keep it |
 | `nds.Clock`, `nds.Machine` | Date, microseconds, battery, user name, DSi speed, stack used |
-| [`nds.SystemClock`](docs/system-clock.md) | Optional `std.sys.Clock` for timers, blocking waits and a console set to UTC |
+| [`nds.TimeSource`](docs/system-clock.md) | Monotonic timing and waits. Add `nds.Clock.AssumeUtc` for `std.sys.Clock` only when the RTC shows UTC. |
 | `nds.Camera` | The DSi's two cameras, onto the canvas |
 | `nds.Wifi` | Join saved networks, check the connection and leave |
 | `nds.Http` | Whole HTTP and HTTPS requests with optional headers |
