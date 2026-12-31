@@ -83,13 +83,6 @@ priv fn offline_transfer() needs { nds.Transfer } {
     assert false
 }
 
-priv fn offline_http() needs { nds.Http } {
-    assert nds.Http.get("http://example.com/") is .None
-    assert nds.Http.problem() == "not connected to Wi-Fi"
-    assert nds.Http.get("https://example.com/") is .None
-    assert nds.Http.problem() == "not connected to Wi-Fi"
-}
-
 priv fn rules_of_tiles() needs { nds.Layer } {
     nds.Layer.show(.Bottom, 1u32, assets.BACKGROUND_WORLD)
     nds.Layer.set_tile(.Bottom, 1u32, 3i32, 4i32, 2u32)
@@ -175,7 +168,6 @@ test "the fake console keeps the rules" {
             rules_of_files()
             rules_of_copying()
             offline_transfer()
-            offline_http()
             rules_of_open_files()
             rules_of_pasting()
             rules_of_tiles()
@@ -193,7 +185,6 @@ test "an emulated DS keeps the rules" {
         rules_of_files()
         rules_of_copying()
         offline_transfer()
-        offline_http()
         rules_of_open_files()
         rules_of_pasting()
         rules_of_tiles()

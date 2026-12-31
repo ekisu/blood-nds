@@ -273,49 +273,22 @@ test "a folder is read in pieces" {
     }
 }
 
-test "HTTP shares the Wi-Fi diagnostic and leaves transfer slots and readiness alone" {
+test "a failed send leaves the transfer idle and ready to receive" {
     provide { FakeDevice } {
-        FakeHttpControl.serve("https://pc/hi", 200u32, b"hello")
-        assert Http.get("https://pc/hi") is .None && Http.problem() == "not connected to Wi-Fi"
         assert Wifi.connect(1u32)
         let .Some(c) = Transfer.open_soon("pc", 21u32, 1u32) else { assert false; return }
         assert Transfer.wait() && !Transfer.wait()
         assert Transfer.progress(c) is .Some(p) && p.state == .Done
         assert !Transfer.send_file(c, "/missing", 0u32)
-        assert Transfer.problem() == "cannot open the file" && Http.problem() == Transfer.problem()
-        let reply = Http.get("https://pc/hi")
-        assert reply is .Some(page) && page.status == 200u32 && page.body == b"hello".to_vec()
-        assert Transfer.problem() == "" && FakeTransferControl.active() == 1u32 && !Transfer.wait()
+        assert Transfer.problem() == "cannot open the file"
+        assert FakeTransferControl.active() == 1u32 && !Transfer.wait()
         FakeTransferControl.arrive(c, b"plain")
         assert Transfer.wait() && Transfer.receive_file(c, "/download", .New)
-        assert !Transfer.wait()
+        assert Transfer.problem() == "" && !Transfer.wait()
         FakeTransferControl.hang_up(c)
         assert Transfer.wait() && Files.read("/download") == .Some(b"plain".to_vec())
         Transfer.close(move c)
         assert FakeTransferControl.active() == 0u32 && !Transfer.wait()
-    }
-}
-
-test "requests carry headers of the game's choice, and nothing slips in between them" {
-    provide { FakeDevice } {
-        FakeHttpControl.serve("http://pc/login", 200u32, b"in")
-        assert Wifi.connect(1u32)
-        assert Http.post("http://pc/login", b"a") is .Some(_) && FakeHttpControl.headers() == "User-Agent: blood-nds\r\n"
-        let json = Header { name: "Content-Type", value: "application/json" }
-        assert Http.post_with("http://pc/login", [json.clone()], b"b") is .Some(_)
-        assert FakeHttpControl.headers() == "Content-Type: application/json\r\nUser-Agent: blood-nds\r\n"
-        assert Http.get_with("http://pc/login", [Header { name: "user-agent", value: "Mine/1" }, Header { name: "X-Empty", value: "" }]) is .Some(_)
-        assert FakeHttpControl.headers() == "user-agent: Mine/1\r\nX-Empty: \r\n"
-        for (name, value) in [
-            ("X", "a\r\nHost: b"), ("X", "a\n"), ("X", "\r"), ("X", "a\0"), ("X", "\x7f"), ("X\r\nY", "a"), ("X\n", "a"),
-            ("", "a"), ("X Y", "a"), ("X:", "a"), ("Xé", "a"), ("host", "a"), ("CONTENT-LENGTH", "9"), ("Connection", "keep-alive"), ("Transfer-Encoding", "chunked"),
-        ] {
-            assert Http.post_with("http://pc/login", [json.clone(), Header { name: name.clone(), value: value.clone() }], b"c") is .None
-            assert Http.problem().starts_with("a header has a line break")
-            assert Http.get_with("http://pc/login", [Header { name: name.clone(), value: value.clone() }]) is .None
-        }
-        assert FakeHttpControl.posted() == [b"a".to_vec(), b"b".to_vec()] && FakeHttpControl.headers().starts_with("user-agent")
-        assert Http.get("http://pc/login") is .Some(_) && Http.problem() == ""
     }
 }
 
@@ -449,20 +422,25 @@ priv fn join_in_background() needs { Wifi } {
     Wifi.join(5u32)
 }
 
-test "Wifi and the built-in HTTP client use one connection" {
+test "Transfer follows Wifi through a pending join, leave and reconnect" {
     provide { FakeDevice } {
         assert !Wifi.online() && Wifi.address() == ""
-        FakeHttpControl.serve("http://pc/state", 200u32, b"ok")
         FakeWifiControl.answer_join(.Moving)
         join_in_background()
-        assert Wifi.joining() && !Wifi.online()
+        assert Wifi.joining() && !Wifi.online() && offline_dial()
+        assert FakeTransferControl.active() == 0u32 && !Transfer.wait()
         FakeWifiControl.answer_join(.Done)
-        assert Wifi.online() && !Wifi.joining()
-        assert Wifi.address() != ""
-        assert Http.get("http://pc/state") is .Some(_)
+        assert Wifi.online() && !Wifi.joining() && Wifi.address() != ""
+        let .Some(first) = Transfer.open_soon("pc", 9u32, 1u32) else { assert false; return }
+        assert Transfer.problem() == "" && Transfer.wait()
+        Transfer.close(move first)
         Wifi.leave()
-        assert !Wifi.online() && Http.get("http://pc/state") is .None
-        assert Wifi.connect(5u32) && Http.get("http://pc/state") is .Some(_)
+        assert !Wifi.online() && Wifi.address() == "" && offline_dial()
+        assert Wifi.connect(5u32)
+        let .Some(next) = Transfer.open_soon("pc", 9u32, 1u32) else { assert false; return }
+        assert Transfer.problem() == "" && Transfer.progress(next) is .Some(p) && p.state == .Done
+        Transfer.close(move next)
+        assert FakeTransferControl.active() == 0u32
     }
 }
 

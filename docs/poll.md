@@ -186,7 +186,6 @@ the returned descriptor retains its mode and watches. Success removes
 every watch and puts the stream into blocking mode for the worker.
 Leave the file alone until the job finishes. Read `nds.Transfer.problem()`
 immediately after a failed start or a `.Broken` or `.Full` progress report.
-`nds.Http` shares that diagnostic.
 
 After completion, either close the connection or detach it. Success
 returns a nonblocking `std.os.Fd`. Register it again if needed. Failure
@@ -214,5 +213,4 @@ Use `nds.Transfer.copied()` for the local copy.
 `nds.FakeDevice` simulates network jobs, incoming bytes and listener
 activity with `nds.FakeTransferControl`. Its wait is an immediate check.
 The fake returns the original value on both attach and detach; it never
-owns a real descriptor. A whole request through `nds.Http` uses no
-transfer slot and never signals `nds.Transfer.wait()`.
+owns a real descriptor.

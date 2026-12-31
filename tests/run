@@ -45,8 +45,26 @@ echo "== HTTP/1.1 over sockets"
 (cd "$root/examples/http" && "$tool" sync && blood pkg fetch && "$tool" test && "$tool" build)
 echo "== HTTPS with the Mbed TLS client"
 BLOOD_NDS_TOOL="$tool" "$root/examples/http/build-https"
+http_elf="$root/examples/http/build/game.elf"
+https_elf="$root/examples/http/build/https/build/game.elf"
+llvm-nm --defined-only "$http_elf" > "$tmp/http-names"
+llvm-nm --defined-only "$https_elf" > "$tmp/https-names"
+if grep -E ' (nds_http[^ ]*|tls_(open|send|receive|close))$' "$tmp/http-names" "$tmp/https-names" >&2; then
+    echo "unexpected native HTTP or socket TLS client" >&2; exit 1
+fi
+if grep -E ' (mbedtls_ssl_|nds_mbed_|nds_roots$)' "$tmp/http-names" >&2; then
+    echo "cleartext HTTP pulled TLS into the ROM" >&2; exit 1
+fi
+for name in nds_mbed_time nds_mbed_start mbedtls_ssl_tls13_handshake_client_step; do
+    grep -q " $name\$" "$tmp/https-names" || { echo "missing HTTPS symbol: $name" >&2; exit 1; }
+done
 echo "== HTTPS with a one-shot SNTP sample"
 BLOOD_NDS_TOOL="$tool" "$root/examples/http/build-sntp"
+llvm-nm --defined-only "$root/examples/http/build/sntp/build/game.elf" > "$tmp/sntp-names"
+if grep -E ' (nds_clock_seconds|nds_http[^ ]*|tls_(open|send|receive|close))$' "$tmp/sntp-names" >&2; then
+    echo "unexpected RTC or native HTTP dependency in the SNTP example" >&2; exit 1
+fi
+grep -q ' nds_mbed_time$' "$tmp/sntp-names"
 echo "== timer, with ui"; cd "$root/examples/timer"; "$tool" sync; blood pkg fetch; "$tool" test; "$tool" test --rom; "$tool" build; "$tool" emu run 8
 # Its Start button is green.
 color=$(magick build/emu/end.png -crop 1x1+30+330 +repage -format '%[fx:r<0.3&&g>0.5&&b<0.5]' info:)

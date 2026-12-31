@@ -80,7 +80,7 @@ typedef struct {
 
 // Mbed TLS 3.6.8 reads mbedtls_time() while building the X.509 path,
 // before its per-certificate callback. Scope the instant to one synchronous
-// step on this thread. Native HTTPS and other cothreads retain their clock.
+// step on this thread. Other cothreads retain their clock.
 static _Thread_local const time_t *handshake_time;
 
 time_t nds_mbed_time(time_t *out) {

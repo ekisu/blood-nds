@@ -88,6 +88,20 @@ test "official POST frames the text body and returns a redirect without followin
     }
 }
 
+test "a JSON POST sends the caller's User-Agent exactly once" {
+    provide { TestNetwork } {
+        let listener = listen()?
+        let wire = "POST /score HTTP/1.1\r\nHost: game.test:8080\r\nAccept: */*\r\nConnection: close\r\nUser-Agent: suite/1\r\nContent-Type: application/json\r\nContent-Length: 7\r\n\r\n{\"a\":7}"
+        let response = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"
+        provide { ReplyOnRead(move listener, wire, response, .Modify) } {
+            let req = http.ClientRequest.post("http://game.test:8080/score").with_json_body("{\"a\":7}").with_header("User-Agent", "suite/1")?
+            let reply = fetch_http(move req, true)?
+            assert reply.status == 200
+        }
+        closed()
+    }
+}
+
 test "official HTTP refuses TLS, malformed URLs, unknown names and private addresses" {
     provide { TestNetwork } {
         let tls = try fetch_http(http.ClientRequest.get("https://game.test/"), true)

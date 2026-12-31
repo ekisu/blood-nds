@@ -42,6 +42,15 @@ to your test server's `name:port` or `IPv4:port`, then rebuild. Wi-Fi gets
 heap leaves space for the official client in the DS memory map. For DSi-only mode,
 set `dsi = true` in `nds.toml` with the kit's DSWifi build available.
 
+## Migrating a game
+
+Remove the SDK's HTTP service and its fake from your layers. Declare the
+[dependencies](../examples/http/game/package.blood) and
+[grants](../examples/http/workspace.blood), then use Blood's request
+builders. Rebuild the CLI and run `blood-nds sync` before testing: the
+three HTTP emulator calls are gone, so later call numbers have changed.
+Rebuild the ARM9 Mbed TLS archive and headers together for HTTPS.
+
 ## GET and POST
 
 [ConsoleNetwork](../examples/http/game/official.blood) groups `nds.Sockets`,
@@ -147,8 +156,9 @@ in `http_demo` returns `http.ClientResponse` and fails with
 its own `std.sys.Clock` in place of `AssumeUtc`; the helper never selects
 a clock or TLS provider.
 
-`nds.Http` remains available for whole native requests. Both HTTPS paths
-require TLS 1.3. The Blood HTTPS example accepts DNS names only.
+The example accepts DNS names only and requires TLS 1.3. HTTP framing,
+request headers and errors belong to Blood. The ARM9 runtime supplies
+sockets, entropy, roots and the TLS record engine.
 
 [Host tests](../examples/http/game/official_tests.blood) check GET and POST
 bytes over simulated TCP, mixed DNS answers, redirects, limits and cleanup.
