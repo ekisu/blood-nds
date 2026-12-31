@@ -38,6 +38,21 @@ static void watch_wifi(void) {}
 static void keep_name_servers(void) {}
 static bool v6_only;
 static u32 Wifi_GetIP(void) { return !v6_only && (link || keeps_address); }
+typedef unsigned long long u64;
+struct in_addr { u32 s_addr; };
+#define INADDR_NONE 0xffffffffu
+static u32 ntohl(u32 v) {
+    return v >> 24 | (v >> 8 & 0xff00u) | (v << 8 & 0xff0000u) | v << 24;
+}
+static int reads;
+static bool disabled;
+static struct in_addr Wifi_GetIPInfo(struct in_addr *gw, struct in_addr *mask, struct in_addr *d1, struct in_addr *d2) {
+    reads++;
+    if (disabled) return (struct in_addr){INADDR_NONE};
+    gw->s_addr = d1->s_addr = d2->s_addr = 0;
+    mask->s_addr = 0xe0ffffffu;
+    return (struct in_addr){Wifi_GetIP() ? 0x210200c0u : 0};
+}
 static bool Wifi_GetIPv6(void *unused) { (void)unused; return v6_only && link; }
 static void Wifi_DisconnectAP(void) { trying_now = false; on_at = 0; if (link && !off_at) off_at = now_at + slow_off + 1; }
 static void Wifi_AutoConnect(void) { trying_now = true; tried_at = now_at; if (refuses_after < 0) on_at = now_at + joins_in; }
@@ -50,6 +65,7 @@ END
     sed -n '/^static bool online(void)/,/^\/\/ The same while the program goes on/p' "$root/sdk/runtime/arm9/net.c"
     echo 'static void stop_joining(void) {}'
     sed -n '/^void nds_net_leave(void) {/,/^}/p' "$root/sdk/runtime/arm9/net.c"
+    sed -n '/^u64 nds_net_ipv4(void) {/,/^}/p' "$root/sdk/runtime/arm9/net.c"
     cat <<'END'
 static int bad;
 static void check(const char *name, bool good) { printf("%s     %s\n", good ? "ok" : "FAILED", name); bad += !good; }
@@ -64,10 +80,14 @@ int main(void) {
     }
     refuses_after = -1; keeps_address = false; gone = false; link = 0;
     check("a network that is there is joined", join(20, NULL) && link && online());
+    check("one IPv4 read for the address and /27 mask", nds_net_ipv4() == 0xc0000221ffffffe0ULL && reads == 1);
+    disabled = true;
+    check("no IPv4 configuration when lwIP is disabled", !nds_net_ipv4());
+    disabled = false;
     for (slow_off = 0; slow_off < 1000; slow_off += 199) {
         int old = link;
         nds_net_leave();
-        bool off = !online();
+        bool off = !online() && !nds_net_ipv4();
         long start = now_at;
         u32 got = join(40, NULL);
         snprintf(name, sizeof(name), "left, and the old link stays for %d frames: a new one after %.1f s", slow_off, (now_at - start) / 60.0);
@@ -76,7 +96,7 @@ int main(void) {
     slow_off = 0;
     nds_net_leave();
     v6_only = true;
-    check("a network with an IPv6 address only", join(20, NULL) && !Wifi_GetIP() && online());
+    check("a network with an IPv6 address only", join(20, NULL) && !Wifi_GetIP() && online() && !nds_net_ipv4());
     nds_net_leave();
     check("leaving IPv6 invalidates the old address", !online());
     v6_only = false;

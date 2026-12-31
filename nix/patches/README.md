@@ -45,6 +45,11 @@ and its bundled lwIP. Review each group separately when updating:
 | ARM7 card and queues, `wifi_shared.h`, ARM9 `lwip/` | Buffer bursts, move packets with fewer copies and speed up checksums. The extra memory is budgeted for DSi builds. | Check simultaneous send and receive on a DSi; watch drops, memory use and throughput. |
 | lwIP `tcp.c`, `lwipopts.h`, `sys.c` | Adjust socket and queue limits, the TCP timer and retransmission delays so a short radio outage need not stall a game for seconds. | `tests/tcp all` compares the two clocks under simulated loss and delay. |
 
+The ARM9 runtime uses DSWifi's existing `Wifi_GetIPInfo` to read both IPv4
+address and subnet mask for `nds.Wifi.ipv4()`. No driver patch is needed.
+`tests/join` checks byte order, leaving a link, an IPv6-only link and
+the `INADDR_NONE` result when lwIP is disabled.
+
 [arm7.c](../../sdk/runtime/arm7/arm7.c) supplies the DSi core. The linker reserves 8 KiB
 for user interrupt handlers ([#15](https://github.com/ekisu/blood-nds/pull/15)).
 A streaming prototype used 2,064 bytes during WPA2 association; the SDK

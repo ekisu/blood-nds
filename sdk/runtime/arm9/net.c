@@ -144,7 +144,13 @@ void nds_net_leave(void) {
     gone = true; // DSWifi goes on for a moment, and that is not the next connection
     Wifi_DisconnectAP();
 }
-u32 nds_net_address(void) { return online() ? ntohl(Wifi_GetIP()) : 0; }
+u64 nds_net_ipv4(void) {
+    if (!online()) return 0;
+    struct in_addr gateway, mask = {0}, dns[2];
+    struct in_addr ip = Wifi_GetIPInfo(&gateway, &mask, &dns[0], &dns[1]);
+    if (!ip.s_addr || ip.s_addr == INADDR_NONE) return 0;
+    return ((u64)ntohl(ip.s_addr) << 32) | ntohl(mask.s_addr);
+}
 
 // Standard Blood sockets and transfers each own their descriptors.
 static bool sock_online(void) { return online(); }

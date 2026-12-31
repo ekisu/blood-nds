@@ -418,6 +418,28 @@ test "a fake copy takes its time" {
     }
 }
 
+test "IPv4 uses the first octet as the high byte and ignores masks without an address" {
+    assert wifi_ipv4(0x00000000ffffff00u64) is .None
+    let .Some(v4) = wifi_ipv4(0xc0000221ffffffe0u64) else { assert false; return }
+    assert v4.address.addr == 0xc0000221u32 && v4.mask.addr == 0xffffffe0u32
+    assert wifi_address(.Some(v4)) == "192.0.2.33"
+}
+
+test "Wifi IPv4 follows the connection" {
+    provide { FakeDevice } {
+        assert Wifi.ipv4() is .None
+        FakeWifiControl.answer_join(.Moving)
+        Wifi.join(5u32)
+        assert Wifi.ipv4() is .None
+        FakeWifiControl.answer_join(.Done)
+        let .Some(v4) = Wifi.ipv4() else { assert false; return }
+        assert v4.address.addr == 0xc0a80002u32 && v4.mask.addr == 0xffffff00u32
+        assert Wifi.address() == "192.168.0.2"
+        Wifi.leave()
+        assert Wifi.ipv4() is .None
+    }
+}
+
 priv fn join_in_background() needs { Wifi } {
     Wifi.join(5u32)
 }

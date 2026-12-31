@@ -500,6 +500,13 @@ pub enum Travel {
     Full
 }
 
+/// IPv4 configuration read together from one interface. For example,
+/// 192.168.0.2/24 has address.addr = 0xc0a80002 and mask.addr = 0xffffff00.
+pub struct WifiIpv4 {
+    address: std.sys.Ipv4Addr,
+    mask: std.sys.Ipv4Addr,
+}
+
 /// Join a network saved on the console. A DS supports open and WEP networks;
 /// a DSi also supports WPA2. The game can use the link with [[nds.Sockets]]
 /// or [[nds.Transfer]].
@@ -516,6 +523,8 @@ pub service Wifi {
     fn leave();
     /// The console's IPv4 address, or empty when offline or on an IPv6-only network.
     fn address() -> str;
+    /// The console's IPv4 address and subnet mask, or None when it has no IPv4 address.
+    fn ipv4() -> Option<WifiIpv4>;
 }
 
 /// A plain TCP stream owned by [[nds.Transfer]]. Close it or detach it on
