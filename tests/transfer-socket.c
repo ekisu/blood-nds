@@ -12,14 +12,9 @@ typedef uint32_t u32;
 static bool sock_online(void) { return true; }
 #include "sockets.h"
 
-// Only the transfer table is simulated. One slot makes exhaustion deterministic.
+// Simulate the worker state. One real transfer slot makes exhaustion deterministic.
 enum { CONNECTIONS = 1, MOVES = 1 };
-typedef struct { int fd; void *tls; u8 family; } Link;
-typedef struct { u32 state; } Moving;
-static struct { bool used; Link link; Moving moving; } links[CONNECTIONS + 1];
-static Link link_of(u32 c) {
-    return c == 1 && links[c].used ? links[c].link : (Link){.fd = -1};
-}
+typedef struct { u32 state; bool leave; } Moving;
 static const char *problem;
 #include "transfer_socket.h"
 
@@ -47,16 +42,16 @@ static void handoff(int family) {
     int q = nds_poll_open();
     assert(q > 0 && nds_poll_watch(q, fd, WATCH_READ, 0) == 0);
     assert(nds_net_attach(fd) == 1 && !sock_owned(fd));
-    assert(nds_sock_close(fd) == SOCK_INVALID);
+    assert(idle_fd(1) == fd && nds_sock_close(fd) == SOCK_INVALID);
     assert(nds_net_attach(sender) == 0 && sock_owned(sender));
     links[1].moving.state = MOVES;
     assert(nds_net_detach(1) < 0 && links[1].used && !strcmp(problem, "no idle TCP connection to detach"));
     links[1].moving.state = 0;
-    links[1].link.tls = &links[1];
+    links[1].moving.leave = true;
     assert(nds_net_detach(1) < 0 && links[1].used);
-    links[1].link.tls = NULL;
+    links[1].moving.leave = false;
     assert(nds_net_detach(1) == fd && sock_fds[fd].family == family && !*problem);
-    assert(nds_net_detach(1) < 0);
+    assert(idle_fd(1) < 0 && nds_net_detach(1) < 0);
     assert(nds_poll_watch(q, fd, WATCH_READ, 1) == WATCH_MISSING);
     char b;
     assert(recv(fd, &b, 1, 0) < 0 && (errno == EAGAIN || errno == EWOULDBLOCK));
@@ -71,6 +66,7 @@ static void handoff(int family) {
 }
 
 int main(void) {
+    assert(nds_net_detach(0) < 0 && nds_net_detach(CONNECTIONS + 1) < 0);
     int udp = nds_sock_open(4, 0);
     assert(udp >= 0 && nds_net_attach(udp) == 0 && nds_sock_close(udp) == 0);
     handoff(4);

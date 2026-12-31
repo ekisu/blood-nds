@@ -34,14 +34,6 @@ pub service FakeHttpControl {
     /// Header lines of the last request that went out, excluding the console's own.
     fn headers() -> str;
 }
-/// Simulated application bytes. The fake never opens a socket or runs a handshake.
-pub service FakeTlsControl {
-    fn arrive(connection: TlsConnection, data: [u8]);
-    fn sent(connection: TlsConnection) -> Vec<u8>;
-    fn hang_up(connection: TlsConnection);
-    /// Interrupt the stream without a TLS close notification.
-    fn cut(connection: TlsConnection);
-}
 pub service FakeTransferControl {
     fn arrive(connection: TransferConnection, data: [u8]);
     fn sent(connection: TransferConnection) -> Vec<u8>;
@@ -476,7 +468,7 @@ pub layer FakeCamera: Camera {
     fn close() {}
 }
 
-priv struct Wire { open: bool, secure: bool, waiting: Vec<u8>, sent: Vec<u8>, port: u32, ended: Option<Travel>, going: Option<Progress>, into: Option<(str, Place)>, pair: u32, left: Vec<u8> }
+priv struct Wire { open: bool, waiting: Vec<u8>, sent: Vec<u8>, port: u32, ended: Option<Travel>, going: Option<Progress>, into: Option<(str, Place)>, pair: u32, left: Vec<u8> }
 priv struct NetState { online: bool, pages: Map<str, Vec<u8>>, statuses: Map<str, u32>, posted: Vec<Vec<u8>>, headers: str, completed: bool, wires: Vec<Wire>, ports: Vec<u32>, calls: Travel, pace: u64, joins: Travel, joining: bool, problem: str }
 
 priv fn fake_page(mut s: NetState, url: str, headers: [Header]) -> Option<Reply> {
@@ -501,7 +493,7 @@ priv fn wire_at(s: NetState, connection: u32) -> Option<u64> {
 
 priv fn fake_wire(mut s: NetState) -> Option<u32> {
     if !s.online { return .None }
-    s.wires.push(Wire { open: true, secure: false, waiting: Vec.new(), sent: Vec.new(), port: 0u32, ended: .None, going: .None, into: .None, pair: 0u32, left: Vec.new() })
+    s.wires.push(Wire { open: true, waiting: Vec.new(), sent: Vec.new(), port: 0u32, ended: .None, going: .None, into: .None, pair: 0u32, left: Vec.new() })
     .Some(s.wires.len().to_u32())
 }
 // The program can open a connection to itself: two wires, each the other side of the other.
@@ -594,18 +586,6 @@ priv fn new_net() -> std.sync.Shared<std.sync.Mutex<NetState>> {
 priv fn fake_problem(state: std.sync.Shared<std.sync.Mutex<NetState>>) -> str {
     state.with_mutex<NetState, str>(|mut s: NetState| { s.problem.clone() })
 }
-priv fn fake_arrive(state: std.sync.Shared<std.sync.Mutex<NetState>>, id: u32, secure: bool, data: [u8]) {
-    state.with_mutex<NetState, ()>(|mut s: NetState| {
-        let .Some(i) = wire_at(s, id) else { return }
-        if s.wires[i].secure == secure && s.wires[i].ended is .None { for b in data { s.wires[i].waiting.push(b) } }
-    })
-}
-priv fn fake_sent(state: std.sync.Shared<std.sync.Mutex<NetState>>, id: u32, secure: bool) -> Vec<u8> {
-    state.with_mutex<NetState, Vec<u8>>(|mut s: NetState| {
-        let .Some(i) = wire_at(s, id) else { return Vec.new() }
-        if s.wires[i].secure == secure { s.wires[i].sent.clone() } else { Vec.new() }
-    })
-}
 
 pub layer FakeWifi: Wifi, FakeWifiControl, FakeLinks {
     let state: std.sync.Shared<std.sync.Mutex<NetState>> = new_net()
@@ -649,65 +629,6 @@ pub layer FakeHttp: Http, FakeHttpControl needs { FakeLinks } {
     fn headers() -> str { state.with_mutex<NetState, str>(|mut s: NetState| { s.headers.clone() }) }
 }
 
-/// Use with [[nds.FakeWifi]] or provide [[nds.FakeDevice]].
-pub layer FakeTls: Tls, FakeTlsControl needs { FakeLinks } {
-    let state: std.sync.Shared<std.sync.Mutex<NetState>> = fake_links()
-    fn open(host: str, port: u32) -> Option<TlsConnection> {
-        let _ = (host.len(), port)
-        let id = state.with_mutex<NetState, u32>(|mut s: NetState| {
-            s.problem = "not connected to Wi-Fi"
-            let .Some(n) = fake_wire(mut s) else { return 0u32 }
-            s.wires[n.to_u64() - 1].secure = true
-            s.problem = ""
-            n
-        })
-        if id == 0u32 { .None } else { .Some(TlsConnection { id }) }
-    }
-    fn problem() -> str { fake_problem(state) }
-    fn send(connection: TlsConnection, data: [u8]) -> bool {
-        let id = connection.id
-        state.with_mutex<NetState, bool>(|mut s: NetState| {
-            s.problem = "TLS connection closed"
-            let .Some(i) = wire_at(s, id) else { return false }
-            if !s.wires[i].secure || s.wires[i].ended is .Some(_) { return false }
-            fake_send(mut s, i, data)
-            s.problem = ""
-            true
-        })
-    }
-    fn receive(connection: TlsConnection) -> Option<Vec<u8>> {
-        let id = connection.id
-        state.with_mutex<NetState, Option<Vec<u8>>>(|mut s: NetState| {
-            s.problem = "no such TLS connection"
-            let .Some(i) = wire_at(s, id) else { return .None }
-            if !s.wires[i].secure { return .None }
-            s.problem = ""
-            let all = std.mem.replace(mut s.wires[i].waiting, Vec.new())
-            if all.is_empty() && s.wires[i].ended is .Some(how) {
-                if how == .Broken { s.problem = "TLS connection interrupted" }
-                return .None
-            }
-            .Some(all)
-        })
-    }
-    fn close(move connection: TlsConnection) {
-        let TlsConnection { id } = move connection
-        state.with_mutex<NetState, ()>(|mut s: NetState| {
-            if wire_at(s, id) is .Some(i) && s.wires[i].secure { s.wires[i].open = false }
-        })
-    }
-    fn peer(connection: TlsConnection) -> str {
-        let id = connection.id
-        state.with_mutex<NetState, str>(|mut s: NetState| {
-            if wire_at(s, id) is .Some(i) && s.wires[i].secure { "192.168.0.9" } else { "" }
-        })
-    }
-    fn arrive(connection: TlsConnection, data: [u8]) { fake_arrive(state, connection.id, true, data) }
-    fn sent(connection: TlsConnection) -> Vec<u8> { fake_sent(state, connection.id, true) }
-    fn hang_up(connection: TlsConnection) { let _ = other_side_closed(state, connection.id, .Done) }
-    fn cut(connection: TlsConnection) { let _ = other_side_closed(state, connection.id, .Broken) }
-}
-
 // Share the card, network and last diagnostic across the fake services.
 priv service FakeCard { fn card() -> std.sync.Shared<std.sync.Mutex<FilesState>>; }
 priv service FakeLinks { fn links() -> std.sync.Shared<std.sync.Mutex<NetState>>; }
@@ -720,7 +641,6 @@ priv fn can_transfer(state: std.sync.Shared<std.sync.Mutex<NetState>>, connectio
         s.problem = "no such connection, or it is busy"
         let .Some(i) = wire_at(s, connection) else { return false }
         if s.wires[i].going is .Some(p) && p.state == .Moving { return false }
-        if s.wires[i].secure { s.problem = "files do not travel through TLS"; return false }
         s.problem = "cannot open the file"
         true
     })
@@ -829,7 +749,6 @@ pub layer FakeTransfer: Transfer, FakeTransferControl needs { FakeCard, FakeLink
         let TransferConnection { id } = move connection
         let other = state.with_mutex<NetState, u32>(|mut s: NetState| {
             let .Some(i) = wire_at(s, id) else { return 0u32 }
-            if s.wires[i].secure { return 0u32 }
             s.wires[i].open = false
             s.wires[i].pair
         })
@@ -847,14 +766,26 @@ pub layer FakeTransfer: Transfer, FakeTransferControl needs { FakeCard, FakeLink
             false
         })
     }
-    fn arrive(connection: TransferConnection, data: [u8]) { fake_arrive(state, connection.id, false, data) }
-    fn sent(connection: TransferConnection) -> Vec<u8> { fake_sent(state, connection.id, false) }
+    fn arrive(connection: TransferConnection, data: [u8]) {
+        let id = connection.id
+        state.with_mutex<NetState, ()>(|mut s: NetState| {
+            let .Some(i) = wire_at(s, id) else { return }
+            if s.wires[i].ended is .None { for b in data { s.wires[i].waiting.push(b) } }
+        })
+    }
+    fn sent(connection: TransferConnection) -> Vec<u8> {
+        let id = connection.id
+        state.with_mutex<NetState, Vec<u8>>(|mut s: NetState| {
+            let .Some(i) = wire_at(s, id) else { return Vec.new() }
+            s.wires[i].sent.clone()
+        })
+    }
     fn hang_up(connection: TransferConnection) { end_wire(state, connection.id, .Done) }
     fn cut(connection: TransferConnection) { end_wire(state, connection.id, .Broken) }
     fn active() -> u32 {
         state.with_mutex<NetState, u32>(|mut s: NetState| {
             let n = 0u32
-            for wire in s.wires { if wire.open && !wire.secure { n += 1u32 } }
+            for wire in s.wires { if wire.open { n += 1u32 } }
             n
         })
     }
@@ -956,4 +887,4 @@ pub layer FakeMemory: Memory {
 }
 
 /// Everything beyond [[nds.Fake]].
-pub layer FakeDevice = { FakeCanvas, FakePixels, FakeSurface, FakeFiles, FakeMachine, FakeMemory, FakeStream, FakeMic, FakeCamera, FakeWifi, FakeHttp, FakeTls, FakeTransfer }
+pub layer FakeDevice = { FakeCanvas, FakePixels, FakeSurface, FakeFiles, FakeMachine, FakeMemory, FakeStream, FakeMic, FakeCamera, FakeWifi, FakeHttp, FakeTransfer }
