@@ -1,0 +1,70 @@
+namespace http_demo
+
+const MAX_HEAD: u64 = 2048
+const MAX_BODY: u64 = 4096
+// Leave room for chunk sizes and trailers, but cap those bytes too.
+const MAX_WIRE: u64 = 8192
+
+struct Exchange {
+    sent: u64 = 0,
+    rx: std.bytes.Bytes,
+    scan: u64 = 0,
+    head: Option<http.ReplyHeadSpan> = .None,
+}
+
+fn Exchange.new() -> Exchange { Exchange { rx: std.bytes.Bytes.with_capacity(MAX_WIRE + 1) } }
+
+// One non-blocking operation per frame. recv_upto appends; a short write
+// resumes at sent. WouldBlock is neither an empty response nor EOF.
+fn Exchange.step(mut x: Exchange, fd: std.os.Fd, tx: std.bytes.Bytes) -> Option<http.Reply>
+    needs { std.sys.Net } fails { std.sys.IoError, http.BadReply, http.BodyTooLarge } {
+    if x.sent < tx.len() {
+        let n = std.sys.Net.send_from(fd, tx, x.sent) catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => return .None,
+            e => fail e,
+        }
+        if n == 0 { fail std.sys.io_of(std.os.EPIPE, "") }
+        x.sent += n
+        return .None
+    }
+    // One extra byte distinguishes EOF at the wire limit from overflow.
+    let room = MAX_WIRE + 1 - x.rx.len()
+    let n = std.sys.Net.recv_upto(fd, mut x.rx, if room < 512 { room } else { 512 }) catch {
+        std.sys.IoError { kind: .WouldBlock, .. } => return .None,
+        e => fail e,
+    }
+    x.reply(n == 0)?
+}
+
+// This GET asks the peer to close. A sized or empty reply can finish sooner.
+// Never pass a prefix of a close-delimited body to the whole-reply parser.
+fn Exchange.reply(mut x: Exchange, eof: bool) -> Option<http.Reply> fails { http.BadReply, http.BodyTooLarge } {
+    let rx = x.rx.view_of()
+    if rx.len > MAX_WIRE { fail http.BadReply { at: MAX_WIRE } }
+    if x.head is .None {
+        let end = http.scan_head(rx, mut x.scan) ?? {
+            if eof || rx.len >= MAX_HEAD { fail http.BadReply { at: rx.len } }
+            return .None
+        }
+        if end > MAX_HEAD { fail http.BadReply { at: end } }
+        let head = http.parse_reply_head_span(rx, false)?
+        if head.status < 200 { fail http.BadReply { at: 9 } }
+        x.head = .Some(head)
+    }
+    let .Some(head) = x.head else { fail http.BadReply { at: 0 } }
+    let size = rx.len - head.body_start
+    let ready = match head.framing {
+        .Empty => true,
+        .Sized { len } => {
+            if len > MAX_BODY { fail http.BodyTooLarge { len, max: MAX_BODY } }
+            size >= len
+        },
+        .UntilClose => {
+            if size > MAX_BODY { fail http.BodyTooLarge { len: size, max: MAX_BODY } }
+            eof
+        },
+        .Chunked => eof,
+    }
+    if ready || eof { return .Some(http.parse_reply_bounded(rx, false, MAX_BODY)?) }
+    .None
+}

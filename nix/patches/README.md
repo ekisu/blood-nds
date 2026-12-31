@@ -65,7 +65,7 @@ peak use on hardware before reducing it. The BIOS System stack is a
 - [device.c](../../sdk/runtime/arm9/device.c) wraps `fatInitLookupCache` outside the lab
   program. If NitroFS builds an incomplete lookup table for a fragmented ROM,
   reopen without the table. Check reads near the end of a fragmented ROM.
-- [mbedtls.nix](../mbedtls.nix) builds the optional ARM9 HTTPS client with
+- [mbedtls.nix](../mbedtls.nix) builds the optional ARM9 TLS 1.3 client with
   [console settings](../mbedtls_nds.h) and [packed trust roots](../roots.pl).
   The [TLS 1.3 profile](../tls13.h) also excludes TLS 1.2 key derivations.
   The build checks the ARM9 archive for the client handshake and verifies
@@ -78,8 +78,10 @@ peak use on hardware before reducing it. The BIOS System stack is a
   and `MBEDTLS_NO_PLATFORM_ENTROPY` in sync with `mbedtls_hardware_poll`;
   check `tests/random` before Wi-Fi initialization, `tests/roots.c`, the
   emulated store and verified HTTPS on a DSi when updating the library.
-  The optional [memory transport](../../sdk/runtime/arm9/mbed.c) uses
-  the same library. Run [the provider tests](../../docs/tls-provider.md)
+  [mbed.c](../../sdk/runtime/arm9/mbed.c) exchanges TLS records in memory.
+  Blood owns the sockets and HTTP framing. The game supplies its trust
+  store to `tls.Tls`. `tests/run` checks the symbols in both
+  [HTTP examples](../../docs/http.md). Run the [provider tests](../../docs/tls-provider.md)
   when changing the TLS version, signature schemes or buffer limits.
 
 ## libnds

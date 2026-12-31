@@ -1,0 +1,179 @@
+namespace http_demo
+
+priv layer TestNetwork = {
+    std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv,
+    std.sim.SimRandom, std.sys.TlsRoots.Empty, std.sys.Dns.Memory
+}
+
+// The reactor can register directly for reads. ClientFetch switches from
+// writing to reading with modify. Both use the same simulated peer.
+priv fn reply_on_read(listener: std.os.Fd, expected: str, response: str, interest: std.sys.Interest)
+    needs { std.sys.Net } fails { std.sys.IoError } {
+    if interest != std.sys.Interest.of(.Readable) { return }
+    let peer = std.sys.Net.accept(listener)?
+    defer std.sys.Net.close_quiet(move peer)
+    let wire = std.bytes.Bytes.new()
+    while wire.len() < expected.len {
+        assert std.sys.Net.recv_upto(peer, mut wire, 512)? > 0
+    }
+    assert wire.view_of() == std.bytes.of_str(expected)
+    std.sys.Net.send(peer, std.bytes.of_str(response))?
+}
+
+@derive(Copy)
+priv enum ReadEvent { Register, Modify }
+
+priv layer ReplyOnRead(move listener: std.os.Fd, expected: str, response: str, event: ReadEvent): std.sys.Poll
+    needs { std.sys.Poll, std.sys.Net } {
+    defer std.sys.Net.close_quiet(move listener)
+
+    fn open() -> std.sys.Poller fails { std.sys.IoError } { std.sys.Poll.open()? }
+    fn register(mut p: std.sys.Poller, fd: i32, token: std.sys.Token, interest: std.sys.Interest)
+        fails { std.sys.IoError } {
+        std.sys.Poll.register(mut p, fd, token, interest)?
+        if event is .Register { reply_on_read(listener, expected, response, interest)? }
+    }
+    fn modify(mut p: std.sys.Poller, fd: i32, token: std.sys.Token, interest: std.sys.Interest)
+        fails { std.sys.IoError } {
+        std.sys.Poll.modify(mut p, fd, token, interest)?
+        if event is .Modify { reply_on_read(listener, expected, response, interest)? }
+    }
+    fn deregister(mut p: std.sys.Poller, fd: i32) fails { std.sys.IoError } {
+        std.sys.Poll.deregister(mut p, fd)?
+    }
+    fn wait(mut p: std.sys.Poller, mut out: Vec<std.sys.PollEvent>, timeout_ns: Option<u64>)
+        -> u64 fails { std.sys.IoError } {
+        std.sys.Poll.wait(mut p, mut out, timeout_ns)?
+    }
+    fn close(mut p: std.sys.Poller) fails { std.sys.IoError } { std.sys.Poll.close(mut p)? }
+    fn batch_capacity() -> u64 { std.sys.Poll.batch_capacity() }
+}
+
+priv fn listen() -> std.os.Fd needs { std.sys.Net, std.sys.DnsTable } fails { std.sys.IoError } {
+    std.sys.DnsTable.set("game.test", ["127.0.0.1"])
+    std.sys.Net.listen(std.sys.SocketAddr.localhost(8080u16), std.sys.ListenOptions {})?
+}
+
+priv fn closed() needs { std.sim.NetCtrl } {
+    assert std.sim.NetCtrl.open_socket_count() == 0
+    assert std.sim.NetCtrl.live_pollers().len() == 0
+}
+
+test "official GET keeps the DNS name, port, query and custom header on the wire" {
+    provide { TestNetwork } {
+        let listener = listen()?
+        let wire = "GET /scores?n=1 HTTP/1.1\r\nHost: game.test:8080\r\nUser-Agent: blood\r\nAccept: */*\r\nConnection: close\r\nX-Game: ds\r\n\r\n"
+        let response = "HTTP/1.1 200 OK\r\nX-Score: one\r\nTransfer-Encoding: chunked\r\n\r\n2\r\n42\r\n0\r\n\r\n"
+        provide { ReplyOnRead(move listener, wire, response, .Modify) } {
+            let req = http.ClientRequest.get("http://game.test:8080/scores?n=1").with_header("X-Game", "ds")?
+            let reply = fetch_http(move req, true)?
+            assert reply.status == 200 && reply.headers.get("x-score") == .Some("one")
+            assert reply.body.view_of() == b"42"
+        }
+        closed()
+    }
+}
+
+test "official POST frames the text body and returns a redirect without following it" {
+    provide { TestNetwork } {
+        let listener = listen()?
+        let wire = "POST /score HTTP/1.1\r\nHost: game.test:8080\r\nUser-Agent: blood\r\nAccept: */*\r\nConnection: close\r\nX-Game: ds\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 2\r\n\r\n42"
+        let response = "HTTP/1.1 303 See Other\r\nLocation: https://game.test/\r\nContent-Length: 0\r\n\r\n"
+        provide { ReplyOnRead(move listener, wire, response, .Modify) } {
+            let req = http.ClientRequest.post("http://game.test:8080/score").with_text_body("42").with_header("X-Game", "ds")?
+            let reply = fetch_http(move req, true)?
+            assert reply.status == 303 && reply.headers.get("location") == .Some("https://game.test/")
+        }
+        closed()
+    }
+}
+
+test "a JSON POST sends the caller's User-Agent exactly once" {
+    provide { TestNetwork } {
+        let listener = listen()?
+        let wire = "POST /score HTTP/1.1\r\nHost: game.test:8080\r\nAccept: */*\r\nConnection: close\r\nUser-Agent: suite/1\r\nContent-Type: application/json\r\nContent-Length: 7\r\n\r\n{\"a\":7}"
+        let response = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"
+        provide { ReplyOnRead(move listener, wire, response, .Modify) } {
+            let req = http.ClientRequest.post("http://game.test:8080/score").with_json_body("{\"a\":7}").with_header("User-Agent", "suite/1")?
+            let reply = fetch_http(move req, true)?
+            assert reply.status == 200
+        }
+        closed()
+    }
+}
+
+test "official HTTP refuses TLS, malformed URLs, unknown names and private addresses" {
+    provide { TestNetwork } {
+        let tls = try fetch_http(http.ClientRequest.get("https://game.test/"), true)
+        assert tls is .Err(.Request { kind: .Tls { kind: .Disabled, .. }, .. })
+        let bad = try fetch_http(http.ClientRequest.get("bad"), true)
+        assert bad is .Err(.Request { kind: .InvalidUrl { .. }, .. })
+        let missing = try fetch_http(http.ClientRequest.get("http://game.test/"), false)
+        assert missing is .Err(.Request { kind: .Dns { host: "game.test", .. }, .. })
+        std.sys.DnsTable.set("game.test", ["93.184.216.34", "127.0.0.1"])
+        let mixed = try fetch_http(http.ClientRequest.get("http://game.test/"), false)
+        assert mixed is .Err(.Request { kind: .PrivateAddress { addr: "127.0.0.1", .. }, .. })
+        let invalid = try http.ClientRequest.get("http://game.test/").with_header("X-Game", "a\r\nb")
+        assert invalid is .Err(_)
+        closed()
+    }
+}
+
+test "official HTTP enforces the smaller of the application and request body limits" {
+    provide { TestNetwork } {
+        for limit in [2u64, MAX_BODY] {
+            let listener = listen()?
+            let wire = "GET / HTTP/1.1\r\nHost: 127.0.0.1:8080\r\nUser-Agent: blood\r\nAccept: */*\r\nConnection: close\r\n\r\n"
+            let response = "HTTP/1.1 200 OK\r\nContent-Length: ${limit + 1}\r\n\r\n"
+            provide { ReplyOnRead(move listener, wire, response, .Modify) } {
+                let cap = if limit == MAX_BODY { limit + 1 } else { limit }
+                let req = http.ClientRequest.get("http://127.0.0.1:8080/").with_max_response_bytes(cap)
+                let result = try fetch_http(move req, true)
+                assert result is .Err(.Response { kind: .BodyTooLarge { max, .. }, .. }) && max == limit
+            }
+            closed()
+        }
+    }
+}
+
+// A cleartext request must work without consulting the console calendar.
+priv layer NoCalendar: std.sys.Clock needs { std.sys.Clock } {
+    fn now() -> u64 { std.sys.Clock.now() }
+    fn sleep(d: std.time.Duration) { std.sys.Clock.sleep(d) }
+    fn wall() -> std.time.Timestamp { assert false; std.sys.Clock.wall() }
+    fn zone_offset(t: std.time.Timestamp) -> i64 fails { std.sys.IoError } {
+        assert false
+        std.sys.Clock.zone_offset(t)?
+    }
+}
+
+test "official HTTP times out without reading the calendar and releases the poller" {
+    provide { TestNetwork, NoCalendar } {
+        let listener = listen()?
+        let req = http.ClientRequest.get("http://game.test:8080/").with_timeout(http.ClientTimeout { headers_ms: 7 })
+        let result = try fetch_http(move req, true)
+        assert result is .Err(.Request { kind: .Timeout { phase: .Header }, .. })
+        assert std.sys.Clock.now() == 7000000u64
+        let accepted = try std.sys.Net.accept(listener)
+        std.sys.Net.close_quiet(move listener)
+        std.sys.Net.close_quiet(move accepted?)
+        closed()
+    }
+}
+
+test "official client caps disabled deadlines, preserves tighter limits and rejects framing overrides" {
+    let req = http.ClientRequest.get("http://game.test/").with_timeout(http.ClientTimeout {
+        connect_ms: 0, headers_ms: 9000, idle_ms: 17, total_ms: 0,
+    })
+    let limited = bounded(move req)
+    assert limited.timeout == http.ClientTimeout { connect_ms: 3000, headers_ms: 5000, idle_ms: 17, total_ms: 10000 }
+    assert limited.max_response_bytes == MAX_BODY
+    provide { TestNetwork } {
+        for name in ["Host", "Content-Length", "Transfer-Encoding"] {
+            let override = http.ClientRequest.post("http://game.test/").with_header(name, "1")?
+            let result = try fetch_http(move override, false)
+            assert result is .Err(.Request { kind: .InvalidUrl { .. }, .. })
+        }
+        closed()
+    }
+}

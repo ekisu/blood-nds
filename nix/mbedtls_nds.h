@@ -24,6 +24,4 @@
 #define MBEDTLS_PLATFORM_MS_TIME_ALT
 #define MBEDTLS_PLATFORM_GMTIME_R_ALT
 
-// Roots are looked up one at a time instead of all living in memory.
-#define MBEDTLS_X509_TRUSTED_CERTIFICATE_CALLBACK
 #define MBEDTLS_SSL_OUT_CONTENT_LEN 4096

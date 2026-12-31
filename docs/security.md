@@ -33,9 +33,9 @@ provide { nds.TlsRoots } {
 }
 ```
 
-`nds.TlsRoots` reads the same `roots.bin` that Mbed TLS uses to find
-issuers. The build packs the trusted CA list with `nix/roots.pl`. Each
-record has a size, subject offset and length, DER, and padding. The final
+`nds.TlsRoots` reads `roots.bin` from the ROM. The build packs the
+trusted CA list with `nix/roots.pl`. Each record has a size, subject
+offset and length, DER, and padding. The final
 zero size needs no subject fields. The linker supplies the end of the blob
 independently of the size fields. Malformed records fail with `Invalid`;
 a missing or empty store fails with `NotFound`. Nothing falls back to host
@@ -43,8 +43,7 @@ trust, user files or an unverified connection.
 
 The result is `RootSource.Der` sorted by DER bytes. The shipped list is
 already a CA bundle, with no separate OS deny list. Loading it materializes
-every certificate on the heap. The native client continues to look up just
-the candidates for the current issuer. Loading roots does not verify a peer,
+every certificate on the heap. Loading roots does not verify a peer,
 supply UTC or select the TLS engine used by an HTTP library.
 
 Rebuild the CLI, synced SDK and emulator together when changing these
