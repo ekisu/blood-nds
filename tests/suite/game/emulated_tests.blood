@@ -122,10 +122,42 @@ test "a sheet much wider than the screen pastes its cut" {
     }
 }
 
+test "std.sys.Fs reads the emulated ROM and card with typed errors" {
+    provide { nds.Console.Emulated, nds.Fs } {
+        let rom = "nitro:/words/hello.txt"
+        assert std.sys.Fs.read_text(rom)? == "from the ROM\n"
+        assert std.sys.Fs.read_regular_bounded(rom, 13)?.view_of() == b"from the ROM\n"
+        assert (try std.sys.Fs.read_regular_bounded(rom, 12)) is .Err(e) && e.kind == .Invalid
+        assert (try std.sys.Fs.read("/absent")) is .Err(e) && e.kind == .NotFound
+        assert (try std.sys.Fs.read("nitro:/words/hello.txt\0tail")) is .Err(e) && e.kind == .Invalid
+        assert nds.Files.write("/empty", b"")
+        assert std.sys.Fs.read_regular_bounded("/empty", 0)?.is_empty()
+        assert nds.Files.write("/reader", b"abcdef")
+        let unsupported = std.sys.io_of(std.os.ENOTSUP, "").kind
+        assert (try std.sys.Fs.write_atomic("/reader", b"changed")) is .Err(e) && e.kind == unsupported
+        assert std.sys.Fs.read("/reader")? == b"abcdef"
+        let path = std.path.OsPath.from_str("/reader")
+        let buf = std.bytes.Bytes.new()
+        std.sys.Fs.read_into_os(path, mut buf)?
+        let fd = std.sys.Fs.open_mode_os(path, .Read, 0u32)?
+        defer std.sys.Fs.close_quiet(move fd)
+        assert (try std.sys.Fs.lock(fd, .ExclusiveNonBlocking)) is .Err(e) && e.kind == unsupported
+        assert std.sys.Fs.native_fd(fd) is .None
+        assert std.sys.Fs.stat_fd(fd)?.file_id() is .None
+        assert std.sys.Fs.read_some_max(fd, mut buf, 0)? == 0
+        assert std.sys.Fs.read_some_max(fd, mut buf, 2)? == 2
+        assert std.sys.Fs.read_at(fd, 4, 10, mut buf)? == 2
+        assert (try std.sys.Fs.read_exact_at(fd, 5, 2)) is .Err(e) && e.kind == .UnexpectedEof
+        assert std.sys.Fs.read_some(fd, mut buf)? == 4
+        assert std.sys.Fs.read_some(fd, mut buf)? == 0
+        assert buf.view_of() == b"abcdefabefcdef"
+    }
+}
+
 /// The table of a file's parts holds 511. The card has clusters of 32 KB at most, so taking turns with
 /// another file leaves this one with a part for each turn.
 test "a file in more parts than its table holds stays readable" {
-    provide { nds.Console.Emulated } {
+    provide { nds.Console.Emulated, nds.Fs } {
         let part: Vec<u8> = Vec.filled<u8>(32768, 0u8)
         for i in 0u32..520u32 {
             part[0] = i.to_u8()
@@ -139,6 +171,14 @@ test "a file in more parts than its table holds stays readable" {
             assert two == [i.to_u8(), (i >> 8u32).to_u8()]
         }
         nds.Files.close(move f)
+        let fd = std.sys.Fs.open("/parts", .Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        // Cross the reply limit and end two bytes into the final cluster.
+        let tail = std.sys.Fs.read_exact_at(fd, 511 * 32768, 262146)?
+        for k in 0u64..9u64 {
+            assert std.bytes.load_u16_le(tail, k * 32768).to_u64() == 511 + k
+        }
+        assert std.sys.Fs.read_exact_at(fd, 0, 2)? == b"\0\0"
     }
 }
 

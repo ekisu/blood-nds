@@ -1,0 +1,41 @@
+/// The game runs entirely on ARM9, including the std.sys.Fs calls.
+namespace reader
+
+pub extern service Readers { fn check(id: i32, expired: i32) -> i32 = "reader_check"; }
+
+priv fn check(path: str) -> bool needs { std.sys.Fs, Readers } fails { std.sys.IoError } {
+    if std.sys.Fs.read_regular_bounded(path, 9)?.view_of() != b"ABCDEFGH\n" { return false }
+    let short = try std.sys.Fs.read_regular_bounded(path, 8)
+    if !(short is .Err(e) && e.kind == .Invalid) { return false }
+    let old = std.sys.Fs.open(path, .Read)?
+    let expired = old.borrow().raw_fd()
+    std.sys.Fs.close(move old)?
+    let fd = std.sys.Fs.open(path, .Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let raw = fd.borrow().raw_fd()
+    if raw == expired || std.sys.Fs.native_fd(fd) is .Some(_) { return false }
+    let buf = std.bytes.Bytes.new()
+    if std.sys.Fs.read_some_max(fd, mut buf, 2)? != 2 || buf.view_of() != b"AB" { return false }
+    if Readers.check(raw, expired) != 0i32 { return false }
+    if std.sys.Fs.read_exact_at(fd, 5, 3)? != b"FGH" { return false }
+    if std.sys.Fs.read_some(fd, mut buf)? != 7 || buf.view_of() != b"ABCDEFGH\n" { return false }
+    if std.sys.Fs.read_at(fd, 4294967296, 2, mut buf)? != 0 { return false }
+    if (try std.sys.Fs.read_exact_at(fd, 8, 2)) is .Err(e) { return e.kind == .UnexpectedEof }
+    false
+}
+
+pub fn main() -> u8 {
+    provide { nds.Console, nds.Fs, Readers } {
+        let rom = check("nitro:/sample.txt") ?? false
+        // This fixture creates its own file on a disposable emulator card.
+        let path = "/nds-fs-reader-test.txt"
+        let created = nds.Files.size(path) is .None && nds.Files.write(path, b"ABCDEFGH\n")
+        let card = created && (check(path) ?? false)
+        if created { let _ = nds.Files.remove(path) }
+        nds.Text.print(2u32, 1u32, "NitroFS: $rom")
+        nds.Text.print(3u32, 1u32, "Card: $card")
+        nds.Log.line("reader NitroFS=$rom card=$card")
+        for _ in 0..30 { let _ = nds.Frame.next() }
+        if rom && card { 0u8 } else { 1u8 }
+    }
+}

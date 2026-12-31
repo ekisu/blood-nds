@@ -70,7 +70,8 @@ static uint64_t finish(void *list, size_t bytes) {
 // For calls that answer how much of the list they filled: the rest of it stays as it was.
 static uint64_t finish_filled(void *list, size_t count, size_t each) {
     send_calls();
-    size_t filled = calls->answer < count ? calls->answer : count;
+    // Signed failures from nds_fs_read arrive sign-extended in the unsigned answer.
+    size_t filled = calls->answer <= count ? calls->answer : 0;
     if (filled) memcpy(list, calls->out, filled * each);
     return calls->answer;
 }

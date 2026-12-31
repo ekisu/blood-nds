@@ -66,7 +66,7 @@ priv fn call(mut code: Calls, id: u64, name: str, takes: str, gives: str) fails 
         }
     }
     let result = c_type(gives)?
-    let wait = if name == "nds_file_at" || name == "nds_file_pixels" {
+    let wait = if name == "nds_file_at" || name == "nds_file_pixels" || name == "nds_fs_read" {
         "finish_filled(a_$fills, r_$fills, sizeof *a_$fills)"
     } else if fills != "" { "finish(a_$fills, r_$fills * sizeof *a_$fills)" } else { "finish(NULL, 0)" }
     let signature = if name == "nds_canvas_paste" { "static $result send_$name" } else { "$result $name" }
@@ -92,7 +92,7 @@ priv fn bindings(source: str, service: str) -> str fails { nds_host.Error } {
 pub fn calls(source: str) -> Calls fails { nds_host.Error } {
     // Append services in protocol order so existing call numbers stay stable.
     let all = bindings(source, "Shim")?
-    for service in ["SocketShim", "ClockShim", "RandomShim", "RootShim", "DnsShim", "PollShim", "SocketInfoShim"] {
+    for service in ["SocketShim", "ClockShim", "RandomShim", "RootShim", "DnsShim", "PollShim", "SocketInfoShim", "FileShim"] {
         all.push("\n")
         all.push(bindings(source, service)?)
     }

@@ -1,0 +1,5 @@
+name = "reader"
+title = "Blood reader"
+entry = "reader.main"
+heap_kb = 1024
+dsi = true

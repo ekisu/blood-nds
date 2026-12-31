@@ -527,3 +527,11 @@ priv shareable extern service PollShim {
 priv extern service SocketInfoShim {
     fn sock_peer(fd: i32, mut out: [u8]) -> i32 = "nds_sock_peer";
 }
+
+// A separate shareable boundary for std.sys.Fs. Keep the original console local.
+priv shareable extern service FileShim {
+    fn fs_open(path: [u8]) -> i32 = "nds_fs_open";
+    fn fs_size(id: i32) -> i32 = "nds_fs_size";
+    fn fs_read(id: i32, at: i32, mut out: [u8]) -> i32 = "nds_fs_read";
+    fn fs_close(id: i32) -> i32 = "nds_fs_close";
+}
