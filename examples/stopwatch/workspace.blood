@@ -1,0 +1,4 @@
+Workspace {
+    members: ["game", ".nds/nds", ".nds/assets"]
+    toolchain: "0.0.26"
+}

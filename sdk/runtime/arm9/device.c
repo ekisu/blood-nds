@@ -13,6 +13,7 @@
 #include <unistd.h>
 
 #include "runtime.h"
+#include "counter.h"
 
 // ---- files ----
 
@@ -382,7 +383,22 @@ void nds_time(u32 *out, u32 room) {
     u32 v[7] = {t.tm_year + 1900, t.tm_mon + 1, t.tm_mday, t.tm_hour, t.tm_min, t.tm_sec, t.tm_wday};
     memcpy(out, v, sizeof(v));
 }
-u64 nds_micros(void) { return systemCounterGetTicks() * 64000000 / BUS_CLOCK; }
+u64 nds_micros(void) { return counter_micros(systemCounterGetTicks()); }
+
+// ClockShim shares only read-only clock sources. libnds snapshots its 64-bit
+// counter with interrupts masked and usleep waits on the calling cothread.
+u64 nds_clock_micros_after(u32 wait_us) {
+    if (wait_us) {
+        alive();
+        usleep(wait_us < 2 ? 2 : wait_us); // one microsecond would truncate to zero ticks
+    }
+    return nds_micros();
+}
+
+u32 nds_clock_seconds(void) {
+    time_t now = time(NULL); // the same RTC as nds_time, without a zone conversion
+    return (u64)now <= UINT32_MAX ? (u32)now : 0;
+}
 
 // ---- the console ----
 

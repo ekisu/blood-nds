@@ -66,15 +66,17 @@ priv fn foreign(root: str, paths: Vec<str>) -> Option<Set<str>> needs { std.sys.
     .Some(bindings)
 }
 
-/// Blood lists implementations of std.sys.Net under its default provider,
-/// Net.Live. These SDK declarations do not call the host. Keep every test
-/// in that caller graph subject to the normal host-read check.
-priv fn socket_declaration(target: str, caller: std.json.DocNode) -> bool {
-    if target != "std.sys.Net.Live" { return false }
+/// Blood lists SDK implementations under the service's default Live provider.
+/// Only the declarations below are known to be host-independent. Tests in
+/// the same caller graph still go through the normal host-read check.
+priv fn console_declaration(target: str, caller: std.json.DocNode) -> bool {
     let name = string(caller, "name")
     let file = string(caller, "file")
     let kind = string(caller, "kind")
-    if file != ".nds/nds/sockets.blood" { return false }
+    if target == "std.sys.Clock.Live" && file == ".nds/nds/system_clock.blood" {
+        return kind == "layer" && name == "nds.Clock.AssumeUtc"
+    }
+    if target != "std.sys.Net.Live" || file != ".nds/nds/sockets.blood" { return false }
     (kind == "layer" && name == "nds.ConsoleSockets") || (kind == "bundle" && name == "nds.Sockets")
 }
 
@@ -108,7 +110,7 @@ fn callers(doc: std.json.Doc, targets: Vec<str>, bindings: Set<str>, all: Map<st
             } else if !file.starts_with("std/") || count(caller, "line") != .Some(0) {
                 // The source walk cannot rule out implicit calls through an impl.
                 // A layer may provide a game's own C service just in a ROM.
-                if socket_declaration(target, caller) { continue }
+                if console_declaration(target, caller) { continue }
                 if bindings.contains(target) && kind == "layer" { continue }
                 if target == CONSOLE || kind != "fn" { return .None }
             }

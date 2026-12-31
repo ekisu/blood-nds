@@ -503,3 +503,10 @@ pub layer Console = {
     Shim, HardwareVideo, HardwareLayer, HardwareCanvas, HardwarePixels, HardwareSurface, HardwareSpace, HardwareSound, HardwareStream,
     HardwareMic, HardwareSave, HardwareFiles, HardwareMachine, HardwareMemory, HardwareCamera, HardwareWifi, HardwareNet, HardwareTransfer
 }
+
+// Only these two operations cross the shareable clock boundary. A zero wait
+// samples the counter; a nonzero wait also needs a synchronous emulator reply.
+priv shareable extern service ClockShim {
+    fn micros_after(wait_us: u32) -> u64 = "nds_clock_micros_after";
+    fn rtc_seconds() -> u32 = "nds_clock_seconds";
+}

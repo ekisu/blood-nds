@@ -1,0 +1,53 @@
+namespace stopwatch
+
+priv layer TestCounter: nds.Monotonic {
+    let ticks: std.sync.Shared<std.sync.Mutex<u64>> = std.sync.Shared.new_mutex<u64>(0u64)
+    fn now() -> u64 {
+        ticks.with_mutex<u64, u64>(|mut ns: u64| { ns })
+    }
+    fn sleep(d: std.time.Duration) {
+        if d.ns > 0 {
+            ticks.with_mutex<u64, ()>(|mut ns: u64| { ns = ns.saturating_add(d.ns.to_u64()) })
+        }
+    }
+}
+
+test "the stopwatch can measure a pause without waiting on a host clock" {
+    provide { TestCounter } {
+        assert pause(125) == 125000000
+        assert nds.Monotonic.now() == 125000000
+    }
+}
+
+test "the emulated clock waits without consuming the next button press" {
+    provide { nds.Console.Emulated, nds.TimeSource } {
+        nds.Console.EmulatedControl.hold(nds.Input { held: nds.Key.A.bit() })
+        let before = nds.Clock.micros()
+        assert pause(125) >= 125000000
+        assert nds.Clock.micros() - before >= 125000
+        assert nds.Frame.next().presses(.A)
+    }
+}
+
+test "AssumeUtc reads the emulated RTC as UTC without inferring a local zone" {
+    provide { nds.Console.Emulated, nds.TimeSource, nds.Clock.AssumeUtc } {
+        let timer = std.time.Timer.start()
+        std.sys.Clock.sleep(std.time.millis(125))
+        assert timer.elapsed_ns() >= 125000000
+        let wall = std.sys.Clock.wall()
+        assert wall.ns >= 1767225600000000000i64 && wall.ns < 1767312000000000000i64
+        assert (try std.sys.Clock.zone_offset(wall)) is .Err(_)
+    }
+}
+
+test "clock sleep and audio streaming can use their timers at the same time" {
+    provide { nds.Console.Emulated, nds.TimeSource } {
+        nds.Stream.begin(16000u32)
+        let silence: [i16; 4096] = [0i16; 4096]
+        assert nds.Stream.feed(silence) == 4096u32
+        let room = nds.Stream.room()
+        assert pause(300) >= 300000000
+        assert nds.Stream.room() > room
+        nds.Stream.end()
+    }
+}

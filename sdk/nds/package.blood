@@ -3,5 +3,5 @@ Package {
     name: "nds"
     caps: []
     // The C is for tests on this computer; a ROM has `sdk/runtime/arm9/` instead.
-    ffi: Ffi { symbols: ["nds_*"], linux: Link { c_sources: ["emulated.c"], include_dirs: ["."], libs: ["dl"] } }
+    ffi: Ffi { symbols: ["nds_*"], linux: Link { c_sources: ["emulated.c"], include_dirs: ["."], libs: ["dl", "pthread"] } }
 }

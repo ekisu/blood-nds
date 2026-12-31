@@ -80,6 +80,7 @@ test "right moves the hero" {
 | `nds.Files` | Files and folders on the SD card, with sizes and dates, and the game's own at `nitro:/`. One can stay open for quick reads anywhere in it |
 | `nds.Memory` | Load a picture, texture or sound ahead of time and keep it |
 | `nds.Clock`, `nds.Machine` | Date, microseconds, battery, user name, DSi speed, stack used |
+| [`nds.TimeSource`](docs/system-clock.md) | Monotonic timing and waits. Add `nds.Clock.AssumeUtc` for `std.sys.Clock` only when the RTC shows UTC. |
 | `nds.Camera` | The DSi's two cameras, onto the canvas |
 | `nds.Wifi` | Join saved networks, check the connection and leave |
 | `nds.Net` | HTTP, HTTPS, TCP, TLS and connection management |

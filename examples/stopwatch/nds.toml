@@ -1,0 +1,5 @@
+name = "stopwatch"
+title = "DS Stopwatch"
+author = "blood-nds example"
+entry = "stopwatch.main"
+heap_kb = 512
