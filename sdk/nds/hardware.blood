@@ -341,13 +341,6 @@ pub layer HardwareFiles: Files needs { Shim } {
         .Some(Entry { name: last_name(path), folder: what == 2u32, size: out[0], changed: time_of_fat(out[1]) })
     }
     fn rename(from: str, to: str) -> bool { Shim.file_rename(std.bytes.of_str(from), std.bytes.of_str(to)) != 0u32 }
-    fn copy(from: str, to: str) -> bool { Shim.file_copy(std.bytes.of_str(from), std.bytes.of_str(to)) != 0u32 }
-    fn copied() -> Option<Progress> {
-        let out: [u32; 1] = [0u32]
-        let state = Shim.file_copied(mut out)
-        progress_of(state, out[0])
-    }
-    fn stop_copy() { Shim.file_copy_stop() }
     fn count(path: str) -> u32 { Shim.file_count(std.bytes.of_str(path)) }
     fn room() -> Option<u64> { let n = Shim.file_room(); if n == 18446744073709551615 { .None } else { .Some(n) } }
     fn set_changed(path: str, time: Time) -> bool { Shim.file_date(std.bytes.of_str(path), fat_of_time(time)) != 0u32 }
@@ -464,7 +457,6 @@ pub layer HardwareNet: Net needs { Shim } {
     }
     fn open(host: str, port: u32) -> Option<u32> { some_connection(Shim.net_open(std.bytes.of_str(host), port, 0u32)) }
     fn open_secure(host: str, port: u32) -> Option<u32> { some_connection(Shim.net_open(std.bytes.of_str(host), port, 1u32)) }
-    fn open_soon(host: str, port: u32, seconds: u32) -> Option<u32> { some_connection(Shim.net_open_soon(std.bytes.of_str(host), port, seconds)) }
     fn send(connection: u32, data: [u8]) -> bool { Shim.net_send(connection, data) != 0u32 }
     fn send_some(connection: u32, data: [u8]) -> Option<u32> {
         let n = Shim.net_send_some(connection, data)
@@ -481,6 +473,18 @@ pub layer HardwareNet: Net needs { Shim } {
     fn accept() -> Option<u32> { some_connection(Shim.net_accept(0u32)) }
     fn accept_from(port: u32) -> Option<u32> { some_connection(Shim.net_accept(port)) }
     fn peer(connection: u32) -> str { dotted(Shim.net_peer(connection)) }
+    fn wait() -> bool { Shim.net_wait() != 0u32 }
+}
+
+pub layer HardwareTransfer: Transfer needs { Shim } {
+    fn copy(from: str, to: str) -> bool { Shim.file_copy(std.bytes.of_str(from), std.bytes.of_str(to)) != 0u32 }
+    fn copied() -> Option<Progress> {
+        let out: [u32; 1] = [0u32]
+        let state = Shim.file_copied(mut out)
+        progress_of(state, out[0])
+    }
+    fn stop_copy() { Shim.file_copy_stop() }
+    fn open_soon(host: str, port: u32, seconds: u32) -> Option<u32> { some_connection(Shim.net_open_soon(std.bytes.of_str(host), port, seconds)) }
     fn send_file(connection: u32, path: str, start: u32) -> bool { Shim.net_travel(connection, std.bytes.of_str(path), start, 0u32) != 0u32 }
     fn receive_file(connection: u32, path: str, place: Place) -> bool {
         let start = 0u32
@@ -492,11 +496,10 @@ pub layer HardwareNet: Net needs { Shim } {
         let state = Shim.net_travelled(connection, mut out)
         progress_of(state, out[0])
     }
-    fn wait() -> bool { Shim.net_wait() != 0u32 }
 }
 
 /// The console itself: `provide { nds.Console } { .. }` in `main`.
 pub layer Console = {
     Shim, HardwareVideo, HardwareLayer, HardwareCanvas, HardwarePixels, HardwareSurface, HardwareSpace, HardwareSound, HardwareStream,
-    HardwareMic, HardwareSave, HardwareFiles, HardwareMachine, HardwareMemory, HardwareCamera, HardwareWifi, HardwareNet
+    HardwareMic, HardwareSave, HardwareFiles, HardwareMachine, HardwareMemory, HardwareCamera, HardwareWifi, HardwareNet, HardwareTransfer
 }
