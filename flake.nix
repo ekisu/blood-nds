@@ -22,6 +22,7 @@
             inherit (release) sha256;
           };
           sourceRoot = ".";
+          nativeBuildInputs = [ pkgs.patchelf ];
           dontConfigure = true;
           dontBuild = true;
           dontFixup = true;
@@ -29,6 +30,10 @@
             root=$(dirname "$(find . -name std-store -maxdepth 3 | head -1)")
             mkdir -p $out/lib $out/bin
             cp -r --preserve=timestamps "$root" $out/lib/blood
+            # The release uses the distribution's /lib loader. The CLI build and
+            # `blood pkg fetch` also run inside the Nix sandbox.
+            patchelf --set-interpreter ${pkgs.stdenv.cc.bintools.dynamicLinker} \
+              --set-rpath ${pkgs.stdenv.cc.libc}/lib $out/lib/blood/blood
             ln -s ../lib/blood/blood $out/bin/blood
           '';
         };
