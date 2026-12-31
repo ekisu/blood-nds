@@ -78,7 +78,7 @@ CONF
 )
 cc=${CC:-cc}
 ar=${AR:-ar}
-flags=(-std=gnu17 -I"$PWD/../../../../nix" '-DMBEDTLS_USER_CONFIG_FILE="tls13.h"' -I"$src/include" -DMBEDTLS_SSL_OUT_CONTENT_LEN=4096 -DMBEDTLS_X509_TRUSTED_CERTIFICATE_CALLBACK)
+flags=(-std=gnu17 -I"$PWD/../../../../nix" '-DMBEDTLS_USER_CONFIG_FILE="tls13.h"' -I"$src/include" -DMBEDTLS_SSL_OUT_CONTENT_LEN=4096)
 # Host defaults retain the server and the OS entropy source. The ARM9 archive
 # has neither and is checked separately by tests/tls-provider/run.
 if [[ -n ${MBEDTLS_HOST_ARCHIVE:-} ]]; then

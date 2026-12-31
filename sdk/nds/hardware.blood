@@ -107,9 +107,6 @@ pub extern service Shim {
     fn net_travel(connection: u32, path: [u8], start: u32, how: u32) -> u32 = "nds_net_travel";
     fn net_travelled(connection: u32, mut out: [u32]) -> u32 = "nds_net_travelled";
     fn net_wait() -> u32 = "nds_net_wait";
-    fn http(url: [u8], headers: [u8], body: [u8], post: u32) -> u32 = "nds_http";
-    fn http_size() -> u32 = "nds_http_size";
-    fn http_body(mut out: [u8]) -> u32 = "nds_http_body";
     fn log(text: [u8]) = "nds_log";
     fn shot() = "nds_shot";
     fn emu_test() -> u32 = "nds_emu_test";
@@ -416,13 +413,6 @@ pub layer HardwareCamera: Camera needs { Shim } {
     fn close() { Shim.camera_close() }
 }
 
-priv fn ask(url: str, headers: [Header], body: [u8], post: u32) -> Option<Reply> needs { Shim } {
-    let status = Shim.http(std.bytes.of_str(url), std.bytes.of_str(header_lines(headers)), body, post)
-    if status == 0u32 { return .None }
-    let answer: Vec<u8> = Vec.filled<u8>(Shim.http_size().to_u64(), 0u8)
-    let _ = Shim.http_body(mut answer)
-    .Some(Reply { status, body: answer })
-}
 priv fn dotted(a: u32) -> str {
     if a == 0u32 { "" } else { "${a >> 24u32}.${(a >> 16u32) & 255u32}.${(a >> 8u32) & 255u32}.${a & 255u32}" }
 }
@@ -441,14 +431,6 @@ pub layer HardwareWifi: Wifi needs { Shim } {
     fn address() -> str {
         dotted(Shim.net_address())
     }
-}
-
-pub layer HardwareHttp: Http needs { Shim } {
-    fn get(url: str) -> Option<Reply> { ask(url, [], b"", 0u32) }
-    fn get_with(url: str, headers: [Header]) -> Option<Reply> { ask(url, headers, b"", 0u32) }
-    fn post(url: str, body: [u8]) -> Option<Reply> { ask(url, [], body, 1u32) }
-    fn post_with(url: str, headers: [Header], body: [u8]) -> Option<Reply> { ask(url, headers, body, 1u32) }
-    fn problem() -> str { network_problem() }
 }
 
 pub layer HardwareTransfer: Transfer needs { Shim } {
@@ -497,7 +479,7 @@ pub layer HardwareTransfer: Transfer needs { Shim } {
 /// The console itself: `provide { nds.Console } { .. }` in `main`.
 pub layer Console = {
     Shim, HardwareVideo, HardwareLayer, HardwareCanvas, HardwarePixels, HardwareSurface, HardwareSpace, HardwareSound, HardwareStream,
-    HardwareMic, HardwareSave, HardwareFiles, HardwareMachine, HardwareMemory, HardwareCamera, HardwareWifi, HardwareHttp, HardwareTransfer
+    HardwareMic, HardwareSave, HardwareFiles, HardwareMachine, HardwareMemory, HardwareCamera, HardwareWifi, HardwareTransfer
 }
 
 // Only these two operations cross the shareable clock boundary. A zero wait

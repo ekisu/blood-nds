@@ -83,7 +83,6 @@ test "right moves the hero" {
 | [`nds.TimeSource`](docs/system-clock.md) | Monotonic timing and waits. Add `nds.Clock.AssumeUtc` for `std.sys.Clock` only when the RTC shows UTC. |
 | `nds.Camera` | The DSi's two cameras, onto the canvas |
 | `nds.Wifi` | Join saved networks, check the connection and leave |
-| `nds.Http` | Whole HTTP and HTTPS requests with optional headers |
 | `nds.Transfer` | Background copies, TCP dialing, file transfers, cancellation and combined wait |
 | `nds.Sockets` | IPv4 and IPv6 TCP streams and UDP datagrams through `std.sys.Net` |
 | [`nds.Random`, `nds.TlsRoots`](docs/security.md) | Optional `std.sys.Random` and `std.sys.TlsRoots` over Mbed TLS and the ROM trust store (`https = true`) |
@@ -153,7 +152,7 @@ priv fn join() -> bool needs { nds.Wifi, nds.Frame } {
 }
 ```
 
-`nds.Wifi`, `nds.Http` and `nds.Transfer` share the console's
+`nds.Wifi` and `nds.Transfer` share the console's
 network. `nds.Console.Emulated` runs these services on the emulated DS.
 `nds.FakeDevice` simulates them in memory. Close connections and sockets
 before calling `nds.Wifi.leave()`.
@@ -230,7 +229,6 @@ and `accept_nonblocking`. Set the listener itself to non-blocking first;
 to track partial writes. A blocking operation can delay the next frame.
 For name resolution, add [`nds.Dns`](docs/dns.md) to provide `std.sys.Dns`.
 For Blood’s `http.Client`, see the [HTTP and HTTPS examples](docs/http.md).
-Use `nds.Http` for native requests, including verified HTTPS over TLS 1.3.
 See [socket readiness and TCP migration](docs/poll.md) for `nds.Poll`,
 `nds.FramePoll`, `nds.SocketInfo` and handing streams to `nds.Transfer`.
 
@@ -276,43 +274,31 @@ frame. For individual socket events use [`nds.Poll`](docs/poll.md).
 Success gives a nonblocking `std.os.Fd`; use `nds.SocketInfo.peer(fd)` for
 its address. Failure returns the connection to retry or close.
 
-### HTTP headers
+### HTTP and HTTPS
 
-See the [optional HTTP/1.1 example](docs/http.md) for Blood's `http.Client`, GET and POST,
-named hosts, a frame-driven GET and a DSi HTTPS client using Mbed TLS.
-HTTP deadlines use only the monotonic counter. The HTTPS example asks you
-to confirm that the console already shows UTC before it joins Wi-Fi.
+Use Blood's `http.ClientRequest` builders and `http.Client.execute`.
+The [HTTP example](docs/http.md) shows GET and POST with custom headers,
+DNS, limits, a frame-driven GET and a DSi HTTPS build. The client reports
+`http.ClientError` directly. For tests, use simulated sockets and DNS as
+in [the request tests](examples/http/game/official_tests.blood).
 
-`nds.Http.get` and `post` send only what HTTP needs and `User-Agent: blood-nds`. Many servers want to know what a posted body is; `get_with` and `post_with` take headers of your own:
+For cleartext HTTP the example uses `http.ClientFetch` with `tls.Disabled`.
+For HTTPS it uses `http.Client.Reactor` with
+[`nds_tls.MbedTls`](docs/tls-provider.md). Set `https = true` to link
+the ARM9 TLS 1.3 client, [random source and trust roots](docs/security.md).
+The game supplies an explicit UTC clock for certificate checks. The demo
+asks you to confirm the RTC already shows UTC before joining Wi-Fi.
+Request deadlines use only the monotonic counter.
 
-```blood
-let headers = [nds.Header { name: "Content-Type", value: "application/json" }, nds.Header { name: "User-Agent", value: "mygame/1.0" }]
-let answer = nds.Http.post_with("https://example.com/scores", headers, body)
-```
-
-A header with a line break, or with a name the console fills in (`Host`, `Connection`, `Content-Length`, `Transfer-Encoding`), is refused: the answer is `.None` and nothing is sent. In tests, `nds.FakeHttpControl.headers` gives the headers of the last request.
+The first request for random bytes in each run collects microphone noise
+for a quarter of a second. If the game is recording, the runtime uses the
+game's samples: keep the recording private. A saved seed alone is never
+enough. An absent, silent, stuck or looping microphone can prevent TLS.
+The entropy source is experimental; avoid sensitive credentials.
 
 ### Faster Wi-Fi with `dsi = true`
 
 A DSi has memory to spare, so its programs get their own build of [DSWifi](https://github.com/blocksds/dswifi), from `nix/dswifi.nix`: larger windows and queues, 19 connections instead of 7, and fewer copies of each packet. The changes are in `nix/dswifi.patch`.
-
-### HTTPS
-
-For a socket-independent TLS 1.3 client, [opt in to `nds_tls.MbedTls`](docs/tls-provider.md). It implements Blood 0.0.28’s `tls.Tls` using Mbed TLS and accepts the caller’s trust store and verification time.
-
-With `https = true`, `nds.Http` accepts `https://` addresses. The runtime
-requires TLS 1.3 and uses Mbed TLS to verify the server certificate and hostname before sending
-the request. Each connection belongs to that request and closes when it
-ends. `nds.Http` and `nds.Transfer`
-share a network diagnostic. Read `problem()` on the service that failed
-before another operation overwrites it.
-
-- Native HTTPS checks the console date and fails if the clock is unset. The optional `tls.Tls` provider checks the caller’s UTC timestamp in both Mbed TLS and Blood.
-- A request keeps the game waiting: 1 to 2.5 seconds on a DSi, 2 to 5 in an emulated DS. Show a message first.
-- Hosts are checked against Mozilla's trusted roots, as they were when you last updated blood-nds. There is no way to skip the check.
-- The console has no random number generator. The runtime makes keys from microphone noise, and stirs in timing and a seed it keeps in `/_nds/blood-nds.seed`. The first request for random bytes or HTTPS in each run listens for a quarter of a second. If the game is recording, it uses the game's samples instead: don't send that recording to anyone.
-- Without that noise there is no HTTPS: `nds.Http.get` and `nds.Http.post` fail, and `problem()` says `no noise from the microphone to make keys from`. The next call listens again. The seed on the card is not enough, because cards are copied and restored. `http://`, plain TCP and Wi-Fi do not need noise.
-- The runtime refuses a microphone that is absent, silent or stuck, or that repeats a short loop. It cannot prove that the rest is good noise. That is fine for scores and public data. Do not trust it with payments or important passwords.
 
 ## Interfaces with `ui`
 

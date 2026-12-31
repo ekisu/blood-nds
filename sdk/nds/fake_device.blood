@@ -27,13 +27,6 @@ pub service FakeWifiControl {
     /// How [[nds.Wifi.join]] ends. `Moving` keeps it pending until the next call here.
     fn answer_join(how: Travel);
 }
-pub service FakeHttpControl {
-    /// Answer requests for `url` with `status` and `body`.
-    fn serve(url: str, status: u32, body: [u8]);
-    fn posted() -> Vec<Vec<u8>>;
-    /// Header lines of the last request that went out, excluding the console's own.
-    fn headers() -> str;
-}
 pub service FakeTransferControl {
     fn arrive(connection: TransferConnection, data: [u8]);
     fn sent(connection: TransferConnection) -> Vec<u8>;
@@ -469,24 +462,12 @@ pub layer FakeCamera: Camera {
 }
 
 priv struct Wire { open: bool, waiting: Vec<u8>, sent: Vec<u8>, port: u32, ended: Option<Travel>, going: Option<Progress>, into: Option<(str, Place)>, pair: u32, left: Vec<u8> }
-priv struct NetState { online: bool, pages: Map<str, Vec<u8>>, statuses: Map<str, u32>, posted: Vec<Vec<u8>>, headers: str, completed: bool, wires: Vec<Wire>, ports: Vec<u32>, calls: Travel, pace: u64, joins: Travel, joining: bool, problem: str }
+priv struct NetState {
+    online: bool, joins: Travel, joining: bool,
+    wires: Vec<Wire>, ports: Vec<u32>, calls: Travel, pace: u64,
+    completed: bool, problem: str,
+}
 
-priv fn fake_page(mut s: NetState, url: str, headers: [Header]) -> Option<Reply> {
-    let lines = header_lines(headers)
-    if lines.is_empty() { s.problem = "a header has a line break, no name, or a name the console fills in"; return .None }
-    if !s.online { s.problem = "not connected to Wi-Fi"; return .None }
-    s.problem = ""
-    s.headers = lines
-    match s.pages.get_cloned(url) {
-        .Some(body) => .Some(Reply { status: s.statuses.get(url) ?? 200u32, body }),
-        .None => .Some(Reply { status: 404u32, body: Vec.new() }),
-    }
-}
-priv fn fake_post(mut s: NetState, url: str, headers: [Header], body: [u8]) -> Option<Reply> {
-    let answer = fake_page(mut s, url, headers)
-    if answer is .Some(_) { s.posted.push(body.to_vec()) }
-    answer
-}
 priv fn wire_at(s: NetState, connection: u32) -> Option<u64> {
     if connection >= 1u32 && connection.to_u64() <= s.wires.len() && s.wires[connection.to_u64() - 1].open { .Some(connection.to_u64() - 1) } else { .None }
 }
@@ -579,7 +560,9 @@ priv fn make_place(path: str, place: Place) -> bool needs { Files } {
 @inline(never)
 priv fn new_net() -> std.sync.Shared<std.sync.Mutex<NetState>> {
     std.sync.Shared.new_mutex<NetState>(NetState {
-        online: false, pages: Map.new(), statuses: Map.new(), posted: Vec.new(), headers: "", completed: false, wires: Vec.new(), ports: Vec.new(), calls: .Done, pace: 0, joins: .Done, joining: false, problem: ""
+        online: false, joins: .Done, joining: false,
+        wires: Vec.new(), ports: Vec.new(), calls: .Done, pace: 0,
+        completed: false, problem: "",
     })
 }
 
@@ -611,25 +594,7 @@ pub layer FakeWifi: Wifi, FakeWifiControl, FakeLinks {
     fn address() -> str { state.with_mutex<NetState, str>(|mut s: NetState| { if s.online { "192.168.0.2" } else { "" } }) }
 }
 
-/// Use with [[nds.FakeWifi]] or provide [[nds.FakeDevice]].
-pub layer FakeHttp: Http, FakeHttpControl needs { FakeLinks } {
-    let state: std.sync.Shared<std.sync.Mutex<NetState>> = fake_links()
-    fn get(url: str) -> Option<Reply> { state.with_mutex<NetState, Option<Reply>>(|mut s: NetState| { fake_page(mut s, url, []) }) }
-    fn get_with(url: str, headers: [Header]) -> Option<Reply> { state.with_mutex<NetState, Option<Reply>>(|mut s: NetState| { fake_page(mut s, url, headers) }) }
-    fn post(url: str, body: [u8]) -> Option<Reply> { state.with_mutex<NetState, Option<Reply>>(|mut s: NetState| { fake_post(mut s, url, [], body) }) }
-    fn post_with(url: str, headers: [Header], body: [u8]) -> Option<Reply> { state.with_mutex<NetState, Option<Reply>>(|mut s: NetState| { fake_post(mut s, url, headers, body) }) }
-    fn problem() -> str { fake_problem(state) }
-    fn serve(url: str, status: u32, body: [u8]) {
-        state.with_mutex<NetState, ()>(|mut s: NetState| {
-            s.pages.insert(url.clone(), body.to_vec())
-            s.statuses.insert(url.clone(), status)
-        })
-    }
-    fn posted() -> Vec<Vec<u8>> { state.with_mutex<NetState, Vec<Vec<u8>>>(|mut s: NetState| { s.posted.clone() }) }
-    fn headers() -> str { state.with_mutex<NetState, str>(|mut s: NetState| { s.headers.clone() }) }
-}
-
-// Share the card, network and last diagnostic across the fake services.
+// FakeTransfer uses the card from FakeFiles and the network from FakeWifi.
 priv service FakeCard { fn card() -> std.sync.Shared<std.sync.Mutex<FilesState>>; }
 priv service FakeLinks { fn links() -> std.sync.Shared<std.sync.Mutex<NetState>>; }
 priv fn fake_card() -> std.sync.Shared<std.sync.Mutex<FilesState>> needs { FakeCard } { FakeCard.card() }
@@ -887,4 +852,4 @@ pub layer FakeMemory: Memory {
 }
 
 /// Everything beyond [[nds.Fake]].
-pub layer FakeDevice = { FakeCanvas, FakePixels, FakeSurface, FakeFiles, FakeMachine, FakeMemory, FakeStream, FakeMic, FakeCamera, FakeWifi, FakeHttp, FakeTransfer }
+pub layer FakeDevice = { FakeCanvas, FakePixels, FakeSurface, FakeFiles, FakeMachine, FakeMemory, FakeStream, FakeMic, FakeCamera, FakeWifi, FakeTransfer }
