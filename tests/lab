@@ -54,7 +54,7 @@ sub check { my ($ok, $what) = @_; print $ok ? "ok     $what\n" : "FAILED $what\n
 sub ask { my $said = `"$tool" lab @_ 2>&1`; return ($? >> 8, $said, get("$tmp/asked")) }
 sub fresh { unlink "$tmp/asked"; system 'mkdir', '-p', dirname($memory); put($memory, $_[0]) }
 
-for my $what ('run 127.0.0.2 1', 'update 127.0.0.2', 'send nds.toml /lab/settings 127.0.0.2') {
+for my $what ('run 127.0.0.2 1', 'update 127.0.0.2', 'send nds.toml /lab/settings 127.0.0.2', 'find 127.0.0.2') {
     fresh('127.0.0.1');
     my ($code, $said, $asked) = ask($what);
     my ($verb) = split ' ', $what;
@@ -66,6 +66,9 @@ fresh('127.0.0.2');
 my ($code, $said, $asked) = ask('run 127.0.0.1 1');
 check($code == 0 && $asked =~ m{RUN /lab/run\.nds} && get('build/lab/out.log') eq "end: 0\n", 'run HOST runs there and brings the log');
 check(get($memory) eq '127.0.0.1', 'and remembers it');
+unlink "$tmp/asked";
+($code, $said, $asked) = ask('find');
+check($code == 0 && $said eq "127.0.0.1\n" && $asked eq "INFO\n", 'find checks the remembered Lab without changing the card');
 fresh('127.0.0.1');
 ($code, $said, $asked) = ask('run 1');
 check($code == 0 && $asked =~ m{RUN /lab/run\.nds}, 'run without HOST goes to the last address');

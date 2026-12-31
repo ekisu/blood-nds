@@ -66,6 +66,8 @@ pub enum Emu {
 
 @derive(cli.Command)
 pub enum Lab {
+    @cli.Command(help: "Print the address of an open Lab, or check a specific host")
+    Find { @cli.Command(positional: true) host: Option<str> },
     @cli.Command(help: "Install the Lab on a DSi running an FTP server")
     Install { @cli.Command(positional: true, value_name: "HOST:PORT") host: str },
     @cli.Command(help: "Replace an open Lab app with this version")
@@ -79,8 +81,8 @@ pub enum Lab {
     },
     @cli.Command(help: "Play SCRIPT on the DSi and bring back its log and screen pictures")
     Play {
-        @cli.Command(positional: true, value_name: "HOST") first: str,
-        @cli.Command(positional: true) script: Option<str>,
+        @cli.Command(positional: true, value_name: "SCRIPT_OR_HOST", help: "Script path, or the Lab address when a second argument follows") first: str,
+        @cli.Command(positional: true, help: "Script path when a host was given") script: Option<str>,
     },
     @cli.Command(help: "Copy changed parts of FILE to a full PATH on the card; resume after a break")
     Send {
@@ -91,6 +93,14 @@ pub enum Lab {
         @cli.Command(help: "Make missing folders") mkdir: bool,
         @cli.Command(help: "Read back the entire file") check: bool,
     },
+}
+
+fn flake_source(source: Option<str>, configured: str) -> str fails { nds_host.Error } {
+    if source is .Some(url) {
+        if url == "" { fail nds_host.error("--from needs a URL") }
+        return url.clone()
+    }
+    if configured == "" { "github:ekisu/blood-nds" } else { configured.clone() }
 }
 
 fn digits(word: str) -> bool {

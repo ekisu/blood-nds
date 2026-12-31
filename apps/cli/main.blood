@@ -20,8 +20,7 @@ fn dispatch(home: str, words: Vec<str>)
     }
     match parse(words)? {
         .New { dir, source } => {
-            let url = source ?? std.sys.Env.var("BLOOD_NDS_URL") ?? "github:ekisu/blood-nds"
-            if url == "" { fail nds_host.error("--from needs a URL") }
+            let url = flake_source(source, nds_host.env("BLOOD_NDS_URL"))?
             nds_build.new_game(home, dir, url)?
         },
         .Sync => nds_build.sync(home, nds_build.project()?)?,

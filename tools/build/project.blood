@@ -22,9 +22,10 @@ pub fn flake_url(url: str) -> str {
     url.replace("\\", "\\\\").replace("\"", "\\\"").replace("$${", "\\$${")
 }
 
-pub fn new_game(home: str, path: str, url: str)
+pub fn new_game(home: str, dir: str, url: str)
     needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio }
     fails { std.sys.IoError, nds_host.Error } {
+    let path = nds_host.slash_path(dir)
     if std.sys.Fs.exists(path)? { fail nds_host.error("$path already exists") }
     let slug = std.path.file_name(path) ?? ""
     if !valid_name(slug) { fail nds_host.error("name the folder with 1 to 24 of a-z 0-9 _ -") }

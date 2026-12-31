@@ -18,6 +18,7 @@ fn lab(home: str, action: Lab)
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Dns }
     fails { std.sys.IoError, nds_host.Error } {
     match action {
+        .Find { host } => nds_host.say(nds_lab.find(host ?? "")?)?,
         .Install { host } => nds_lab.install(home, host, false)?,
         .Update { host } => nds_lab.install(home, host ?? "", true)?,
         .Build { play } => {

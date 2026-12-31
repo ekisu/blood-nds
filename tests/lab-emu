@@ -117,10 +117,10 @@ alarm 300;
 my $bad = 0;
 sub check { alarm 300; my ($ok, $what, $said) = @_; print $ok ? "ok     $what\n" : "FAILED $what\n" . ($said // '') . get("$tmp/log"); $bad ||= !$ok }
 # The tool's own words, how it ended, and the bytes the lab got
-sub send_it {
+sub run {
     unlink "$tmp/moved";
     my $start = time;
-    my $said = join '', `"$root/build/blood-nds" lab send @{[join ' ', map { "'$_'" } @_]} 127.0.0.1 2>&1`;
+    my $said = join '', `"$root/build/blood-nds" lab @{[join ' ', map { "'$_'" } @_]} 2>&1`;
     my $code = $? >> 8;
     sleep 0.3;
     my $moved = 0;
@@ -128,6 +128,7 @@ sub send_it {
     print map({ "       $_\n" } split /\n/, $said) if $ENV{LAB_SAY} && $said !~ /no lab at/;
     return ($code, $said, $moved, time - $start);
 }
+sub send_it { run('send', @_, '127.0.0.1') }
 # A connection of our own to the lab, for what the tool does not do
 sub dial { my $s = IO::Socket::INET->new(PeerAddr => '127.0.0.1', PeerPort => 5050) or die; print $s "INFO\n"; my $a = <$s>; $a =~ /^OK lab 3/ or die "no lab: $a"; return $s }
 sub ask { my ($s, $line) = @_; print $s "$line\n"; my $a = <$s> // ''; chomp $a; return $a }
@@ -157,9 +158,10 @@ sub place {
 }
 sub test { my $s = dial(); return ask($s, "TEST @_") }
 
-my $found = eval { my $s = dial(); 1 };
-check($found, 'the lab on an emulated DSi answers');
-if (!$found) { chdir '/'; exit 1 }
+my $found;
+for (1 .. 40) { ($found) = run('find', '127.0.0.1'); last if !$found; sleep 1 }
+check(!$found, 'the lab on an emulated DSi answers');
+if ($found) { chdir '/'; exit 1 }
 
 my $big = blocks($mb) . 'the end';
 put("$tmp/big", $big);

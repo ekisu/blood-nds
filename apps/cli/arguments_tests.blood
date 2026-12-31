@@ -7,6 +7,20 @@ test "new accepts the flake reference on either side of the folder" {
     assert b is .New { source, .. } && source == .Some("github:example/kit")
 }
 
+test "new defaults an empty environment setting but rejects an empty explicit source" {
+    assert flake_source(.None, "")? == "github:ekisu/blood-nds"
+    assert flake_source(.None, "path:kit")? == "path:kit"
+    assert flake_source(.Some("path:local"), "path:kit")? == "path:local"
+    assert (try flake_source(.Some(""), "")) is .Err(_)
+}
+
+test "lab play accepts the script alone or after the host" {
+    let one = parse(["lab", "play", "my script.txt"])?
+    assert one is .Lab { action: .Play { first, script } } && first == "my script.txt" && script is .None
+    let two = parse(["lab", "play", "dsi", "my script.txt"])?
+    assert two is .Lab { action: .Play { first, script } } && first == "dsi" && script == .Some("my script.txt")
+}
+
 test "Lab flags can be interleaved with the paths" {
     let cmd = parse(["lab", "send", "--mkdir", "my file", "/save/data", "--check", "dsi"])?
     assert cmd is .Lab { action: .Send { file, path, host, mkdir, check, replace } }

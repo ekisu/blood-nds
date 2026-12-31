@@ -329,7 +329,9 @@ blood-nds lab run
 
 `lab run` builds the game, sends it, restarts the DSi into it and waits for `main` to return. Then it prints what `nds.Log.line` wrote, saves each `nds.Log.shot` as a PNG in `build/lab/`, and exits with 1 if the game crashed or returned anything but 0. A game that shows no frame for 60 seconds is stopped.
 
-Without a host, `lab run`, `lab send` and `lab update` look for the lab at its last address and then on the rest of your network. With one, as in `lab run 192.168.0.7`, they call only that address, and fail if no lab answers there. `lab build` makes the ROM that `lab run` sends, in `build/`, and calls nobody. The lab pings the router to notice when Wi-Fi goes away and joins again, and keeps the times in `/lab/lab.log`. They are those of the console's clock, as are the dates of files: a DSi whose battery ran out says it is the year 2000 until you set the date in its settings. After you update blood-nds, `blood-nds lab update` replaces the open lab app over Wi-Fi.
+`blood-nds lab find [HOST]` checks that the Lab answers and prints its address. It leaves the files on the card alone. Without a host, `lab find`, `lab run`, `lab play`, `lab send` and `lab update` try the last address and then look on your local network. With one, as in `lab run 192.168.0.7`, they call only that address and fail if no Lab answers there.
+
+`lab build` makes the ROM that `lab run` sends, in `build/`, and calls nobody. The lab pings the router to notice when Wi-Fi goes away and joins again, and keeps the times in `/lab/lab.log`. They are those of the console's clock, as are the dates of files: a DSi whose battery ran out says it is the year 2000 until you set the date in its settings. After you update blood-nds, `blood-nds lab update` replaces the open lab app over Wi-Fi.
 
 ### Play on a DSi from your computer: `lab play`
 
