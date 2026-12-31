@@ -1,0 +1,11 @@
+Package {
+    name: "probe"
+    entry: "probe.main"
+    caps: [.Fs, .Random]
+    deps: [
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
+        Dep { name: "nds_tls", caps: [.Fs, .Random], allow_ffi: true }
+        Dep { name: "nds", caps: [], allow_ffi: true }
+        Dep { name: "assets", caps: [], allow_ffi: true }
+    ]
+}

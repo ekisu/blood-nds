@@ -26,3 +26,13 @@ test "a DSi pairs its rebuilt Wi-Fi library with the matching ARM7" {
         assert ds.inputs[9] == "/kit/sdk/runtime/arm9/console.c"
     }
 }
+
+test "the TLS bundle ends at the linker label even on a minimal system" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("BLOOD_NDS_TLS", "/tls")
+        std.sys.Fs.make_dir_all("/out/gen")?
+        let _ = link_plan("/kit", "/out", .Console { https: true })?
+        let asm = std.sys.Fs.read_text("/out/gen/roots.s")?
+        assert asm.ends_with(".incbin \"/tls/roots.bin\"\n.global nds_roots_end\nnds_roots_end:\n")
+    }
+}

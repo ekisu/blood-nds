@@ -32,6 +32,12 @@ test "the SDK socket and clock declarations do not make an unrelated emulator te
     all.insert("game.a", "ok")
     let bindings: Set<str> = Set.new()
     for (target, file, kind, name) in [
+        ("std.sys.Random.Live", "security.blood", "bundle", "nds.Random"),
+        ("std.sys.Random.Live", "security.blood", "layer", "nds.ConsoleRandom"),
+        ("std.sys.SystemFs", "security.blood", "bundle", "nds.TlsRoots"),
+        ("std.sys.SystemFs", "security.blood", "layer", "nds.ConsoleRoots"),
+        ("std.sys.TlsRoots.Live", "security.blood", "bundle", "nds.TlsRoots"),
+        ("std.sys.TlsRoots.Live", "security.blood", "layer", "nds.ConsoleRoots"),
         ("std.sys.Net.Live", "sockets.blood", "bundle", "nds.Sockets"),
         ("std.sys.Clock.Live", "system_clock.blood", "layer", "nds.Clock.AssumeUtc"),
     ] {
