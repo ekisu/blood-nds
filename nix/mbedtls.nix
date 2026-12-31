@@ -21,6 +21,13 @@ stdenvNoCC.mkDerivation rec {
       -specs=${blocksds.variables.BLOCKSDS}/sys/crts/ds_arm9.specs \
       -I../include '-DMBEDTLS_USER_CONFIG_FILE="mbedtls_nds.h"' -c
     ${blocksds.variables.WONDERFUL_TOOLCHAIN}/toolchain/gcc-arm-none-eabi/bin/arm-none-eabi-ar rcs libmbedtls.a *.o
+    # Reject an upstream config change that brings the old protocol back.
+    ${blocksds.variables.WONDERFUL_TOOLCHAIN}/toolchain/gcc-arm-none-eabi/bin/arm-none-eabi-nm --defined-only libmbedtls.a > symbols
+    grep -q ' T mbedtls_ssl_tls13_handshake_client_step$' symbols
+    if grep -Eq ' T mbedtls_ssl_(tls12_|handshake_client_step$)' symbols; then
+      echo "unexpected legacy TLS client in ARM9 library" >&2
+      exit 1
+    fi
     cd ..
     perl ${./roots.pl} ${cacert}/etc/ssl/certs/ca-bundle.crt roots.bin
   '';

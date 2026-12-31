@@ -1,4 +1,4 @@
-// TLS under nds_net_* and nds_http, in games with https = true. Mbed TLS does the protocol; this
+// TLS for nds_http, in games with https = true. Mbed TLS does the protocol; this
 // file supplies what a console lacks: random numbers, a clock and a place for the trusted roots.
 #include <stdlib.h>
 #include <string.h>
@@ -18,6 +18,10 @@
 #include <psa/crypto.h>
 
 #include "net.h"
+
+#if defined(MBEDTLS_SSL_PROTO_TLS1_2) || !defined(MBEDTLS_SSL_PROTO_TLS1_3)
+#error "Rebuild the ARM9 library and headers for TLS 1.3 only"
+#endif
 
 extern const u8 nds_roots[]; // see nix/roots.pl
 
@@ -222,14 +226,13 @@ static bool configure(void) {
     // ChaCha20 first: the DS has no AES hardware it can use here, and ChaCha20 is quicker without.
     static const int suites[] = {
         MBEDTLS_TLS1_3_CHACHA20_POLY1305_SHA256, MBEDTLS_TLS1_3_AES_128_GCM_SHA256, MBEDTLS_TLS1_3_AES_256_GCM_SHA384,
-        MBEDTLS_TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256, MBEDTLS_TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256,
-        MBEDTLS_TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256, MBEDTLS_TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
-        MBEDTLS_TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384, MBEDTLS_TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384, 0,
+        0,
     };
     if (ready) return true;
     if (psa_crypto_init() != PSA_SUCCESS) return false;
     mbedtls_ssl_config_init(&config);
     if (mbedtls_ssl_config_defaults(&config, MBEDTLS_SSL_IS_CLIENT, MBEDTLS_SSL_TRANSPORT_STREAM, MBEDTLS_SSL_PRESET_DEFAULT)) return false;
+    mbedtls_ssl_conf_min_tls_version(&config, MBEDTLS_SSL_VERSION_TLS1_3);
     mbedtls_ssl_conf_authmode(&config, MBEDTLS_SSL_VERIFY_REQUIRED);
     mbedtls_ssl_conf_ca_cb(&config, find_issuer, NULL);
     mbedtls_ssl_conf_rng(&config, mbedtls_psa_get_random, MBEDTLS_PSA_RANDOM_STATE);
@@ -284,7 +287,7 @@ static Tls *handshake(int fd, const char *host) {
 
 // ---- a stack of its own ----
 
-// Mbed TLS went 3.5 KB deep with TLS 1.2 and 1.3 and chains of RSA and P-256 or P-384 certificates, and by
+// Mbed TLS went 3.5 KB deep with chains of RSA and P-256 or P-384 certificates, and by
 // its code can go 4.5 KB or more: on the program's stack that would push the game out of fast memory.
 // Nothing here calls itself, so one stack is enough. Other threads run while this one waits, on their own.
 #define DEEP_KB 32

@@ -1,4 +1,4 @@
-// Changes to Mbed TLS's standard settings: a TLS 1.2 and 1.3 client on a console with no
+// Changes to Mbed TLS's standard settings: a TLS 1.3 client on a console with no
 // operating system. Included at the end of mbedtls_config.h.
 #undef MBEDTLS_NET_C
 #undef MBEDTLS_TIMING_C
@@ -10,6 +10,7 @@
 #undef MBEDTLS_SSL_CACHE_C
 #undef MBEDTLS_SSL_COOKIE_C
 #undef MBEDTLS_SSL_TICKET_C
+#undef MBEDTLS_SSL_PROTO_TLS1_2
 #undef MBEDTLS_SSL_PROTO_DTLS
 #undef MBEDTLS_SSL_DTLS_ANTI_REPLAY
 #undef MBEDTLS_SSL_DTLS_HELLO_VERIFY
