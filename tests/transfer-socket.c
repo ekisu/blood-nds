@@ -5,6 +5,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <string.h>
 
 typedef uint8_t u8;
 typedef uint32_t u32;
@@ -49,12 +50,12 @@ static void handoff(int family) {
     assert(nds_sock_close(fd) == SOCK_INVALID);
     assert(nds_net_attach(sender) == 0 && sock_owned(sender));
     links[1].moving.state = MOVES;
-    assert(nds_net_detach(1) < 0 && links[1].used);
+    assert(nds_net_detach(1) < 0 && links[1].used && !strcmp(problem, "no idle TCP connection to detach"));
     links[1].moving.state = 0;
     links[1].link.tls = &links[1];
     assert(nds_net_detach(1) < 0 && links[1].used);
     links[1].link.tls = NULL;
-    assert(nds_net_detach(1) == fd && sock_fds[fd].family == family);
+    assert(nds_net_detach(1) == fd && sock_fds[fd].family == family && !*problem);
     assert(nds_net_detach(1) < 0);
     assert(nds_poll_watch(q, fd, WATCH_READ, 1) == WATCH_MISSING);
     char b;

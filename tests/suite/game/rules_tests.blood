@@ -74,10 +74,27 @@ priv fn rules_of_copying() needs { nds.Files, nds.Transfer } {
     for f in ["/long", "/twin", "/third"] { assert nds.Files.remove(f) }
 }
 
-priv fn offline_transfer() needs { nds.Transfer, nds.Net } {
-    assert nds.Transfer.open_soon("example.com", 80u32, 1u32) is .None
-    assert nds.Net.problem() == "not connected to Wi-Fi"
-    assert nds.Transfer.progress(0u32) is .None
+priv fn offline_transfer() needs { nds.Transfer } {
+    let .Some(c) = nds.Transfer.open_soon("example.com", 80u32, 1u32) else {
+        assert nds.Transfer.problem() == "not connected to Wi-Fi"
+        return
+    }
+    nds.Transfer.close(move c)
+    assert false
+}
+
+priv fn offline_tls() needs { nds.Tls } {
+    let .Some(c) = nds.Tls.open("example.com", 443u32) else {
+        assert nds.Tls.problem() == "not connected to Wi-Fi"
+        return
+    }
+    nds.Tls.close(move c)
+    assert false
+}
+
+priv fn offline_http() needs { nds.Http } {
+    assert nds.Http.get("http://example.com/") is .None
+    assert nds.Http.problem() == "not connected to Wi-Fi"
 }
 
 priv fn rules_of_tiles() needs { nds.Layer } {
@@ -165,6 +182,8 @@ test "the fake console keeps the rules" {
             rules_of_files()
             rules_of_copying()
             offline_transfer()
+            offline_tls()
+            offline_http()
             rules_of_open_files()
             rules_of_pasting()
             rules_of_tiles()
@@ -182,6 +201,8 @@ test "an emulated DS keeps the rules" {
         rules_of_files()
         rules_of_copying()
         offline_transfer()
+        offline_tls()
+        offline_http()
         rules_of_open_files()
         rules_of_pasting()
         rules_of_tiles()

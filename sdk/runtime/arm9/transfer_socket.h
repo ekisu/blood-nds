@@ -24,9 +24,12 @@ u32 nds_net_attach(int fd) {
 
 int nds_net_detach(u32 c) {
     Link l = link_of(c);
+    problem = "no idle TCP connection to detach";
     if ((u32)l.fd >= SOCK_FDS || l.tls || links[c].moving.state == MOVES) return -1;
+    problem = "cannot return the socket to nonblocking mode";
     if (sock_owned(l.fd) || sock_mode(l.fd, 1) != 0) return -1;
     sock_fds[l.fd] = (Sock){.family = l.family, .stream = true};
     links[c].used = false;
+    problem = "";
     return l.fd;
 }

@@ -430,7 +430,11 @@ priv fn ask(url: str, headers: [Header], body: [u8], post: u32) -> Option<Reply>
 priv fn dotted(a: u32) -> str {
     if a == 0u32 { "" } else { "${a >> 24u32}.${(a >> 16u32) & 255u32}.${(a >> 8u32) & 255u32}.${a & 255u32}" }
 }
-priv fn some_connection(c: u32) -> Option<u32> { if c == 0u32 { .None } else { .Some(c) } }
+priv fn network_problem() -> str needs { Shim } {
+    let room: [u8; 96] = [0u8; 96]
+    let n = Shim.net_problem(mut room).to_u64()
+    std.text.from_utf8_lossy(room[0..n])
+}
 
 pub layer HardwareWifi: Wifi needs { Shim } {
     fn connect(seconds: u32) -> bool { Shim.net_connect(seconds) != 0u32 }
@@ -443,26 +447,31 @@ pub layer HardwareWifi: Wifi needs { Shim } {
     }
 }
 
-pub layer HardwareNet: Net needs { Shim } {
+pub layer HardwareHttp: Http needs { Shim } {
     fn get(url: str) -> Option<Reply> { ask(url, [], b"", 0u32) }
     fn get_with(url: str, headers: [Header]) -> Option<Reply> { ask(url, headers, b"", 0u32) }
     fn post(url: str, body: [u8]) -> Option<Reply> { ask(url, [], body, 1u32) }
     fn post_with(url: str, headers: [Header], body: [u8]) -> Option<Reply> { ask(url, headers, body, 1u32) }
-    fn problem() -> str {
-        let room: [u8; 96] = [0u8; 96]
-        let n = Shim.net_problem(mut room).to_u64()
-        std.text.from_utf8_lossy(room[0..n])
+    fn problem() -> str { network_problem() }
+}
+
+pub layer HardwareTls: Tls needs { Shim } {
+    fn open(host: str, port: u32) -> Option<TlsConnection> {
+        let id = Shim.net_open_secure(std.bytes.of_str(host), port)
+        if id == 0u32 { .None } else { .Some(TlsConnection { id }) }
     }
-    fn open_secure(host: str, port: u32) -> Option<u32> { some_connection(Shim.net_open_secure(std.bytes.of_str(host), port)) }
-    fn send(connection: u32, data: [u8]) -> bool { Shim.net_send(connection, data) != 0u32 }
-    fn receive(connection: u32) -> Option<Vec<u8>> {
+    fn send(connection: TlsConnection, data: [u8]) -> bool { Shim.net_send(connection.id, data) != 0u32 }
+    fn receive(connection: TlsConnection) -> Option<Vec<u8>> {
         let room: [u8; 2048] = [0u8; 2048]
-        let n = Shim.net_receive(connection, mut room)
+        let n = Shim.net_receive(connection.id, mut room)
         if n < 0i32 { .None } else { .Some(room[0..n.to_u64()].to_vec()) }
     }
-    fn close(connection: u32) { Shim.net_close(connection) }
-    fn peer(connection: u32) -> str { dotted(Shim.net_peer(connection)) }
-    fn wait() -> bool { Shim.net_wait() != 0u32 }
+    fn close(move connection: TlsConnection) {
+        let TlsConnection { id } = move connection
+        Shim.net_close(id)
+    }
+    fn peer(connection: TlsConnection) -> str { dotted(Shim.net_peer(connection.id)) }
+    fn problem() -> str { network_problem() }
 }
 
 pub layer HardwareTransfer: Transfer needs { Shim } {
@@ -473,34 +482,45 @@ pub layer HardwareTransfer: Transfer needs { Shim } {
         progress_of(state, out[0])
     }
     fn stop_copy() { Shim.file_copy_stop() }
-    fn attach_socket(move fd: std.os.Fd) -> Result<u32, std.os.Fd> {
+    fn attach_socket(move fd: std.os.Fd) -> Result<TransferConnection, std.os.Fd> {
         let id = Shim.net_attach(fd.borrow().raw_fd())
         if id == 0u32 { return .Err(move fd) }
         let _ = std.os.into_raw(move fd)
-        .Ok(id)
+        .Ok(TransferConnection { id })
     }
-    fn detach_socket(connection: u32) -> Option<std.os.Fd> {
-        let raw = Shim.net_detach(connection)
-        if raw < 0i32 { .None } else { .Some(std.os.from_raw(raw)) }
+    fn detach_socket(move connection: TransferConnection) -> Result<std.os.Fd, TransferConnection> {
+        let raw = Shim.net_detach(connection.id)
+        if raw < 0i32 { return .Err(move connection) }
+        let TransferConnection { id: _ } = move connection
+        .Ok(std.os.from_raw(raw))
     }
-    fn open_soon(host: str, port: u32, seconds: u32) -> Option<u32> { some_connection(Shim.net_open_soon(std.bytes.of_str(host), port, seconds)) }
-    fn send_file(connection: u32, path: str, start: u32) -> bool { Shim.net_travel(connection, std.bytes.of_str(path), start, 0u32) != 0u32 }
-    fn receive_file(connection: u32, path: str, place: Place) -> bool {
+    fn open_soon(host: str, port: u32, seconds: u32) -> Option<TransferConnection> {
+        let id = Shim.net_open_soon(std.bytes.of_str(host), port, seconds)
+        if id == 0u32 { .None } else { .Some(TransferConnection { id }) }
+    }
+    fn send_file(connection: TransferConnection, path: str, start: u32) -> bool { Shim.net_travel(connection.id, std.bytes.of_str(path), start, 0u32) != 0u32 }
+    fn receive_file(connection: TransferConnection, path: str, place: Place) -> bool {
         let start = 0u32
         let how = match place { .New => 1u32, .From(at) => { start = at; 2u32 }, .End => 3u32 }
-        Shim.net_travel(connection, std.bytes.of_str(path), start, how) != 0u32
+        Shim.net_travel(connection.id, std.bytes.of_str(path), start, how) != 0u32
     }
-    fn progress(connection: u32) -> Option<Progress> {
+    fn progress(connection: TransferConnection) -> Option<Progress> {
         let out: [u32; 1] = [0u32]
-        let state = Shim.net_travelled(connection, mut out)
+        let state = Shim.net_travelled(connection.id, mut out)
         progress_of(state, out[0])
     }
+    fn close(move connection: TransferConnection) {
+        let TransferConnection { id } = move connection
+        Shim.net_close(id)
+    }
+    fn problem() -> str { network_problem() }
+    fn wait() -> bool { Shim.net_wait() != 0u32 }
 }
 
 /// The console itself: `provide { nds.Console } { .. }` in `main`.
 pub layer Console = {
     Shim, HardwareVideo, HardwareLayer, HardwareCanvas, HardwarePixels, HardwareSurface, HardwareSpace, HardwareSound, HardwareStream,
-    HardwareMic, HardwareSave, HardwareFiles, HardwareMachine, HardwareMemory, HardwareCamera, HardwareWifi, HardwareNet, HardwareTransfer
+    HardwareMic, HardwareSave, HardwareFiles, HardwareMachine, HardwareMemory, HardwareCamera, HardwareWifi, HardwareHttp, HardwareTls, HardwareTransfer
 }
 
 // Only these two operations cross the shareable clock boundary. A zero wait

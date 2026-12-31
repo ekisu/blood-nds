@@ -50,7 +50,8 @@ With no usable address, the first error is returned. Being offline gives
 `NotFound`. lwIP reports many DNS failures as `EAI_FAIL` (`ServerFailure`),
 so a timeout and a nonexistent name can look alike. Other `EAI_*` errors
 become `Platform` with the DSWifi code. All errors carry the original host.
-A lookup leaves `nds.Net.problem()` unchanged.
+A DNS lookup leaves the network diagnostic shared by `nds.Http.problem()`,
+`nds.Tls.problem()` and `nds.Transfer.problem()` unchanged.
 
 ## Tests without a network
 

@@ -145,54 +145,78 @@ On Linux, run `tests/sockets` to exercise the Blood provider and the
 ARM9 socket shim on loopback. For deterministic protocol tests with a
 virtual clock, use `std.sim.NetEnv` and its stores instead.
 
-## Migrating TCP and background transfers
+## TCP streams and background transfers
 
 Use `std.sys.Net` through `nds.Sockets` for plain TCP. Resolve hostnames
-with `std.sys.Dns` through `nds.Dns` (a synchronous lookup), or start
-`nds.Transfer.open_soon` for an IPv4 hostname without waiting for DNS.
-The latter returns a connection ID. Check `nds.Transfer.progress` on
-each frame. On `.Done`, take the stream with `detach_socket`; on failure
-or cancellation call `nds.Net.close(id)`.
+with `std.sys.Dns` through `nds.Dns` for a synchronous lookup. To resolve
+and connect in the background, `nds.Transfer.open_soon` accepts an IPv4
+host name. The timeout starts after lookup. Check `nds.Transfer.progress`
+each frame. On `.Done`, send or receive a file, or take back the stream
+with `detach_socket`. To cancel, call `nds.Transfer.close(move c)`.
 
-| Old `nds.Net` operation | With `nds.Sockets` |
+| Operation | With `nds.Sockets` |
 | --- | --- |
-| `open` | `std.sys.Net.connect` with a `SocketAddr` and optional timeout. Use `connect_start` and `connect_finish` for a nonblocking dial by address. |
-| `listen`, `accept`, `accept_from` | Keep each `std.sys.Net.listen` descriptor. Set the listener nonblocking, register it for reads with `std.sys.Poll` and call `std.sys.Net.accept_nonblocking` on the ready listener. |
-| `send_some`, `receive` | Set the stream nonblocking and use `send_from` and `recv_upto`. Retry `.WouldBlock` later. A zero read with a nonzero limit means EOF. |
-| `stop_listening`, `close` on plain TCP | `std.sys.Net.close` or `close_quiet` consumes the descriptor. |
+| Connect | `std.sys.Net.connect` takes a `SocketAddr` and optional timeout. Use `connect_start` and `connect_finish` for a nonblocking dial by address. |
+| Listen and accept | Keep each `std.sys.Net.listen` descriptor. Set the listener nonblocking, register it for reads with `std.sys.Poll` and call `std.sys.Net.accept_nonblocking` on the ready listener. |
+| Send and receive | Set the stream nonblocking and use `send_from` and `recv_upto`. Retry `.WouldBlock` later. A zero read with a nonzero limit means EOF. |
+| Peer address | `nds.SocketInfo.peer(fd)` returns the remote address and port. |
+| Close | `std.sys.Net.close` or `close_quiet` consumes the descriptor. |
 
-To send or receive a file in the background on a TCP connection, pass
-ownership to the console. The same code works with a connected client
-or an accepted stream, on IPv4 and IPv6:
+To send or receive a file in the background, give the console ownership of
+a connected client or accepted TCP stream, on IPv4 or IPv6:
 
 ```blood
-fn upload(move fd: std.os.Fd, path: str) -> Option<u32>
-    needs { std.sys.Net, nds.Transfer, nds.Net } {
+fn upload(move fd: std.os.Fd, path: str) -> Option<nds.TransferConnection>
+    needs { std.sys.Net, nds.Transfer } {
     let result = nds.Transfer.attach_socket(move fd)
-    let id = match move result {
-        .Ok(c) => c,
+    let c = match move result {
+        .Ok(connection) => connection,
         .Err(back) => { std.sys.Net.close_quiet(move back); return .None },
     }
-    if !nds.Transfer.send_file(id, path, 0u32) {
-        nds.Net.close(id)
+    if !nds.Transfer.send_file(c, path, 0u32) {
+        nds.Transfer.close(move c)
         return .None
     }
-    .Some(id)
+    .Some(move c)
 }
 ```
 
-Only attach streams from `nds.Sockets` on the same console. If attachment
-fails, the returned descriptor retains its mode and watches. Success
-removes every watch and puts the stream into blocking mode for the worker.
-Do not use the file or connection during the transfer. `nds.Net.close(id)`
-cancels it. After completion, either close the ID or use
-`nds.Transfer.detach_socket(id)` to get a nonblocking `std.os.Fd`.
-A successful detach invalidates the ID. Register the descriptor again if
-needed. `None` leaves ownership unchanged. Never convert IDs to raw fds.
+Only attach streams from `nds.Sockets` on the same console. On failure
+the returned descriptor retains its mode and watches. Success removes
+every watch and puts the stream into blocking mode for the worker.
+Leave the file alone until the job finishes. Read `nds.Transfer.problem()`
+immediately after a failed start or a `.Broken` or `.Full` progress report.
+`nds.Http` and `nds.Tls` share that diagnostic.
 
-`nds.Net` still handles HTTP, HTTPS and TLS connections. Its `send`,
-`receive`, `peer` (IPv4) and `close` work with connection IDs. `wait`
-also observes transfer completion and TCP listeners; use `std.sys.Poll`
-to select sockets and identify them by token. TLS connections cannot be
-detached or used for file transfers. `nds.FakeDevice` simulates transfers
-with `FakeNetControl` and never takes ownership of a real descriptor.
+After completion, either close the connection or detach it. Success
+returns a nonblocking `std.os.Fd`. Register it again if needed. Failure
+returns the original connection; retry later or close it as below:
+
+```blood
+fn stream(move c: nds.TransferConnection) -> Option<std.os.Fd> needs { nds.Transfer } {
+    let result = nds.Transfer.detach_socket(move c)
+    match move result {
+        .Ok(fd) => .Some(move fd),
+        .Err(back) => { nds.Transfer.close(move back); .None },
+    }
+}
+```
+
+## Waiting across services
+
+`nds.Transfer.wait()` wakes on a completed network job or activity on
+TLS connections, idle transfer streams, TCP sockets and listeners. It
+returns `false` to give the frame a turn. It does not consume data,
+identify a socket, or wait for local card copies. Check `progress` for
+the jobs in flight; use `std.sys.Poll` for individual sockets and tokens.
+Use `nds.Transfer.copied()` for the local copy.
+
+`nds.Tls.open` returns a separate `nds.TlsConnection`. Only `nds.Tls`
+can use it for stream I/O; close it with `nds.Tls.close(move c)`.
+TLS streams cannot be detached, polled as descriptors or used for file
+transfers. `nds.Http` handles whole HTTP and HTTPS requests.
+
+`nds.FakeDevice` simulates network jobs, TLS application bytes and
+listener activity with `nds.FakeTransferControl` and `nds.FakeTlsControl`.
+Its wait is an immediate check. The fake returns the original value on
+both attach and detach; it never owns a real descriptor.

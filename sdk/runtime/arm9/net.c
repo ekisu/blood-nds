@@ -138,7 +138,7 @@ void nds_net_leave(void) {
 }
 u32 nds_net_address(void) { return online() ? ntohl(Wifi_GetIP()) : 0; }
 
-// Standard Blood sockets have their own descriptor ownership, separate from nds.Net.
+// Standard Blood sockets have their own descriptor ownership, separate from TLS and transfer slots.
 static bool sock_online(void) { return online(); }
 #include "sockets.h"
 
@@ -286,12 +286,32 @@ u32 nds_net_open_secure(const char *host, u32 len, u32 port) {
     name[len] = 0;
     return keep(dial(name, port, true));
 }
-u32 nds_net_send(u32 c, const u8 *data, u32 len) { Link l = link_of(c); return l.fd >= 0 && link_send(l, data, len); }
-// Bytes read, 0 when nothing has arrived, -1 when the other side closed.
+// The TLS service cannot use HTTP's plain TCP fallback. Even if the wrong
+// slot reaches the shim, no bytes enter or leave a transfer through it.
+u32 nds_net_send(u32 c, const u8 *data, u32 len) {
+#ifdef NDS_HTTPS
+    Tls *tls = link_of(c).tls;
+    if (tls) {
+        bool sent = tls_send(tls, data, len);
+        problem = sent ? "" : "TLS write failed";
+        return sent;
+    }
+#endif
+    problem = "no such TLS connection";
+    return 0;
+}
+// Bytes read, 0 while waiting, -1 on EOF or error.
 s32 nds_net_receive(u32 c, u8 *out, u32 room) {
-    Link l = link_of(c);
-    int n = l.fd < 0 ? LINK_ENDED : link_receive(l, out, room);
-    return n < 0 ? -1 : n;
+#ifdef NDS_HTTPS
+    Tls *tls = link_of(c).tls;
+    if (tls) {
+        int n = tls_receive(tls, out, room);
+        problem = n == LINK_CUT ? "TLS connection interrupted" : "";
+        return n < 0 ? -1 : n;
+    }
+#endif
+    problem = "no such TLS connection";
+    return -1;
 }
 // ---- opening while the program goes on: a thread waits for the host ----
 
@@ -404,7 +424,7 @@ u32 nds_net_peer(u32 c) {
     struct sockaddr_in who;
     socklen_t size = sizeof(who);
     Link l = link_of(c);
-    return l.fd >= 0 && l.family != 6 && getpeername(l.fd, (struct sockaddr *)&who, &size) == 0 ? ntohl(who.sin_addr.s_addr) : 0;
+    return l.tls && l.family != 6 && getpeername(l.fd, (struct sockaddr *)&who, &size) == 0 ? ntohl(who.sin_addr.s_addr) : 0;
 }
 // ---- files that travel by themselves: each has a thread, so the program goes on ----
 
@@ -542,7 +562,7 @@ static s32 promised(const char *head, const char *end) {
     return -1;
 }
 
-// headers are whole lines, each with its \r\n, or nothing when nds.Net refused them.
+// headers are whole lines, each with its \r\n, or nothing when nds.Http refused them.
 // Returns the status, or 0 when there is no whole answer.
 u32 nds_http(const char *url, u32 url_len, const u8 *headers, u32 headers_len, const u8 *body, u32 body_len, u32 post) {
     char host[128], head[640];
