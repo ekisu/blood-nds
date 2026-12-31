@@ -73,7 +73,8 @@ fn common(home: str, root: str, target: Target) -> str
     }
     files(mut hash, home, ["sdk/nds_ui"])?
     files(mut hash, root, ["c", "workspace.blood", "package.lock"])?
-    files(mut hash, nds_host.env("BLOOD_NDS_EMU"), ["bin/nds-emu", "lib/melondsds_libretro.so"])?
+    let emulator = if std.os.windows() { "bin/nds-emu.exe" } else { "bin/nds-emu" }
+    files(mut hash, nds_host.env("BLOOD_NDS_EMU"), [emulator, "lib/melondsds_libretro.so"])?
     let compiler = std.sys.which("blood", .BinaryOnly) ?? fail nds_host.error("cannot find blood")
     hash.update(nds_host.resolve(compiler)?)
     for name in ["BLOOD_NDS_EMU", "BLOOD_NDS_WIFI", "BLOOD_NDS_ASSETS", "NDS_EMU_PACE", "NDS_EMU_VERBOSE"] {

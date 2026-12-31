@@ -22,7 +22,7 @@
 ## Changing the kit
 
 - Keep command parsing in the CLI and reusable host operations in `tools/`. Prefer Blood for new logic. Keep game-facing rules in `sdk/nds/` and isolate hardware operations behind `nds.Shim`.
-- The root `workspace.blood` contains the CLI and its host libraries. Keep host dependencies out of game workspaces. The LLVM splitter and emulator use C++, the console runtime uses C, and integration tests use Bash and Perl.
+- The root `workspace.blood` contains the CLI and its host libraries. Keep host dependencies out of game workspaces. The LLVM splitter uses C++, the emulator frontend and console runtime use C, and integration tests use Bash and Perl.
 - Edit the SDK sources. `sync` copies them into a game's `.nds/nds` and optional `.nds/nds_ui`, then generates `.nds/assets`. Keep those paths and package names stable. Check `tools/testing/keys.blood` when changing which inputs affect a build or test.
 - Keep `sdk/nds/hardware.blood`, `tools/build/calls.blood` and the ARM9 implementations in step. The ARM7/ARM9 directories describe the current native build; application Blood code runs on ARM9.
 - The installed wrapper sets `BLOOD_NDS_HOME` to its copy of `apps/`, `sdk/`, `tools/` and `template/`. Keep the checkout and installed layouts in sync in `flake.nix`.

@@ -6,12 +6,16 @@ fn word(c: u8) -> bool { std.text.is_ascii_alnum(c) || c == '_' }
 /// Members are paths relative to the workspace. A ROM build replaces its private
 /// copies, so a member must not escape that directory or overlap a generated link.
 priv fn valid_member(name: str) -> bool {
-    if name == "" || !word(name.byte(0)) { return false }
+    if name == "" || (!word(name.byte(0)) && name.byte(0) < 128) { return false }
     let bytes: [u8] = name
-    for c in bytes { if !word(c) && c != '-' && c != '/' && c != '.' { return false } }
+    for c in bytes { if c < 128 && !word(c) && c != '-' && c != '/' && c != '.' && c != ' ' { return false } }
     let path = name.split("/")
-    if path[0] == "build" || path[0] == "assets" || path[0] == "c" { return false }
-    for item in path { if item == "" || item == "." || item == ".." { return false } }
+    let parent = if std.os.windows() { std.text.lower(path[0]) } else { path[0].clone() }
+    if parent == "build" || parent == "assets" || parent == "c" { return false }
+    for item in path {
+        if item == "" || item == "." || item == ".." { return false }
+        if std.os.windows() && (item.ends_with(".") || item.ends_with(" ")) { return false }
+    }
     true
 }
 

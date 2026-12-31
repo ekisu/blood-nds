@@ -111,8 +111,9 @@ END
 cat > game/kept_tests.blood <<'END'
 namespace game
 
-/// A test with a doc comment.
-test "a sum" { let n = 2u32; assert twice(n) == 4u32 }
+/// A test with a doc comment and a multiline declaration.
+test "a sum"
+{ let n = 2u32; assert twice(n) == 4u32 }
 test "an emulated DS" { provide { nds.Console.Emulated } { assert nds.Console.EmulatedControl.pixel(.Top, 0u32, 0u32) == nds.Color { r: 0u32, g: 0u32, b: 0u32 } && twice(1u32) == 2u32 } }
 END
 silent "did not run" "$tool" test
@@ -170,6 +171,7 @@ says "all before" "$tool" test --rom
 set -eu
 "$real_blood" "$@"
 if [ "$1" = test ] && [ "${2:-}" = --exact ] && [ -f "$edit" ]; then mv "$edit" game/more.blood; fi
+if [ "$1" = --version ] && [ -f "$edit.rom" ]; then mv "$edit.rom" game/more.blood; fi
 END
   chmod +x "$tmp/edit/blood"
   export PATH="$tmp/edit:$PATH"
@@ -177,6 +179,12 @@ END
   sed 's/n \* 2u32/n * 3u32/' game/more.blood > "$edit"
   if "$tool" test > "$tmp/said" 2>&1 || ! grep -q "failed=2" "$tmp/said"; then cat "$tmp/said" >&2; exit 1; fi
   sed -i 's/n \* 3u32/n * 2u32/' game/more.blood
+  # An edit during the compiler check must reach the ROM built for the new inputs.
+  sed 's/n \* 2u32/n * 5u32/' game/more.blood > "$edit.rom"
+  if "$tool" test --rom > "$tmp/said" 2>&1 || ! grep -q '1 passed, 1 failed, in a ROM' "$tmp/said"; then
+    cat "$tmp/said" >&2; exit 1
+  fi
+  sed -i 's/n \* 5u32/n * 2u32/' game/more.blood
 )
 # Blood does not see what a test finds in a file, however far from the test it is read.
 cat >> game/more.blood <<'END'

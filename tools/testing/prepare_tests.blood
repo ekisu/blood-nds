@@ -3,9 +3,20 @@ namespace nds_testing
 test "the test build only replaces game members inside its own folder" {
     let list = members("Workspace { members: [\"game\" // hello\n \"lib/core\", \".nds/nds\", \".nds/assets\"] }")
     assert list == .Some(["game", "lib/core"])
+    assert members("Workspace { members: [\"game core\", \"jogos/ação\"] }") == .Some(["game core", "jogos/ação"])
     for path in ["../other", "game/../..", "c/x", "/tmp", "build", "game//lib"] {
         assert members("Workspace { members: [\"$path\"] }") is .None
     }
+}
+
+test "ROM selection accepts multiline declarations and keeps each body's line number" {
+    let p = Program { space: "game", main: "main" }
+    let source = "namespace game\npub extern service Video{\n}\n/// docs\ntest \"a { case\"\n    (seed: u64)\n{\n    assert true\n}\ntest\n    \"next\"\n    { assert true }\n"
+    let result = test_source(mut p, "game core/a.blood", source, .None)
+    assert p.services == ["nds.Console", "Video"]
+    assert p.tests.len() == 2 && p.tests[0].location == "game core/a.blood:5"
+    assert p.tests[0].call.contains("seed") && p.tests[1].location == "game core/a.blood:10"
+    assert result.lines()[7] == "    assert true" && result.lines()[11].contains("nds_rom_test_1")
 }
 
 test "turn seeded cases into calls and leave line numbers for skipped tests" {

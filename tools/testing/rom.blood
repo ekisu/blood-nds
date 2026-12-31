@@ -50,15 +50,17 @@ pub fn rom(home: str, p: nds_build.Project, only: Option<str>)
     let root = p.root
     let out = if only is .Some(_) { "build/rom-k" } else { "build/rom" }
     let dir = "$root/$out"
-    let tests = prepare(root, dir, p.config.entry, only)?
-    for name in ["keys.tsv", "passed", "shots"] { std.sys.Fs.remove_tree("$dir/$name")? }
-    std.sys.Fs.make_dir_all("$dir/shots")?
+    // Snapshot inputs before copying tests: a concurrent edit must never give
+    // an older generated program a newer source file's cache key.
     let before: Option<Receipt> = .None
     if only is .None && nds_host.env("BLOOD_NO_VERDICT_CACHE") == "" {
         nds_build.need_blood(root)?
         nds_build.sync(home, p)?
         before = receipt(home, root)
     }
+    let tests = prepare(root, dir, p.config.entry, only)?
+    for name in ["keys.tsv", "passed", "shots"] { std.sys.Fs.remove_tree("$dir/$name")? }
+    std.sys.Fs.make_dir_all("$dir/shots")?
     let plans: Vec<Verdict> = []
     let kept = Vec.filled(tests.len(), false)
     if before is .Some(record) {

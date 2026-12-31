@@ -17,9 +17,17 @@ struct Program {
     found: bool = false,
 }
 
-priv fn header(line: str) -> Option<(str, str, str)> {
-    let rest = line.strip_prefix("test") ?? return .None
-    if rest == "" || !std.text.is_ascii_space(rest.byte(0)) { return .None }
+/// A test's name, parameters and opening brace can be on separate lines.
+/// Keep the declaration's position for diagnostics and the brace's for the body.
+priv fn header(lines: Vec<str>, start: u64) -> Option<(str, str, str, u64)> {
+    let rest = lines[start].strip_prefix("test") ?? return .None
+    if rest != "" && !std.text.is_ascii_space(rest.byte(0)) { return .None }
+    let i = start
+    while rest.trim_start() == "" {
+        i += 1
+        if i == lines.len() { return .None }
+        rest = lines[i].clone()
+    }
     let text = rest.trim_start().strip_prefix("\"") ?? return .None
     let end = 0u64
     while end < text.len && text.byte(end) != '"' {
@@ -27,13 +35,19 @@ priv fn header(line: str) -> Option<(str, str, str)> {
         end += 1
     }
     if end >= text.len { return .None }
-    let parts = text[end + 1..text.len].split_once("{") ?? return .None
+    let tail = text[end + 1..text.len].clone()
+    while !tail.contains("{") {
+        i += 1
+        if i == lines.len() { return .None }
+        tail.push("\n${lines[i]}")
+    }
+    let parts = tail.split_once("{") ?? return .None
     let params = parts.before.trim()
     let takes = if params == "" { "" } else {
         let args = params.strip_prefix("(") ?? return .None
         (args.strip_suffix(")") ?? return .None).trim()
     }
-    .Some((text[0..end].clone(), takes, parts.after))
+    .Some((text[0..end].clone(), takes, parts.after, i))
 }
 
 priv fn skip_reason(takes: str, body: str) -> str {
@@ -87,13 +101,16 @@ fn test_source(mut program: Program, path: str, source: str, only: Option<str>) 
         let line = lines[i]
         let words = line.split_whitespace()
         if words.len() > 1 && words[0] == "namespace" { ns = words[1].clone() }
-        if words.len() >= 4 && line.starts_with("pub extern service ") { program.services.push(words[3].clone()) }
+        if words.len() >= 4 && line.starts_with("pub extern service ") {
+            let name = if (try words[3].split_once("{")) is .Ok(parts) { parts.before } else { words[3].clone() }
+            program.services.push(name)
+        }
         let entry = ns == program.space && (line.starts_with("pub fn $main(") || line.starts_with("fn $main("))
-        let block = header(line)
+        let block = header(lines, i)
         if entry || block is .Some(_) {
-            result.push("\n".repeat(i - start))
             let location = "$path:${i + 1}"
-            let body = if block is .Some((_, _, rest)) { rest.clone() } else { line.clone() }
+            let body = if block is .Some((_, _, rest, brace)) { i = brace; rest.clone() } else { line.clone() }
+            result.push("\n".repeat(i - start))
             if !body.trim_end().ends_with("}") {
                 while i + 1 < lines.len() {
                     i += 1
@@ -102,7 +119,7 @@ fn test_source(mut program: Program, path: str, source: str, only: Option<str>) 
                 }
             }
             if entry { program.found = true }
-            else if block is .Some((name, takes, _)) { result.push(program.add(ns, name, location, only, takes, body)) }
+            else if block is .Some((name, takes, _, _)) { result.push(program.add(ns, name, location, only, takes, body)) }
         } else {
             for j in start..i { result.push("${lines[j]}\n") }
             result.push(line)
