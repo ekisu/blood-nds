@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+# Run the public Blood layer through the ARM9 shim with deterministic addrinfo
+# lists. No radio, host resolver, or network traffic.
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+cd "$tmp"
+cp "$root"/sdk/nds/*.blood .
+rm -f *_tests.blood
+cp "$root/sdk/runtime/arm9/dns.h" .
+cat > package.blood <<'BLOOD'
+Package {
+    name: "nds"
+    caps: []
+    ffi: Ffi { symbols: ["nds_*"], common: Link { c_sources: ["resolver.c"] } }
+}
+BLOOD
+cat > resolver.c <<'C'
+#include <assert.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+#ifdef _WIN32
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#else
+#include <netdb.h>
+#include <netinet/in.h>
+#endif
+
+typedef uint8_t u8;
+typedef uint32_t u32;
+
+static bool prepared, allocated;
+static bool online(void) { return true; }
+static void keep_name_servers(void) { assert(!prepared && !allocated); prepared = true; }
+static struct addrinfo records[5];
+static void release(struct addrinfo *head) {
+    assert(allocated && head == records);
+    allocated = false;
+}
+
+static int lookup(const char *name, const char *service, const struct addrinfo *hint, struct addrinfo **out) {
+    assert(prepared && !allocated && !service && hint->ai_socktype == SOCK_STREAM);
+    prepared = false;
+    int family = hint->ai_family;
+    assert(family == AF_INET || family == AF_INET6);
+    if (!strcmp(name, "empty.test")) return EAI_NONAME;
+    if (!strcmp(name, "error.test")) return EAI_FAIL;
+    if (!strcmp(name, "platform.test")) return 204; // DSWifi EAI_FAMILY
+    if (!strcmp(name, "memory.test") && family == AF_INET6) return EAI_MEMORY;
+    if (!strcmp(name, "v6.test") && family == AF_INET) return EAI_FAIL;
+    static struct sockaddr_in v4 = {.sin_family = AF_INET};
+    static struct sockaddr_in6 v6 = {.sin6_family = AF_INET6};
+    memcpy(&v4.sin_addr, (u8[]){192, 0, 2, 1}, 4);
+    memcpy(&v6.sin6_addr, (u8[16]){0x20, 1, 0x0d, 0xb8, [15] = 1}, 16);
+    int n = !strcmp(name, "full.test") ? 5 : 3;
+    for (int i = 0; i < n; i++) {
+        records[i] = (struct addrinfo){
+            .ai_family = family,
+            .ai_addr = family == AF_INET ? (void *)&v4 : (void *)&v6,
+            .ai_addrlen = family == AF_INET ? sizeof(v4) : sizeof(v6),
+            .ai_next = i + 1 == n ? NULL : &records[i + 1],
+        };
+    }
+    if (n == 3) records[0].ai_addrlen = 1; // skip short records
+    allocated = true;
+    *out = records;
+    return 0;
+}
+#define getaddrinfo lookup
+#define freeaddrinfo release
+#include "dns.h"
+C
+cat > resolver_tests.blood <<'BLOOD'
+namespace nds
+
+test "DNS uses both families, releases answers, and preserves DSWifi errors" {
+    provide { Dns } {
+        assert std.sys.Dns.resolve("192.0.2.9")? == ["192.0.2.9"]
+        assert std.sys.Dns.resolve("2001:0DB8::9")? == ["2001:db8::9"]
+        assert std.sys.Dns.resolve("dual.test")? == ["192.0.2.1", "2001:db8::1"]
+        assert std.sys.Dns.resolve("v6.test")? == ["2001:db8::1"]
+        assert (try std.sys.Dns.resolve("empty.test")) is .Err(.NotFound { .. })
+        assert (try std.sys.Dns.resolve("error.test")) is .Err(.ServerFailure { .. })
+        assert (try std.sys.Dns.resolve("memory.test")) is .Err(.OutOfMemory { .. })
+        assert (try std.sys.Dns.resolve("full.test")) is .Err(.OutOfMemory { .. })
+        assert (try std.sys.Dns.resolve("platform.test")) == .Err(std.sys.DnsError.Platform { host: "platform.test", code: 204i32 })
+    }
+}
+BLOOD
+blood test --offline --timeout 15

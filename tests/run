@@ -20,6 +20,9 @@ echo "== host tools"
   blood build blood_nds.main --offline --frozen --release -o "$tool"
 )
 echo "== nds package"; (cd "$root/sdk/nds" && blood test)
+echo "== DS system counter"
+cc -std=c11 -Wall -Wextra "$root/tests/counter.c" -o "$tmp/counter"
+"$tmp/counter"
 echo "== the computer's side of the lab"; "$root/tests/lab"; "$root/tests/lab-old"
 echo "== the lab on an emulated DSi"; "$root/tests/lab-emu"
 echo "== joining a network"; "$root/tests/join"
@@ -30,8 +33,10 @@ echo "== the keys of the Wi-Fi"; "$root/tests/keys"
 echo "== the signatures of the Wi-Fi"; "$root/tests/mic"
 echo "== scripts that play"; "$root/tests/script"
 echo "== random numbers for HTTPS"; "$root/tests/random"
+echo "== DNS with a simulated resolver"; "$root/tests/dns"
 echo "== TCP and UDP on IPv4 and IPv6 loopback"; "$root/tests/sockets"
 echo "== what TCP does on bad networks"; "$root/tests/tcp"
+echo "== stopwatch"; (cd "$root/examples/stopwatch" && "$tool" test && "$tool" build)
 echo "== breakout"; (cd "$root/examples/breakout" && "$tool" test && "$tool" test --rom && "$tool" build)
 echo "== timer, with ui"; cd "$root/examples/timer"; "$tool" sync; blood pkg fetch; "$tool" test; "$tool" test --rom; "$tool" build; "$tool" emu run 8
 # Its Start button is green.
@@ -386,6 +391,24 @@ done
 if grep -Ei ' (nds_net_|nds_http|nds_sock_|nds_wifi_|dswifi_|wifi_|lwip_)' "$tmp/names" >&2; then
     echo "the local copy pulled networking into the ROM" >&2; exit 1
 fi
+echo "== TLS and transfer connections cannot be interchanged"
+cat > game/wrong_stream.blood <<'END'
+namespace game
+
+fn invalid(c: nds.TransferConnection) -> bool needs { nds.Tls } {
+    nds.Tls.send(c, b"must not reach plain TCP")
+}
+END
+must_fail "type_mismatch" blood check --offline
+cat > game/wrong_stream.blood <<'END'
+namespace game
+
+fn invalid(c: nds.TlsConnection) -> bool needs { nds.Transfer } {
+    nds.Transfer.send_file(c, "/test", 0u32)
+}
+END
+must_fail "type_mismatch" blood check --offline
+rm game/wrong_stream.blood
 echo "== a slow program notices that the network is gone"
 cat > game/main.blood <<'END'
 namespace game

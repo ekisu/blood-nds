@@ -25,23 +25,45 @@ test "an incomplete caller walk cannot exclude a host read" {
     assert callers(both, [CONSOLE, "game.Read"], bindings, all) is .None
 }
 
-test "the SDK socket declarations do not make an unrelated emulator test read the host" {
+test "the SDK socket, clock and poll declarations do not make an unrelated emulator test read the host" {
     let game = "{\"name\":\"game.a\",\"binding\":\"game.a\",\"kind\":\"test\",\"file\":\"game/a.blood\",\"line\":2}"
     let emulator = "{\"target\":\"$CONSOLE\",\"binding\":\"$CONSOLE\",\"mode\":\"all\",\"edges\":\"all\",\"count\":1,\"callers\":[$game]}"
-    let net = "std.sys.Net.Live"
     let host = "{\"name\":\"std.sys.Host\",\"binding\":\"std.sys.Host\",\"kind\":\"bundle\",\"file\":\"std/sys.blood\",\"line\":0}"
-    let sdk = "{\"name\":\"nds.Sockets\",\"binding\":\"nds.Sockets\",\"kind\":\"bundle\",\"file\":\".nds/nds/sockets.blood\",\"line\":99}"
-    let network = "{\"target\":\"$net\",\"binding\":\"$net\",\"mode\":\"all\",\"edges\":\"all\",\"count\":2,\"callers\":[$host,$sdk]}"
-    let text = "{\"ok\":true,\"count\":2,\"items\":[$emulator,$network]}"
     let all: Map<str, str> = Map.new()
     all.insert("game.a", "ok")
     let bindings: Set<str> = Set.new()
-    let targets: Vec<str> = [CONSOLE, net]
-    assert callers(std.json.Doc.parse(text)?, targets, bindings, all) == .Some(["game.a"])
-    assert callers(std.json.Doc.parse(text.replace(sdk, game))?, targets, bindings, all) is .None
-    // Transfer uses the console shim. A path from there to a host service would invalidate the result.
-    let transfer = "{\"name\":\"nds.HardwareTransfer\",\"binding\":\"nds.HardwareTransfer\",\"kind\":\"layer\",\"file\":\".nds/nds/hardware.blood\",\"line\":1}"
-    assert callers(std.json.Doc.parse(text.replace(sdk, transfer))?, targets, bindings, all) is .None
-    let other = text.replace(".nds/nds/sockets.blood", "game/other.blood")
-    assert callers(std.json.Doc.parse(other)?, targets, bindings, all) is .None
+    for (target, file, kind, name) in [
+        ("std.sys.Poll.Live", "poll.blood", "bundle", "nds.Poll"),
+        ("std.sys.Poll.Live", "poll.blood", "layer", "nds.ConsolePoll"),
+        ("std.sys.Poll.Live", "poll.blood", "layer", "nds.ConsoleFramePoll"),
+        ("std.sys.Poll.Live", "poll.blood", "layer", "nds.FakeFramePoll"),
+        ("std.sys.Net.Live", "sockets.blood", "bundle", "nds.Sockets"),
+        ("std.sys.Clock.Live", "system_clock.blood", "bundle", "nds.SystemClock"),
+        ("std.sys.Clock.Live", "system_clock.blood", "layer", "nds.ConsoleClock"),
+    ] {
+        let targets: Vec<str> = [CONSOLE, target.clone()]
+        let sdk = "{\"name\":\"$name\",\"binding\":\"$name\",\"kind\":\"$kind\",\"file\":\".nds/nds/$file\",\"line\":99}"
+        let live = "{\"target\":\"$target\",\"binding\":\"$target\",\"mode\":\"all\",\"edges\":\"all\",\"count\":2,\"callers\":[$host,$sdk]}"
+        let text = "{\"ok\":true,\"count\":2,\"items\":[$emulator,$live]}"
+        assert callers(std.json.Doc.parse(text)?, targets, bindings, all) == .Some(["game.a"])
+        assert callers(std.json.Doc.parse(text.replace(sdk, game))?, targets, bindings, all) is .None
+        // Transfer uses the console shim. A path from there to a host service would invalidate the result.
+        let transfer = "{\"name\":\"nds.HardwareTransfer\",\"binding\":\"nds.HardwareTransfer\",\"kind\":\"layer\",\"file\":\".nds/nds/hardware.blood\",\"line\":1}"
+        assert callers(std.json.Doc.parse(text.replace(sdk, transfer))?, targets, bindings, all) is .None
+        let other = text.replace(".nds/nds/$file", "game/other.blood")
+        assert callers(std.json.Doc.parse(other)?, targets, bindings, all) is .None
+        assert callers(std.json.Doc.parse(text.replace(name, "game.Other"))?, targets, bindings, all) is .None
+    }
+}
+
+test "only the SDK DNS declarations are skipped when checking for host reads" {
+    let dns = "std.sys.Dns.Live"
+    let bundle = "{\"name\":\"nds.Dns\",\"kind\":\"bundle\",\"file\":\".nds/nds/dns.blood\"}"
+    let layer = bundle.replace("nds.Dns", "nds.ConsoleDns").replace("bundle", "layer")
+    assert console_declaration(dns, std.json.Doc.parse(bundle)?.root())
+    assert console_declaration(dns, std.json.Doc.parse(layer)?.root())
+    assert !console_declaration("std.sys.Net.Live", std.json.Doc.parse(layer)?.root())
+    assert !console_declaration(dns, std.json.Doc.parse(bundle.replace("bundle", "test"))?.root())
+    assert !console_declaration(dns, std.json.Doc.parse(layer.replace(".nds/nds/", "game/"))?.root())
+    assert !console_declaration(dns, std.json.Doc.parse(layer.replace("ConsoleDns", "Unknown"))?.root())
 }
