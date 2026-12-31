@@ -1,9 +1,67 @@
 namespace nds
 
-/// The DS system counter and RTC for `std.sys.Clock`. Provide alongside `nds.Console`
-/// or `nds.Console.Emulated`. For `wall`, set the console clock to UTC: the DS
-/// supplies no time zone. `sleep` blocks without drawing or reading the controls.
-pub layer SystemClock = { ClockShim, ConsoleClock }
+/// Elapsed time only. Reading the counter and waiting never require a civil clock.
+pub shareable service Monotonic {
+    /// Nanoseconds from the same origin as nds.Clock.micros().
+    fn now() -> u64;
+    /// Block this task without advancing the game loop.
+    fn sleep(d: std.time.Duration);
+}
+
+/// ARM9 timing for nds.Console and nds.Console.Emulated. No implicit UTC policy.
+pub layer TimeSource = { ClockShim, ConsoleMonotonic }
+
+priv layer ConsoleMonotonic: Monotonic needs { ClockShim } {
+    fn now() -> u64 { clock_ns(ClockShim.micros_after(0u32)) }
+
+    fn sleep(d: std.time.Duration) {
+        let us = clock_wait_us(d)
+        if us == 0 { return }
+        let now = ClockShim.micros_after(0u32)
+        let end = now.saturating_add(us)
+        while now < end {
+            now = ClockShim.micros_after(clock_slice_us(now, end))
+        }
+    }
+}
+
+/// A UTC reading paired with the counter at that instant, from the same boot.
+@derive(Copy)
+pub struct UtcSample {
+    pub utc: std.time.Timestamp
+    pub at_ns: u64
+}
+
+/// Supply UTC from a sample. This says nothing about the user's local time zone.
+pub layer nds.Clock.FromUtc(sample: UtcSample): std.sys.Clock needs { Monotonic } {
+    fn now() -> u64 { Monotonic.now() }
+    fn sleep(d: std.time.Duration) { Monotonic.sleep(d) }
+    fn wall() -> std.time.Timestamp {
+        let elapsed = Monotonic.now().saturating_sub(sample.at_ns)
+        let ns = std.num.min<u64>(elapsed, 9223372036854775807u64).to_i64()
+        std.time.Timestamp { ns: sample.utc.ns.saturating_add(ns) }
+    }
+    fn zone_offset(_t: std.time.Timestamp) -> i64 fails { std.sys.IoError } {
+        fail std.sys.io(.Invalid, "")
+    }
+}
+
+/// Interpret the console's civil clock in a fixed zone (seconds east of UTC).
+/// Only use this for a known constant offset. No daylight saving transitions.
+pub layer nds.Clock.FixedOffset(seconds_east: i32): std.sys.Clock needs { Monotonic, ClockShim } {
+    fn now() -> u64 { Monotonic.now() }
+    fn sleep(d: std.time.Duration) { Monotonic.sleep(d) }
+    fn wall() -> std.time.Timestamp {
+        clock_wall(ClockShim.rtc_seconds(), seconds_east)
+    }
+    fn zone_offset(_t: std.time.Timestamp) -> i64 fails { std.sys.IoError } {
+        seconds_east.to_i64()
+    }
+}
+
+priv fn clock_wall(local: u32, seconds_east: i32) -> std.time.Timestamp {
+    std.time.Timestamp { ns: (local.to_i64() - seconds_east.to_i64()) * 1000000000 }
+}
 
 priv fn clock_ns(micros: u64) -> u64 {
     if micros > std.u64.MAX / 1000 { std.u64.MAX } else { micros * 1000 }
@@ -18,30 +76,4 @@ priv fn clock_wait_us(d: std.time.Duration) -> u64 {
 // watchdog and finish well within the emulator's per-call timeout.
 priv fn clock_slice_us(now: u64, end: u64) -> u32 {
     std.num.min<u64>(end.saturating_sub(now), 250000u64).to_u32()
-}
-
-priv fn clock_wall(seconds: u32) -> std.time.Timestamp {
-    std.time.Timestamp { ns: seconds.to_i64() * 1000000000 }
-}
-
-priv layer ConsoleClock: std.sys.Clock needs { ClockShim } {
-    fn now() -> u64 { clock_ns(ClockShim.micros_after(0u32)) }
-
-    fn wall() -> std.time.Timestamp {
-        clock_wall(ClockShim.rtc_seconds())
-    }
-
-    fn zone_offset(_t: std.time.Timestamp) -> i64 fails { std.sys.IoError } {
-        fail std.sys.io(.Invalid, "")
-    }
-
-    fn sleep(d: std.time.Duration) {
-        let us = clock_wait_us(d)
-        if us == 0 { return }
-        let now = ClockShim.micros_after(0u32)
-        let end = now.saturating_add(us)
-        while now < end {
-            now = ClockShim.micros_after(clock_slice_us(now, end))
-        }
-    }
 }
