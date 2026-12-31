@@ -579,7 +579,7 @@ pub linear struct TlsConnection { priv id: u32 }
 pub service Tls {
     /// Connect and verify the server certificate for `host` before returning.
     fn open(host: str, port: u32) -> Option<TlsConnection>;
-    /// Send all bytes through TLS. A blocked write can wait up to ten seconds.
+    /// Send all bytes through TLS. Each wait for socket readiness can block for up to 15 seconds.
     fn send(connection: TlsConnection, data: [u8]) -> bool;
     /// Decrypted bytes, possibly empty while waiting. On `None`, [[nds.Tls.problem]]
     /// is empty for clean EOF and describes an interrupted stream otherwise.
