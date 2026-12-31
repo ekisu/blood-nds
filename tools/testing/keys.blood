@@ -1,4 +1,4 @@
-/// Blood 0.0.26 reports a test's reachable code only after it runs. Hash all local
+/// Blood 0.0.28 reports a test's reachable code only after it runs. Hash all local
 /// packages up front, together with the assets, compiler, runtime and emulator.
 namespace nds_testing
 

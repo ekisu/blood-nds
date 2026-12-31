@@ -1,7 +1,7 @@
 namespace nds_build
 
 /// tools/llvm/rewrite.blood edits this version's exact IR. Keep the pin in step with the flake.
-pub const BLOOD_VERSION: str = "0.0.26"
+pub const BLOOD_VERSION: str = "0.0.28"
 
 pub fn need_blood(root: str)
     needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { nds_host.Error, std.sys.IoError } {
