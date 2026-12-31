@@ -67,7 +67,7 @@ peak use on hardware before reducing it. The BIOS System stack is a
   reopen without the table. Check reads near the end of a fragmented ROM.
 - [mbedtls.nix](../mbedtls.nix) builds the optional ARM9 HTTPS client with
   [console settings](../mbedtls_nds.h) and [packed trust roots](../roots.pl).
-  Only TLS 1.3 is compiled. The derivation checks the ARM9 archive for the
+  The [TLS 1.3 profile](../tls13.h) also excludes TLS 1.2 key derivations. The derivation checks the ARM9 archive for the
   client handshake and rejects legacy protocol symbols. Rebuild the library
   and its headers together. DSWifi uses a separate ARM7 build for WPA2. Check
   `tests/random` and HTTPS on a DSi when updating it.

@@ -292,9 +292,9 @@ A DSi has memory to spare, so its programs get their own build of [DSWifi](https
 ### HTTPS
 
 With `https = true`, `nds.Http` accepts `https://` addresses. The runtime
-uses Mbed TLS to verify the server certificate and hostname before sending
+requires TLS 1.3 and uses Mbed TLS to verify the server certificate and hostname before sending
 the request. Each connection belongs to that request and closes when it
-ends. HTTPS adds about 510 KB to the ROM. `nds.Http` and `nds.Transfer`
+ends. `nds.Http` and `nds.Transfer`
 share a network diagnostic. Read `problem()` on the service that failed
 before another operation overwrites it.
 
