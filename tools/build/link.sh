@@ -1,9 +1,10 @@
 # link.sh game|lab|console : compile C with BlocksDS and pack a ROM. Runs inside build/.
 #   game  the runtime, the program in blood.o and the generated headers in gen/
 #   lab   the lab app
-#   console  the runtime alone, for tests that run on a computer (runtime/console.c)
+#   console  the runtime alone, for tests that run on a computer (sdk/runtime/arm9/console.c)
 set -e
-src=$BLOOD_NDS_RUNTIME
+home=$(cd "$(dirname "$0")/../.." && pwd)
+src=$home/sdk/runtime/arm9
 gcc=$WONDERFUL_TOOLCHAIN/toolchain/gcc-arm-none-eabi/bin/arm-none-eabi-gcc
 sdk=$BLOCKSDS
 arm7=$sdk/sys/arm7/main_core/arm7_dswifi_maxmod.elf wifi=$sdk/libs/dswifi
@@ -11,7 +12,7 @@ runtime="$src/runtime.c $src/video.c $src/space.c $src/audio.c $src/device.c $sr
 case $1 in
   game) inputs="$runtime blood.o" icon=gen/icon.bmp banner=$(cat gen/banner.txt) ;;
   console) inputs="$runtime $src/console.c" icon= banner="blood-nds tests" ;;
-  lab) inputs=$src/lab.c icon= banner="blood-nds lab" ;;
+  lab) inputs=$home/apps/lab/lab.c icon= banner="blood-nds lab" ;;
 esac
 # Only in the ROM of lab play: one more object, even empty, moves code in the others.
 if [ "$1" = game ] && grep -q NDS_PLAY gen/config.h; then inputs="$inputs $src/play.c"; fi
@@ -34,7 +35,7 @@ if [ "$1" != lab ]; then for d in "${BLOOD_NDS_ASSETS:-../assets}/files" gen/rom
 [ -z "$dirs" ] || pack="$pack -d$dirs"
 [ -f "$icon" ] || icon=$sdk/sys/icon.bmp
 flags="-marm -mcpu=arm946e-s+nofp -std=gnu17 -O2 -Wall -ffunction-sections -fdata-sections \
-  -D__NDS__ -DARM9 -Igen -I$src -I$sdk/libs/libnds/include -I$wifi/include -I$sdk/libs/maxmod/include \
+  -D__NDS__ -DARM9 -Igen -I$src -I$home/sdk/runtime/shared -I$sdk/libs/libnds/include -I$wifi/include -I$sdk/libs/maxmod/include \
   -specs=$sdk/sys/crts/$specs.specs $https ${BLOOD_NDS_LAB_EMU:+-DNDS_EMU}"
 
 # Most C is the same in every ROM, so its objects are kept, for all games. The key is everything that
@@ -91,7 +92,7 @@ done
 cat objects/link.said >&2
 [ -n "${linked:-}" ] || exit 1
 # Main memory is slow, and the cache in front of it holds 8 KB of code. What a program runs the most goes to
-# the fast code memory it leaves empty: see libexec/fast.
+# the fast code memory it leaves empty: see tools/build/fast.
 # faster NAME
 faster() {
   perl "$(dirname "$0")/fast" objects/map > objects/fast || return 1

@@ -49,7 +49,7 @@ bool card_ready(void) {
 
 // ---- emulator ----
 
-// In a build for the emulator, the program and nds/emulator.h talk through this box. It is read and
+// In a build for the emulator, the program and sdk/nds/emulator.h talk through this box. It is read and
 // written past the cache, because the emulator writes to memory directly.
 #ifdef NDS_EMU
 static EmuBox emu_box __attribute__((aligned(32), used)) = {.magic = EMU_MAGIC};
@@ -278,7 +278,7 @@ static bool overflowed(const vu32 *end) {
 // stack of its own instead, all in main memory.
 //
 // Two things look after it. A function of the program with 256 bytes of locals or more asks as it begins
-// whether they fit, and stops the program before it writes anything (libexec/lower puts that in). Smaller ones,
+// whether they fit, and stops the program before it writes anything (tools/llvm/lower puts that in). Smaller ones,
 // and C, whose locals are under 200 bytes, cannot pass over the MARKED bytes without writing there.
 extern u32 __sp_usr[], nds_stack_end[];
 #define STACK_END nds_stack_end

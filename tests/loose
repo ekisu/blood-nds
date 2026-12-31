@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # tests/loose: what the lab and a program do when an access point takes the console and lets it go. The code
-# is that of DSWifi with nix/dswifi.patch, runtime/net.c and runtime/lab.c. The card, the access points and
+# is that of DSWifi with nix/dswifi.patch, sdk/runtime/arm9/net.c and apps/lab/lab.c. The card, the access points and
 # the time are made up, in tests/loose-sim.c. BLOOD_NDS_LWIP is the lwip folder of DSWifi's source.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -12,7 +12,7 @@ chmod -R u+w "$wifi"
 # The part of the patch for lwIP, a submodule, is for tests/tcp.
 awk '/^diff /{ours = $0 !~ / a\/lwip\//} ours' "$root/nix/dswifi.patch" > "$tmp/wifi.patch"
 patch -s -d "$wifi" -p1 < "$tmp/wifi.patch"
-cp "$root/runtime/wpa_keys.h" "$wifi/source/arm7/twl/ath/"
+cp "$root/sdk/runtime/arm7/wpa_keys.h" "$wifi/source/arm7/twl/ath/"
 
 # As much of libnds as these files need
 cat > "$tmp/stub/nds.h" <<'END'
@@ -42,12 +42,12 @@ printf '#pragma once\nstruct in6_addr { int x; };\n' > "$tmp/stub/netinet/in.h"
 
 # The parts of the lab and of the runtime that join, and that notice the end
 {
-    sed -n '/^static bool join(void) {/,/^static int open_listener/p' "$root/runtime/lab.c" | head -n -2
+    sed -n '/^static bool join(void) {/,/^static int open_listener/p' "$root/apps/lab/lab.c" | head -n -2
     printf 'static int listener;\nstatic void lab_turn(void) {\n    frame();\n'
-    sed -n '/^        if (dropped || wifi_lost(&watch)) {/,/^        int fd = next_client(listener);/p' "$root/runtime/lab.c" | sed '$d'
+    sed -n '/^        if (dropped || wifi_lost(&watch)) {/,/^        int fd = next_client(listener);/p' "$root/apps/lab/lab.c" | sed '$d'
     echo '}'
 } > "$tmp/lab_part.h"
-sed -n '/^static bool online(void)/,/^\/\/ The same while the program goes on/p' "$root/runtime/net.c" > "$tmp/net_part.h"
+sed -n '/^static bool online(void)/,/^\/\/ The same while the program goes on/p' "$root/sdk/runtime/arm9/net.c" > "$tmp/net_part.h"
 # DSWifi's choice, by the made-up clock
 cat > "$tmp/choice.c" <<'END'
 #include <time.h>

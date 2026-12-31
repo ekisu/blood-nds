@@ -1,7 +1,7 @@
 #!/usr/bin/env perl
 # A game's tests inside a ROM, for `blood-nds test --rom`.
 #   romtests make ENTRY OUT [TEXT] copy the game to OUT with just the tests with TEXT in the name
-#   romtests kept OUT              whether all of them passed before: see libexec/kept
+#   romtests kept OUT              whether all of them passed before: see tools/testing/kept
 #   romtests save OUT              publish the passes after checking the keys again
 #   romtests run EMU ROM OUT       run each test listed by `make`
 #

@@ -18,7 +18,7 @@ socket(my $raw, 2, 2, 0) or die;
 my $up = pack 'a16 s x22', 'lo', 0x41;
 ioctl($raw, 0x8914, $up) or die "lo: $!\n"; # SIOCSIFFLAGS, up and running
 
-my $lab = abs_path($ARGV[0] // dirname(abs_path($0)) . '/../libexec/lab');
+my $lab = abs_path($ARGV[0] // dirname(abs_path($0)) . '/../tools/lab/client');
 my $tmp = tempdir(CLEANUP => 1);
 $ENV{XDG_STATE_HOME} = "$tmp/state";
 sub put { my ($path, $text) = @_; open my $f, '>:raw', $path or die "$path: $!"; print $f $text; close $f }

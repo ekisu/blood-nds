@@ -1,7 +1,7 @@
-/// The real console, over the C runtime in `runtime/`.
+/// The real console, over the C runtime in `sdk/runtime/arm9/`.
 namespace nds
 
-/// What `runtime/*.c` supplies. Keep both sides in step.
+/// What `sdk/runtime/arm9/*.c` supplies. Keep both sides in step.
 pub extern service Shim {
     fn frame() -> u32 = "nds_frame";
     fn pressed() -> u32 = "nds_pressed";
@@ -336,7 +336,7 @@ priv fn entry_in(room: [u8; 264], n: u32) -> Entry {
     Entry { name: std.text.from_utf8_lossy(room[8..end]), folder: n >= 65536u32, size: word_at(room[0..4]), changed: time_of_fat(word_at(room[4..8])) }
 }
 
-// The numbers are MOVES and those after it, in `runtime/runtime.h`.
+// The numbers are MOVES and those after it, in `sdk/runtime/arm9/runtime.h`.
 priv fn progress_of(state: u32, bytes: u32) -> Option<Progress> {
     match state {
         0u32 => .None,

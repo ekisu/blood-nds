@@ -20,7 +20,7 @@ BlocksDS image ──► Wonderful, bin2c, grit ──► libnds + FatFs
               ARM9 applications    DSi ARM7 + Wi-Fi
 ```
 
-[link.sh](../../libexec/link.sh) selects the Wi-Fi pair:
+[link.sh](../../tools/build/link.sh) selects the Wi-Fi pair:
 
 | Build | ARM9 Wi-Fi library | ARM7 program |
 | --- | --- | --- |
@@ -41,11 +41,11 @@ and its bundled lwIP. Review each group separately when updating:
 | --- | --- | --- |
 | ARM7 `wfc.c` | Load a saved sixth connection even when its slot index is zero. Ignore empty entries. | `tests/saved` |
 | ARM9 `access_point.c` | Look longer for a stronger access point, retry a quick refusal and back off after repeated drops. Avoid getting stuck on a single bad access point. | `tests/loose`, `tests/join` |
-| ARM7 `wmi.twl.c`, `wpa.twl.c`, [wpa_keys.h](../../runtime/wpa_keys.h) | Check WPA2 message lengths, replay counters and message integrity codes before accepting keys. Avoid reinstalling the same key. | `tests/mic`, `tests/keys`, then association and rekey on a DSi |
+| ARM7 `wmi.twl.c`, `wpa.twl.c`, [wpa_keys.h](../../sdk/runtime/arm7/wpa_keys.h) | Check WPA2 message lengths, replay counters and message integrity codes before accepting keys. Avoid reinstalling the same key. | `tests/mic`, `tests/keys`, then association and rekey on a DSi |
 | ARM7 card and queues, `wifi_shared.h`, ARM9 `lwip/` | Buffer bursts, move packets with fewer copies and speed up checksums. The extra memory is budgeted for DSi builds. | Check simultaneous send and receive on a DSi; watch drops, memory use and throughput. |
 | lwIP `tcp.c`, `lwipopts.h`, `sys.c` | Adjust socket and queue limits, the TCP timer and retransmission delays so a short radio outage need not stall a game for seconds. | `tests/tcp all` compares the two clocks under simulated loss and delay. |
 
-[arm7.c](../../runtime/arm7.c) supplies the DSi core. The linker reserves 8 KiB
+[arm7.c](../../sdk/runtime/arm7/arm7.c) supplies the DSi core. The linker reserves 8 KiB
 for user interrupt handlers ([#15](https://github.com/ekisu/blood-nds/pull/15)).
 A streaming prototype used 2,064 bytes during WPA2 association; the SDK
 default is 2,048. `dswifi.nix` checks the distance between `__sp_irq_user`
@@ -59,10 +59,10 @@ peak use on hardware before reducing it. The BIOS System stack is a
   with built-in BIOS images, generated firmware and no NAND dump. It leaves
   titles requiring NAND installation on the original path. Check `tests/lab-emu`
   with built-in system files when updating the libretro core.
-- [wifi.h](../../runtime/wifi.h) wraps `wifi_lwip_init` and
+- [wifi.h](../../sdk/runtime/arm9/wifi.h) wraps `wifi_lwip_init` and
   `sys_mark_tcpip_thread` so the TCP/IP thread waits for network setup.
   Revisit when upstream changes initialization order or locking.
-- [device.c](../../runtime/device.c) wraps `fatInitLookupCache` outside the lab
+- [device.c](../../sdk/runtime/arm9/device.c) wraps `fatInitLookupCache` outside the lab
   program. If NitroFS builds an incomplete lookup table for a fragmented ROM,
   reopen without the table. Check reads near the end of a fragmented ROM.
 - [mbedtls.nix](../mbedtls.nix) builds the optional ARM9 HTTPS client with

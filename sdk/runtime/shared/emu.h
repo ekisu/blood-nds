@@ -1,4 +1,4 @@
-// What a ROM built for the emulator and nds/emulator.h say to each other, through main memory.
+// What a ROM built for the emulator and sdk/nds/emulator.h say to each other, through main memory.
 #pragma once
 #include <stdint.h>
 
@@ -15,7 +15,7 @@ typedef struct {
     uint32_t calls;      // where a console ROM has its CallBox, once it is ready
 } EmuBox;
 
-// The calls of a test on the computer (nds/emulated.c), for a console ROM (console.c) to do.
+// The calls of a test on the computer (sdk/nds/emulated.c), for a console ROM (console.c) to do.
 #define CALL_WORDS 65536
 typedef struct {
     uint32_t go, words;   // go is back to 0 when all of them are done

@@ -27,8 +27,8 @@ stdenvNoCC.mkDerivation {
       -DDSWIFI_ENABLE_LWIP -Ilwip/include -Isource/arm9/lwip/include"
     arm7="$common -DARM7 -mthumb -mcpu=arm7tdmi -specs=$sdk/sys/crts/ds_arm7.specs \
       -Imbedtls/include -Isource/arm7/twl/crypto -I$sdk/libs/maxmod/include"
-    cp ${../runtime/arm7.c} source/arm7/main.c
-    cp ${../runtime/wpa_keys.h} source/arm7/twl/ath/wpa_keys.h
+    cp ${../sdk/runtime/arm7/arm7.c} source/arm7/main.c
+    cp ${../sdk/runtime/arm7/wpa_keys.h} source/arm7/twl/ath/wpa_keys.h
     compile() { # FLAGS INTO FOLDERS...
       local flags=$1 into=$2; shift 2
       mkdir -p $into

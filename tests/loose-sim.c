@@ -6,7 +6,7 @@
 void turn(void); // one frame
 
 #ifdef PROGRAM
-// ---- A program: runtime/net.c ----
+// ---- A program: sdk/runtime/arm9/net.c ----
 
 typedef int WifiWatch;
 static WifiWatch watch;
@@ -166,7 +166,7 @@ static void card(void) {
     }
 }
 
-// ---- The lab: runtime/lab.c ----
+// ---- The lab: apps/lab/lab.c ----
 
 typedef int WifiWatch;
 static WifiWatch watch;

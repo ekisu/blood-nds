@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# tests/keys: which keys the Wi-Fi card gets from each message of the router: runtime/wpa_keys.h, which the
+# tests/keys: which keys the Wi-Fi card gets from each message of the router: sdk/runtime/arm7/wpa_keys.h, which the
 # ARM7's DSWifi uses. An emulated DSi has no WPA2, so the card itself is only tried on a console.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -40,7 +40,7 @@ int main(void) {
     return wrong;
 }
 END
-${CC:-cc} -Wall -Wextra -Werror -I"$root/runtime" "$tmp/keys.c" -o "$tmp/keys"
+${CC:-cc} -Wall -Wextra -Werror -I"$root/sdk/runtime/arm7" "$tmp/keys.c" -o "$tmp/keys"
 "$tmp/keys"
 # What the patch does with it: the own key only when told, and no other way in.
 patch=$root/nix/dswifi.patch

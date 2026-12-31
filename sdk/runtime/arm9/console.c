@@ -1,5 +1,5 @@
 // The program of the ROM behind nds.Console.Emulated: it does the calls of a test that runs on the
-// computer (nds/emulated.c), with the same runtime as a game.
+// computer (sdk/nds/emulated.c), with the same runtime as a game.
 #include "runtime.h"
 #include "emu.h"
 
@@ -22,7 +22,7 @@ int blood_main(int argc, char **argv, char **envp) {
         while (!*go) cothread_yield_irq(IRQ_VCOUNT);
         const u32 *next = calls->queue, *end = next + calls->words;
         while (next < end) switch (*next++) {
-#include "calls.inc" // generated from nds.Shim by libexec/calls
+#include "calls.inc" // generated from nds.Shim by tools/build/calls
         default: stop("this ROM and the nds package differ", "");
         }
         calls->pressed = nds_pressed();

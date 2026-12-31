@@ -1,6 +1,6 @@
-# Mbed TLS for the DS's ARM9, and the web's trusted roots in the form runtime/tls.c reads.
+# Mbed TLS for the DS's ARM9, and the web's trusted roots in the form sdk/runtime/arm9/tls.c reads.
 # Games get both only with https = true. The settings follow BlocksDS's own port
-# (github.com/blocksds/packages); runtime/tls.c supplies the clock and the random numbers.
+# (github.com/blocksds/packages); sdk/runtime/arm9/tls.c supplies the clock and the random numbers.
 { stdenvNoCC, fetchurl, perl, cacert, blocksds }:
 stdenvNoCC.mkDerivation rec {
   pname = "mbedtls-nds";
