@@ -1,0 +1,18 @@
+/// A library can log without depending on nds.
+namespace game
+
+priv fn load() needs { std.Log } {
+    std.Log.debug("opening the level")
+    std.Log.log(.Info, "game", "level ready", [.Uint("level", 3), .Bool("bonus", true)])
+}
+
+pub fn main() -> u8 {
+    provide { nds.Console, nds.StdLog(.Info) } {
+        load()
+        nds.Text.print(1u32, 1u32, "Level 3")
+        let _ = nds.Frame.next()
+        nds.Log.shot()
+        nds.Log.line("ready")
+    }
+    0u8
+}

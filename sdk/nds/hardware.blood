@@ -497,6 +497,7 @@ pub layer HardwareNet: Net needs { Shim } {
 
 /// The console itself: `provide { nds.Console } { .. }` in `main`.
 pub layer Console = {
+    LogShim, ConsoleOutput,
     Shim, HardwareVideo, HardwareLayer, HardwareCanvas, HardwarePixels, HardwareSurface, HardwareSpace, HardwareSound, HardwareStream,
     HardwareMic, HardwareSave, HardwareFiles, HardwareMachine, HardwareMemory, HardwareCamera, HardwareWifi, HardwareNet
 }
@@ -506,4 +507,14 @@ pub layer Console = {
 priv shareable extern service ClockShim {
     fn micros_after(wait_us: u32) -> u64 = "nds_clock_micros_after";
     fn rtc_seconds() -> u32 = "nds_clock_seconds";
+}
+
+// The same nds_log binding as Shim.log, without making all of Shim shareable.
+// ARM9 executes Blood on one thread. Emulated writes a whole line on the host.
+priv shareable extern service LogShim {
+    fn log(text: [u8]) = "nds_log";
+}
+
+priv layer ConsoleOutput: LogOutput needs { LogShim } {
+    fn write_event(text: str) { LogShim.log(text) }
 }

@@ -110,7 +110,7 @@ priv fn tile_key(s: FakeState, screen: Screen, layer: u32, x: i32, y: i32) -> Op
     }
 }
 
-pub layer Fake(move script: Vec<Input>): Frame, Video, Layer, Text, Sound, Audio, Save, Log, FakeControl {
+pub layer Fake(move script: Vec<Input>): Frame, Video, Layer, Text, Sound, Audio, Save, Log, FakeControl, LogOutput {
     let state: std.sync.Shared<std.sync.Mutex<FakeState>> = fake_state(move script)
     fn next() -> Input {
         state.with_mutex<FakeState, Input>(|mut s: FakeState| {
@@ -203,6 +203,7 @@ pub layer Fake(move script: Vec<Input>): Frame, Video, Layer, Text, Sound, Audio
         true
     }
     fn line(text: str) { state.with_mutex<FakeState, ()>(|mut s: FakeState| { s.log.push(text.clone()) }) }
+    fn write_event(text: str) { state.with_mutex<FakeState, ()>(|mut s: FakeState| { s.log.push(text.clone()) }) }
     fn shot() {}
 
     fn frames() -> u64 { state.with_mutex<FakeState, u64>(|mut s: FakeState| { s.frames }) }
