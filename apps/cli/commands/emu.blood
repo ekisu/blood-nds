@@ -33,7 +33,7 @@ fn selection(action: Emu) -> nds_emulator.Session
 }
 
 fn emulate(home: str, action: Emu)
-    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env, std.sys.ProcSys, std.sys.Clock }
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env, std.sys.ProcSys, std.sys.Clock, nds_llvm.Splitter }
     fails { nds_host.Error, std.sys.IoError } {
     let session = selection(action)?
     let p = nds_build.project()?

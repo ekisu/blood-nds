@@ -17,7 +17,7 @@ priv fn build_id(root: str, sum: str) -> str needs { std.sys.Process } {
 
 /// Return the ROM path relative to the game. All children get their own working directory.
 pub fn build(home: str, project: Project, mode: Mode) -> str
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock }
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock, nds_llvm.Splitter }
     fails { nds_host.Error, std.sys.IoError } {
     let root = project.root
     let c = project.config

@@ -1,6 +1,9 @@
-// blood-nds-split *.group : link the rewritten shards in order. Write the live program as
-// numbered bitcode files, each with everything opt and llc need to build one object.
+// Link Blood's rewritten shards in order. Write the live program as numbered
+// bitcode files, each with everything opt and llc need to build one object.
+#include <llvm/Bitcode/BitcodeReader.h>
 #include <llvm/Bitcode/BitcodeWriter.h>
+#include <llvm/IR/DiagnosticInfo.h>
+#include <llvm/IR/DiagnosticPrinter.h>
 #include <llvm/IR/Instructions.h>
 #include <llvm/IR/InstIterator.h>
 #include <llvm/IR/Module.h>
@@ -8,33 +11,35 @@
 #include <llvm/Linker/Linker.h>
 #include <llvm/Passes/PassBuilder.h>
 #include <llvm/Support/SourceMgr.h>
+#include <llvm/Support/ThreadPool.h>
 #include <llvm/Support/xxhash.h>
 #include <llvm/Transforms/IPO/GlobalDCE.h>
 #include <llvm/Transforms/IPO/Internalize.h>
 #include <llvm/Transforms/Utils/Cloning.h>
-#include <sys/wait.h>
-#include <unistd.h>
+#include <algorithm>
+#include <cstdint>
+#include <cstring>
 using namespace llvm;
 
 static constexpr unsigned parts = 24;
 static constexpr unsigned small = 80;
 using Owners = DenseMap<const GlobalValue *, unsigned>;
 
-static int writePart(const Module &m, unsigned p) {
+static std::string writePart(const Module &m, unsigned p, StringRef dir) {
+    auto path = (dir + "/" + Twine(p) + ".bc").str();
     std::error_code ec;
-    raw_fd_ostream out(std::to_string(p) + ".bc", ec);
-    if (ec) {
-        errs() << "blood-nds-split: " << ec.message() << "\n";
-        return 1;
-    }
+    raw_fd_ostream out(path, ec);
+    if (ec) return path + ": " + ec.message();
     WriteBitcodeToFile(m, out);
     out.close();
-    return out.has_error();
+    ec = out.error();
+    out.clear_error(); // An unhandled write error is fatal in LLVM's destructor.
+    return ec ? path + ": " + ec.message() : "";
 }
 
 // The DS stack needs LLVM to know which calls let a pointer escape. Without the
 // callee's attributes, even a copy of a whole game can survive in the caller.
-static void inferAttributes(Module &m, PassBuilder &pb) {
+static Error inferAttributes(Module &m, PassBuilder &pb) {
     LoopAnalysisManager loops;
     FunctionAnalysisManager functions;
     CGSCCAnalysisManager calls;
@@ -45,8 +50,9 @@ static void inferAttributes(Module &m, PassBuilder &pb) {
     pb.registerCGSCCAnalyses(calls);
     pb.crossRegisterProxies(loops, functions, calls, modules);
     ModulePassManager pm;
-    cantFail(pb.parsePassPipeline(pm, "cgscc(function-attrs)"));
+    if (auto err = pb.parsePassPipeline(pm, "cgscc(function-attrs)")) return err;
     pm.run(m, modules);
+    return Error::success();
 }
 
 // A Blood name starts with blood$package_namespace. Keep medium-sized namespaces
@@ -98,7 +104,7 @@ static Owners assign(Module &m) {
     return part;
 }
 
-static int emit(Module &m, const Owners &part, unsigned p) {
+static std::string emit(Module &m, const Owners &part, unsigned p, StringRef dir) {
     DenseSet<const GlobalValue *> keep;
     SmallVector<Function *> todo;
     for (auto &f : m)
@@ -124,20 +130,64 @@ static int emit(Module &m, const Owners &part, unsigned p) {
         if (f.isDeclaration() && f.use_empty()) f.eraseFromParent();
     for (auto &g : make_early_inc_range(mod->globals()))
         if (g.isDeclaration() && g.use_empty()) g.eraseFromParent();
-    return writePart(*mod, p);
+    return writePart(*mod, p, dir);
 }
 
-int main(int argc, char **argv) {
+// Cloning mutates the LLVMContext. Share only the bitcode between workers;
+// each reads it once and reuses its own module for several parts.
+static std::string distribute(Module &m, StringRef dir) {
+    SmallVector<char, 0> bytes;
+    raw_svector_ostream stream(bytes);
+    WriteBitcodeToFile(m, stream, /*ShouldPreserveUseListOrder=*/true);
+    MemoryBufferRef image(stream.str(), "blood");
+    auto strategy = hardware_concurrency(8);
+    strategy.Limit = true;
+    DefaultThreadPool pool(strategy);
+    const unsigned workers = pool.getMaxConcurrency();
+    SmallVector<std::shared_future<std::string>> jobs;
+    for (unsigned i = 0; i < workers; ++i) {
+        jobs.push_back(pool.async([=]() -> std::string {
+            LLVMContext ctx;
+            auto src = parseBitcodeFile(image, ctx);
+            if (!src) return toString(src.takeError());
+            auto part = assign(**src);
+            for (unsigned p = i; p < parts; p += workers) {
+                auto err = emit(**src, part, p, dir);
+                if (!err.empty()) return err;
+            }
+            return {};
+        }));
+    }
+    pool.wait();
+    for (auto &job : jobs)
+        if (!job.get().empty()) return job.get();
+    return {};
+}
+
+static std::string splitProgram(StringRef dir, StringRef groups) {
+    if (dir.empty() || groups.empty()) return "expected a directory and input files";
+    std::string diagnostic;
     LLVMContext ctx;
+    // LLVM's default error handler exits the host on a link error.
+    ctx.setDiagnosticHandlerCallBack([](const DiagnosticInfo *info, void *data) {
+        if (info->getSeverity() != DS_Error) return;
+        raw_string_ostream text(*static_cast<std::string *>(data));
+        DiagnosticPrinterRawOStream printer(text);
+        info->print(printer);
+    }, &diagnostic, true);
     Module m("blood", ctx);
-    for (int i = 1; i < argc; ++i) {
+    while (!groups.empty()) {
+        auto [name, rest] = groups.split('\0');
+        groups = rest;
         SMDiagnostic err;
-        auto src = parseIRFile(argv[i], err, ctx);
+        auto src = parseIRFile((dir + "/" + name).str(), err, ctx);
         if (!src) {
-            err.print(argv[0], errs());
-            return 1;
+            raw_string_ostream text(diagnostic);
+            err.print(nullptr, text);
+            return diagnostic;
         }
-        if (Linker::linkModules(m, std::move(src))) return 1;
+        if (Linker::linkModules(m, std::move(src)))
+            return diagnostic.empty() ? "could not link " + name.str() : diagnostic;
     }
     internalizeModule(m, [](const GlobalValue &g) { return g.getName() == "blood_main"; });
     PassBuilder pb;
@@ -146,26 +196,25 @@ int main(int argc, char **argv) {
     GlobalDCEPass().run(m, am);
     // Keep whole-program inlining when there is little work per part. Splitting
     // small programs slowed down 3D and file reads on the emulated DS.
-    if (m.getInstructionCount() < 96 * 1024) return writePart(m, 0);
+    if (m.getInstructionCount() < 96 * 1024) return writePart(m, 0, dir);
+    if (auto err = inferAttributes(m, pb)) return toString(std::move(err));
+    return distribute(m, dir);
+}
 
-    inferAttributes(m, pb);
-    auto part = assign(m);
-    // LLVMContext is mutable. Fork so each worker has its own copy on write.
-    constexpr unsigned workers = 8;
-    unsigned started = 0;
-    for (; started < workers; ++started) {
-        pid_t pid = fork();
-        if (pid < 0) { perror("blood-nds-split: fork"); break; }
-        if (!pid) {
-            for (unsigned p = started; p < parts; p += workers)
-                if (emit(m, part, p)) _exit(1);
-            _exit(0);
-        }
+// The three slices are borrowed for this call only. Never change the caller's
+// working directory or let an exception cross the C ABI.
+extern "C" uint32_t nds_llvm_split(const char *dir, size_t dirLen, const char *groups,
+                                   size_t groupsLen, char *out, size_t capacity) noexcept {
+    auto report = [&](StringRef message) {
+        auto n = std::min(capacity, message.size());
+        if (n) std::memcpy(out, message.data(), n);
+        return static_cast<uint32_t>(n);
+    };
+    try {
+        return report(splitProgram({dir, dirLen}, {groups, groupsLen}));
+    } catch (const std::exception &e) {
+        return report(e.what());
+    } catch (...) {
+        return report("could not split the program");
     }
-    bool failed = started != workers;
-    for (unsigned i = 0; i < started; ++i) {
-        int status;
-        if (wait(&status) < 0 || status) failed = true;
-    }
-    return failed;
 }

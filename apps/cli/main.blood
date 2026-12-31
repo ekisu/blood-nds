@@ -12,7 +12,7 @@ fn kit() -> str needs { std.sys.Env, std.sys.Process, std.sys.Fs } fails { std.s
 
 fn dispatch(home: str, words: Vec<str>)
     needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.ProcSys, std.sys.Clock,
-        std.sys.Net, std.sys.Poll, std.sys.Dns }
+        std.sys.Net, std.sys.Poll, std.sys.Dns, nds_llvm.Splitter }
     fails { std.sys.IoError, nds_host.Error, cli.Usage } {
     // Blood owns the rest of this command line, including repeated flags and --.
     if words.len() > 0 && words[0] == "test" && (words.len() == 1 || words[1] != "--rom") {
@@ -56,7 +56,7 @@ fn dispatch(home: str, words: Vec<str>)
 }
 
 fn execute() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.ProcSys, std.sys.Clock,
-        std.sys.Net, std.sys.Poll, std.sys.Dns } {
+        std.sys.Net, std.sys.Poll, std.sys.Dns, nds_llvm.Splitter } {
     let raw = std.os.args_bytes()
     let words = try { cli.decode_words(raw.view_of())? } catch {
         err => {
@@ -88,7 +88,7 @@ fn execute() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proce
 
 pub fn main() -> u8 {
     provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.ProcSys, std.sys.Clock.Live,
-        std.sys.Net.Live, std.sys.Poll.Live, std.sys.Dns.Live } {
+        std.sys.Net.Live, std.sys.Poll.Live, std.sys.Dns.Live, nds_llvm.Splitter } {
         execute()
     }
 }

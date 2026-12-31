@@ -33,7 +33,7 @@ pub fn install(home: str, host: str, update: bool)
 
 pub fn run(home: str, p: nds_build.Project, host: str, seconds: str, script: Option<str>)
     needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock,
-        std.sys.Net, std.sys.Poll, std.sys.Dns }
+        std.sys.Net, std.sys.Poll, std.sys.Dns, nds_llvm.Splitter }
     fails { nds_host.Error, std.sys.IoError } {
     let play = script is .Some(_)
     let rom = nds_build.build(home, p, .Lab { seconds: seconds.clone(), play })?

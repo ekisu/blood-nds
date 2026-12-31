@@ -72,10 +72,7 @@ fn common(home: str, p: nds_build.Project, target: Target) -> str
             }
             files(mut hash, root, ["build/console/console.nds"])?
         },
-        .Rom => {
-            hash.update(nds_llvm.tool_key(home)?)
-            files(mut hash, home, ["tools/llvm/split.cpp"])?
-        },
+        .Rom => hash.update(nds_llvm.tool_key(home)?),
     }
     files(mut hash, home, ["sdk/nds_ui"])?
     files(mut hash, root, ["c", "workspace.blood", "package.lock"])?

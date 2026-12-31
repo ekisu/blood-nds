@@ -393,7 +393,9 @@ blood build blood_nds.main --release --offline -o build/blood-nds
 
 Run `blood pkg fetch` once and again when `package.lock` changes. Keep the executable in `build/` so it can find the SDK and template, or set `BLOOD_NDS_HOME` to the checkout. The Nix package installs the command as `blood-nds` and sets that path for you.
 
-Blood has no 32-bit ARM target. It does have wasm32, whose LLVM IR already has 32-bit pointers. `tools/llvm/rewrite.blood` rewrites the wasm parts of that IR for ARM; no WebAssembly is involved. `blood-nds-split` links the program, drops unused code and divides large programs into parts. LLVM compiles them in parallel. After an edit, only the parts that changed need compiling again. The C in `sdk/runtime/` boots the console and implements the services over libnds, Maxmod and DSWifi; what a game does not use is left out of its ROM.
+Blood has no 32-bit ARM target. It does have wasm32, whose LLVM IR already has 32-bit pointers. `tools/llvm/rewrite.blood` rewrites the wasm parts of that IR for ARM; no WebAssembly is involved.
+
+Blood compiles `tools/llvm/split.cpp` into the CLI. The `nds_llvm.Splitter` service calls it through the C ABI to link the program, drop unused code and divide large programs into parts. Each worker uses its own LLVM 21 context. The CLI runs `opt`, `llc` and `llvm-mc` in parallel across parts, recompiling only the ones that changed. The C in `sdk/runtime/` boots the console and implements the services over libnds, Maxmod and DSWifi; what a game does not use is left out of its ROM.
 
 [Patches and SDK changes](nix/patches/README.md) lists the changes we carry to these libraries, which builds use them and how to test them when updating the SDK.
 

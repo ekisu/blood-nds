@@ -58,7 +58,7 @@ fn compile_parts(tmp: str, key: str) -> (Vec<str>, Set<u32>)
     needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } fails { std.sys.IoError, nds_host.Error } {
     let cache = nds_host.cache_dir("arm")
     let parts = shards(tmp, ".bc")?
-    if parts.is_empty() { fail nds_host.error("blood-nds-split produced no bitcode") }
+    if parts.is_empty() { fail nds_host.error("LLVM produced no bitcode") }
     let todo: Vec<Part> = []
     let objects: Vec<str> = []
     for file in parts {

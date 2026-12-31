@@ -45,7 +45,7 @@ priv fn record_passes(home: str, p: nds_build.Project, dir: str, before: Receipt
 }
 
 pub fn rom(home: str, p: nds_build.Project, only: Option<str>)
-    needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Clock }
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Clock, nds_llvm.Splitter }
     fails { nds_host.Error, std.sys.IoError } {
     let emu = nds_emulator.executable()?
     let root = p.root

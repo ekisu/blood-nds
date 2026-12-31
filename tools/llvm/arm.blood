@@ -1,6 +1,21 @@
-/// Assemble Blood's 32-bit shards in input order, then use the native LLVM splitter
-/// to link them, eliminate dead code and distribute the rest among worker processes.
+/// Assemble Blood's 32-bit shards in input order, then link and split them with LLVM.
 namespace nds_llvm
+
+/// split.cpp takes NUL-separated file names relative to dir. It returns the
+/// number of diagnostic bytes written, or zero on success.
+pub extern service Splitter {
+    fn split(dir: [u8], groups: [u8], mut diagnostic: [u8]) -> u32 = "nds_llvm_split";
+}
+
+fn split(dir: str, groups: Vec<str>) needs { Splitter } fails { nds_host.Error } {
+    let names = std.text.join(groups, "\0")
+    let diagnostic: [u8; 4096] = [0u8; 4096]
+    let n = Splitter.split(std.bytes.of_str(dir), std.bytes.of_str(names), mut diagnostic).to_u64()
+    if n != 0 {
+        let reason = std.text.from_utf8_lossy(diagnostic[0..n]).trim_end()
+        fail nds_host.error("LLVM: $reason")
+    }
+}
 
 fn shards(path: str, suffix: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
     let names: Vec<str> = []
@@ -19,7 +34,7 @@ pub fn tool_key(home: str) -> str
     let hash = std.crypto.Sha256.new()
     hash.update(nds_host.digest(std.sys.Process.self_path()?)?)
     hash.update(nds_host.digest("$home/tools/llvm/utf8.ll")?)
-    for name in ["blood-nds-split", "llvm-as", "llvm-link", "opt", "llc", "llvm-mc", "llvm-dis", ld()] {
+    for name in ["llvm-as", "llvm-link", "opt", "llc", "llvm-mc", "llvm-dis", ld()] {
         let path = std.sys.which(name, .BinaryOnly) ?? fail nds_host.error("cannot find $name (nix develop supplies the ARM tools)")
         let file = nds_host.resolve(path)?
         hash.update("$file\0")
@@ -34,7 +49,7 @@ fn run_all(jobs: Vec<std.sys.Command>, width: u64) needs { std.sys.Process }
     for output in std.sys.run_batch(jobs, width)? { nds_host.require_success(nds_host.exit_code(output.status))? }
 }
 
-priv fn assemble(tmp: str, parts: Vec<str>) needs { std.sys.Process } fails { nds_host.Error, std.sys.IoError } {
+priv fn assemble(tmp: str, parts: Vec<str>) needs { std.sys.Process, Splitter } fails { nds_host.Error, std.sys.IoError } {
     // For short lists keep the original link order even inside each batch. It affects inlining.
     let small = parts.len() <= 40
     let width = if small { 1u64 } else { 8u64 }
@@ -53,11 +68,11 @@ priv fn assemble(tmp: str, parts: Vec<str>) needs { std.sys.Process } fails { nd
         i = next
     }
     run_all(jobs, 10)?
-    nds_host.run(nds_host.command(tmp, "blood-nds-split", groups))?
+    split(tmp, groups)?
 }
 
 priv fn arm(home: str, root: str, parts: Vec<str>, key: str)
-    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { nds_host.Error, std.sys.IoError } {
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, Splitter } fails { nds_host.Error, std.sys.IoError } {
     let scratch = std.r#test.TempDir.with_prefix("blood-nds-arm")?
     defer std.r#test.TempDir.close_quiet(move scratch)
     let tmp = scratch.path()
@@ -79,7 +94,7 @@ priv fn arm(home: str, root: str, parts: Vec<str>, key: str)
 }
 
 pub fn lower(home: str, root: str) -> str
-    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env, std.sys.Clock }
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env, std.sys.Clock, Splitter }
     fails { std.sys.IoError, nds_host.Error } {
     let key = tool_key(home)?
     let hash = std.crypto.Sha256.new()
