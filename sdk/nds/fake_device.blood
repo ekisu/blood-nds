@@ -43,7 +43,7 @@ pub service FakeNetControl {
     /// What becomes of each [[nds.Net.open_soon]] from now on: `Done`, as at the start, `Broken` when
     /// nobody is there, or `Moving` for ever.
     fn answer_calls(how: Travel);
-    /// What becomes of [[nds.Net.join]]: `Done` at once, as at the start, `Broken`, or `Moving` until
+    /// What becomes of [[nds.Wifi.join]]: `Done` at once, as at the start, `Broken`, or `Moving` until
     /// this is called again.
     fn answer_join(how: Travel);
     /// From now on, files are sent `bytes` at each [[nds.Net.progress]], not all at once.
@@ -598,7 +598,7 @@ priv fn new_net() -> std.sync.Shared<std.sync.Mutex<NetState>> {
 }
 
 /// Files that travel come from and go to [[nds.Files]].
-pub layer FakeNet: Net, FakeNetControl needs { Files } {
+pub layer FakeNet: Wifi, Net, FakeNetControl needs { Files } {
     let state: std.sync.Shared<std.sync.Mutex<NetState>> = new_net()
     fn connect(seconds: u32) -> bool {
         let _ = seconds

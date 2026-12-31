@@ -74,10 +74,8 @@ priv fn socket_declaration(target: str, caller: std.json.DocNode) -> bool {
     let name = string(caller, "name")
     let file = string(caller, "file")
     let kind = string(caller, "kind")
-    if file == ".nds/nds/sockets.blood" {
-        return (kind == "layer" && name == "nds.ConsoleSockets") || (kind == "bundle" && name == "nds.Sockets")
-    }
-    file == ".nds/nds/udp.blood" && kind == "bundle" && name == "nds.Udp"
+    if file != ".nds/nds/sockets.blood" { return false }
+    (kind == "layer" && name == "nds.ConsoleSockets") || (kind == "bundle" && name == "nds.Sockets")
 }
 
 fn callers(doc: std.json.Doc, targets: Vec<str>, bindings: Set<str>, all: Map<str, str>) -> Option<Vec<str>> {

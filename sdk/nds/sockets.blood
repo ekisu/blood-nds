@@ -97,7 +97,7 @@ priv fn send_once(raw: i32, data: [u8]) -> u64 needs { SocketShim } fails { std.
 }
 
 /// TCP and UDP over IPv4 and IPv6 for `std.sys.Net`. Provide alongside
-/// `nds.Console` and use `nds.Net` separately to bring up Wi-Fi. Stream
+/// `nds.Console` and use `nds.Wifi` separately to bring up Wi-Fi. Stream
 /// sockets start blocking, datagram sockets non-blocking.
 pub layer Sockets = { SocketShim, ConsoleSockets }
 

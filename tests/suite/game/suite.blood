@@ -574,7 +574,7 @@ priv fn tcp6() -> bool needs { std.sys.Net } fails { std.sys.IoError } {
 @inline(never)
 priv fn network() needs { nds.Game, nds.Device, Tally, std.sys.Net } {
     let start = nds.Clock.micros()
-    let on = nds.Net.connect(50u32)
+    let on = nds.Wifi.connect(50u32)
     check("wifi", on)
     nds.Log.line("us to connect ${nds.Clock.micros() - start}")
     if !on { return }

@@ -441,7 +441,7 @@ priv fn dotted(a: u32) -> str {
 }
 priv fn some_connection(c: u32) -> Option<u32> { if c == 0u32 { .None } else { .Some(c) } }
 
-pub layer HardwareNet: Net needs { Shim } {
+pub layer HardwareWifi: Wifi needs { Shim } {
     fn connect(seconds: u32) -> bool { Shim.net_connect(seconds) != 0u32 }
     fn join(seconds: u32) { Shim.net_join(seconds) }
     fn joining() -> bool { Shim.net_joining() != 0u32 }
@@ -450,6 +450,9 @@ pub layer HardwareNet: Net needs { Shim } {
     fn address() -> str {
         dotted(Shim.net_address())
     }
+}
+
+pub layer HardwareNet: Net needs { Shim } {
     fn get(url: str) -> Option<Reply> { ask(url, [], b"", 0u32) }
     fn get_with(url: str, headers: [Header]) -> Option<Reply> { ask(url, headers, b"", 0u32) }
     fn post(url: str, body: [u8]) -> Option<Reply> { ask(url, [], body, 1u32) }
@@ -495,5 +498,5 @@ pub layer HardwareNet: Net needs { Shim } {
 /// The console itself: `provide { nds.Console } { .. }` in `main`.
 pub layer Console = {
     Shim, HardwareVideo, HardwareLayer, HardwareCanvas, HardwarePixels, HardwareSurface, HardwareSpace, HardwareSound, HardwareStream,
-    HardwareMic, HardwareSave, HardwareFiles, HardwareMachine, HardwareMemory, HardwareCamera, HardwareNet
+    HardwareMic, HardwareSave, HardwareFiles, HardwareMachine, HardwareMemory, HardwareCamera, HardwareWifi, HardwareNet
 }

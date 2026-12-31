@@ -533,22 +533,28 @@ pub enum Travel {
     Full
 }
 
-/// The internet, through the networks saved in the console's settings. A DS joins open and WEP
-/// networks; a DSi also WPA2. HTTPS and [[nds.Net.open_secure]] need `https = true` in the game's
-/// `nds.toml`, and the right date on the console.
-pub service Net {
-    /// Try the saved networks for up to `seconds`. Either an IPv4 or IPv6 address is enough.
+/// Join a network saved on the console. A DS supports open and WEP networks;
+/// a DSi also supports WPA2. The game can use the link with [[nds.Sockets]]
+/// or the HTTP, TLS and transfer operations in [[nds.Net]].
+pub service Wifi {
+    /// Wait up to `seconds` for an IPv4 or IPv6 address.
     fn connect(seconds: u32) -> bool;
-    /// The same while the program does other things. [[nds.Net.online]] says when it worked, and
-    /// [[nds.Net.joining]] whether it is still trying.
+    /// Start joining in the background. Check [[nds.Wifi.online]] after [[nds.Wifi.joining]] ends.
     fn join(seconds: u32);
     fn joining() -> bool;
-    /// Whether the network still answers. After a loss it takes up to 40 seconds of frames to say so;
-    /// [[nds.Net.connect]] then joins again. IPv6-only links track association and address loss only.
+    /// Loss detection can take 40 seconds of frames. On IPv6-only links
+    /// this checks association and address validity, not router reachability.
     fn online() -> bool;
+    /// Close the game's sockets before leaving.
     fn leave();
-    /// This console's IPv4 address, such as `192.168.0.7`, or an empty text on IPv6-only links.
+    /// The console's IPv4 address, or empty when offline or on an IPv6-only network.
     fn address() -> str;
+}
+
+/// Built-in HTTP, TCP and background transfers. Use [[nds.Wifi]] to join
+/// Wi-Fi. HTTPS and [[nds.Net.open_secure]] need `https = true` in the
+/// game's `nds.toml` and the right date on the console.
+pub service Net {
     /// Fetch an `http://` or `https://` address. Waits for the whole answer; redirects are not
     /// followed. On `.None`, [[nds.Net.problem]] says why.
     fn get(url: str) -> Option<Reply>;
@@ -614,4 +620,4 @@ pub service Log {
 /// What most games use.
 pub bundle Game = { Frame, Video, Layer, Text, Sound, Audio, Save, Log }
 /// The console beyond the screen, the controls and the sound.
-pub bundle Device = { Clock, Files, Machine, Memory, Stream, Mic, Camera, Net }
+pub bundle Device = { Clock, Files, Machine, Memory, Stream, Mic, Camera, Wifi, Net }

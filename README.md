@@ -81,7 +81,8 @@ test "right moves the hero" {
 | `nds.Memory` | Load a picture, texture or sound ahead of time and keep it |
 | `nds.Clock`, `nds.Machine` | Date, microseconds, battery, user name, DSi speed, stack used |
 | `nds.Camera` | The DSi's two cameras, onto the canvas |
-| `nds.Net` | Wi-Fi with the console's saved networks: HTTP, HTTPS, TCP both ways, and connections and whole files that open and travel in the background |
+| `nds.Wifi` | Join saved networks, check the connection and leave |
+| `nds.Net` | HTTP, HTTPS, TCP and background file transfers |
 | `nds.Sockets` | IPv4 and IPv6 TCP streams and UDP datagrams through `std.sys.Net` |
 | `nds.Log` | Notes and screenshots for you while developing |
 
@@ -135,9 +136,27 @@ An emulated DS at 67 MHz takes:
 
 `nds.toml` is read as TOML. Quote string values and use `true` or `false` for switches. It takes `name`, `title`, `author`, `entry`, `heap_kb` (up to 3072), `test_heap_kb` (the heap in the ROM of `test --rom`, the same as `heap_kb` unless given), `stack_kb` (see [Limits](#limits)), `dsi`, `https`, `ui` and `crash_log` (see [On a real DS](#on-a-real-ds)). With `dsi = true` the game opens only on a DSi, runs at 134 MHz and may use up to 12288 KB. Without it the game runs on every model, and `nds.Machine.is_dsi` tells them apart.
 
+### Joining Wi-Fi
+
+`nds.Console` supplies `nds.Wifi`. The console tries the networks saved in
+its settings. `nds.Wifi.connect(15u32)` waits up to 15 seconds. To keep the
+game running while joining, start once and check the result on later frames:
+
+```blood
+priv fn join() -> bool needs { nds.Wifi, nds.Frame } {
+    nds.Wifi.join(15u32)
+    while nds.Wifi.joining() { let _ = nds.Frame.next() }
+    nds.Wifi.online()
+}
+```
+
+`nds.Wifi` controls the connection used by sockets and the built-in
+`nds.Net` client. Use `nds.Wifi.leave()` to disconnect. `nds.FakeDevice`
+provides both `nds.Wifi` and `nds.Net` for tests.
+
 ### TCP and UDP with the Blood standard library
 
-Join Wi-Fi with `nds.Net` first. In `provide { nds.Console, nds.Sockets }`,
+Join Wi-Fi first. In `provide { nds.Console, nds.Sockets }`,
 `std.sys.Net` uses lwIP on the console. Code that only needs `std.sys.Net`
 can also run with `std.sys.Net.Live` on a computer or `std.sim.SimNet` in a
 test. Use the layer on the game thread. Close sockets before leaving Wi-Fi
@@ -145,7 +164,7 @@ and reopen them after joining.
 
 The socket addresses are numeric IPv4 or IPv6. An IPv6 scope ID must fit
 lwIP's 8-bit interface index. The game can join with either address family;
-`nds.Net.address()` reports IPv4 only. On an IPv6-only link the SDK checks
+`nds.Wifi.address()` reports IPv4 only. On an IPv6-only link the SDK checks
 association and address lifetime, since the router probe needs IPv4.
 
 #### Datagrams

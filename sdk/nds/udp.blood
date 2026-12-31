@@ -1,4 +1,0 @@
-namespace nds
-
-/// Compatibility name for games that provided the IPv4 datagram layer.
-pub layer Udp = { Sockets }
