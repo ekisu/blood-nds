@@ -1,14 +1,13 @@
 // Boot, the frame, the controls, the log, saves and crashes.
 #include <errno.h>
-#include <fat.h>
 #include <fcntl.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
 
-#include "functions.h" // generated: nds_functions[]
 #include "runtime.h"
+#include "functions.h" // generated: nds_functions[]
 #ifdef NDS_LAB
 #include "unlaunch.h"
 #endif
@@ -40,12 +39,6 @@ void (*space_frame)(void), (*tone_frame)(void), (*ui_frame)(void), (*net_frame)(
 static void show_frame(void);
 
 void alive(void) { quiet = 0; }
-
-bool card_ready(void) {
-    static int state; // 0 unknown, 1 ready, 2 missing
-    if (!state) state = fatInitDefault() ? 1 : 2;
-    return state == 1;
-}
 
 // ---- emulator ----
 
