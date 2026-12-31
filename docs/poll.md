@@ -135,7 +135,7 @@ set a per-frame packet or byte budget. Reuse the event vector.
   Use zero for a once-per-frame probe or `nds.FramePoll.wait` between
   frames. `nds.Console.Emulated` forwards calls to the
   console ROM, so even a zero-time call costs an emulator round trip.
-- Blood 0.0.26 keeps `Poller` fields private. Like `std.sim.SimPoll`, the
+- Blood 0.0.28 keeps `Poller` fields private. Like `std.sim.SimPoll`, the
   layer uses public `test_poller`, tag and `Poll.Test` operations for
   storage and coalesced wakes. Actual readiness comes from the socket
   stack. Keep a queue with its original provider. Console code is
