@@ -21,7 +21,7 @@ priv fn prototype(args: Vec<str>) -> str {
 priv fn call(mut code: Calls, id: u64, name: str, takes: str, gives: str) fails { nds_host.Error } {
     // emulated.c supplies these itself. They still occupy their places in the protocol.
     match name {
-        "nds_pressed" | "nds_touch" | "nds_emu_on" | "nds_emu_off" | "nds_emu_test" | "nds_paste" | "nds_log" => return,
+        "nds_pressed" | "nds_touch" | "nds_emu_on" | "nds_emu_off" | "nds_emu_test" | "nds_paste" => return,
         _ => (),
     }
     let params: Vec<str> = []

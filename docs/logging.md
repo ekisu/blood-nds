@@ -47,9 +47,9 @@ console thread. Neither operation requires `nds.StdLog`.
 
 - `nds.Fake` collects events and literal lines together under its mutex.
   Check `nds.FakeControl.log()` for the exact output.
-- `nds.Console.Emulated` writes each line to the test's standard error in a
-  single call. A logging worker never touches the emulator's command queue.
-  Lines appear immediately, even if previous drawing commands are still queued.
+- `nds.Console.Emulated` sends events through the same synchronized command
+  queue as literal lines. A call can flush queued commands and run frames.
+  Keep the console on until all workers have finished.
 - A ROM runs Blood on one thread and uses the existing `nds_log` runtime
   function. Enabling events does not enable a thread pool on the DS.
 

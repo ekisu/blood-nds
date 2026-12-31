@@ -19,10 +19,3 @@ test "console calls use stable ids and wait only for replies or shots" {
 test "an unsupported signature cannot shift subsequent calls" {
     assert (try calls("extern service Shim {\nfn bad(a: tuple) = \"bad\";\n}\nextern service SocketShim {\n}\nextern service ClockShim {\n}")) is .Err(_)
 }
-
-test "host log writes bypass the console queue and keep the next call id" {
-    let code = calls("extern service Shim {\nfn log(text: [u8]) = \"nds_log\";\nfn shot() = \"nds_shot\";\n}")?
-    assert !code.pc.contains("nds_log") && !code.ds.contains("nds_log")
-    assert code.pc.contains("begin(2);\n    finish(NULL, 0);")
-    assert code.ds.contains("case 2:") && code.ds.contains("nds_shot();")
-}

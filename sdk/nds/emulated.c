@@ -1,5 +1,5 @@
-// nds.Console.Emulated: the console for tests on this computer. Most nds_* calls go to an emulated DS
-// that runs sdk/runtime/arm9/console.c, which does them with the runtime games have.
+// nds.Console.Emulated: the console for tests on this computer. Each nds_* call of the test goes to an
+// emulated DS that runs sdk/runtime/arm9/console.c, which does it with the runtime games have.
 // `blood-nds test` builds that ROM and says where things are in the environment.
 #if __has_include("calls.inc") // not in sdk/nds/ itself: a game's .nds/nds has what blood-nds generates
 #define _GNU_SOURCE
@@ -78,18 +78,6 @@ static uint64_t finish_filled(void *list, size_t count, size_t each) {
 static uint32_t room_for(size_t count, size_t each) { return count * each > sizeof calls->out ? sizeof calls->out / each : count; }
 
 #include "calls.inc" // generated from nds.Shim by tools/build/calls.blood
-
-// std.Log workers can run alongside calls on the console thread. Give each
-// line directly to the same host sink as on_log, without touching the queue
-// or running a frame on a worker. Keep nds_log's limit and first line.
-void nds_log(const uint8_t *text, size_t len) {
-    char line[120];
-    if (len > sizeof line - 1) len = sizeof line - 1;
-    if (len) memcpy(line, text, len);
-    line[len] = 0;
-    line[strcspn(line, "\n")] = 0;
-    game_said(line);
-}
 
 // They came back with the last frame.
 uint32_t nds_pressed(void) {
