@@ -85,6 +85,7 @@
           installPhase = ''
             mkdir -p $out/share/blood-nds $out/bin
             cp -r apps sdk tools template $out/share/blood-nds/
+            patchShebangs --build "$out/share/blood-nds/tools"
             makeWrapper $out/share/blood-nds/apps/cli/blood-nds $out/bin/blood-nds \
               --set BLOOD_NDS_HOME $out/share/blood-nds \
               --set-default BLOOD_CC ${clang}/bin/clang \
