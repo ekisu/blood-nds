@@ -1,4 +1,5 @@
 .nds/
 build/
+!/tools/build/
 .direnv/
 result

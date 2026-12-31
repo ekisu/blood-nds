@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # tests/join: how joining a network behaves with a DSWifi that refuses, that is slow to let go, or that
-# keeps the old address: the code of runtime/net.c with a made-up DSWifi, where a frame takes no time.
+# keeps the old address: the code of sdk/runtime/arm9/net.c with a made-up DSWifi, where a frame takes no time.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
@@ -45,9 +45,9 @@ static int Wifi_AssocStatus(void) {
     return refuses_after >= 0 && now_at - tried_at >= refuses_after ? ASSOCSTATUS_CANNOTCONNECT : ASSOCSTATUS_ASSOCIATING;
 }
 END
-    sed -n '/^static bool online(void)/,/^\/\/ The same while the program goes on/p' "$root/runtime/net.c"
+    sed -n '/^static bool online(void)/,/^\/\/ The same while the program goes on/p' "$root/sdk/runtime/arm9/net.c"
     echo 'static void stop_joining(void) {}'
-    sed -n '/^void nds_net_leave(void) {/,/^}/p' "$root/runtime/net.c"
+    sed -n '/^void nds_net_leave(void) {/,/^}/p' "$root/sdk/runtime/arm9/net.c"
     cat <<'END'
 static int bad;
 static void check(const char *name, bool good) { printf("%s     %s\n", good ? "ok" : "FAILED", name); bad += !good; }

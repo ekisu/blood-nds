@@ -2,10 +2,10 @@
 # Every check: packages and games on this computer, then their tests and the suite on an emulated DS.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
-tool=$root/bin/blood-nds
+tool=$root/apps/cli/blood-nds
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 
-echo "== nds package"; (cd "$root/nds" && blood test)
+echo "== nds package"; (cd "$root/sdk/nds" && blood test)
 echo "== the computer's side of the lab"; "$root/tests/lab"; "$root/tests/lab-old"
 echo "== the lab on an emulated DSi"; "$root/tests/lab-emu"
 echo "== joining a network"; "$root/tests/join"
@@ -42,10 +42,9 @@ sed -i '/nds.Console.EmulatedControl.hold/a\        nds.Log.shot()' game/main_te
 # Another checkout has its own Blood store and no build/. The tool moved too.
 mkdir "$tmp/other" "$tmp/tool"
 cp -r game assets workspace.blood nds.toml "$tmp/other/"
-cp -r "$root"/{bin,libexec,nds_ui,runtime} "$tmp/tool/"
-mkdir "$tmp/tool/nds"; cp "$root"/nds/*.{blood,c,h} "$tmp/tool/nds/"
-echo '# unrelated' >> "$tmp/tool/libexec/lab"
-echo '// unrelated' >> "$tmp/tool/runtime/lab.c"
+cp -r "$root"/{apps,sdk,tools} "$tmp/tool/"
+echo '# unrelated' >> "$tmp/tool/tools/lab/client"
+echo '// unrelated' >> "$tmp/tool/apps/lab/lab.c"
 (
   cd "$tmp/other"
   export BLOOD_NDS_HOME=$tmp/tool
@@ -57,14 +56,14 @@ echo '// unrelated' >> "$tmp/tool/runtime/lab.c"
   says "did not run" "$tool" test
   cmp "$tmp/fresh"/build/shots/*.png build/shots/*.png
   says "all before" "$tool" test --rom
-  echo '// changed runtime' >> "$tmp/tool/runtime/video.c"
+  echo '// changed runtime' >> "$tmp/tool/sdk/runtime/arm9/video.c"
   silent "did not run" "$tool" test
   silent "before" "$tool" test --rom
   sed -i '/^test "right moves/,/^}/d' game/main_tests.blood
   "$tool" test
   for left in build/shots/*.png; do [ ! -e "$left" ] || { echo "a picture from a deleted test: $left" >&2; exit 1; }; done
 )
-cp "$root/runtime/video.c" "$tmp/tool/runtime/video.c"
+cp "$root/sdk/runtime/arm9/video.c" "$tmp/tool/sdk/runtime/arm9/video.c"
 cat > game/more.blood <<'END'
 namespace game
 
@@ -247,7 +246,7 @@ done
 rm game/broken_tests.blood
 must_fail "wrong_tests.blood:3" "$tool" test -k "wrong color"
 must_fail "assertion failed in game" "$tool" test --rom
-# libexec/lower cuts the wait for a Mutex, and with it Blood's thread pool.
+# tools/llvm/lower cuts the wait for a Mutex, and with it Blood's thread pool.
 cat > game/lock_tests.blood <<'END'
 namespace game
 
@@ -269,7 +268,7 @@ END
 must_fail "crash: requires not met" "$tool" test --rom -k "a lock taken twice"
 says "1 passed, 0 failed" "$tool" test --rom -k "a lock taken again"
 llvm-nm build/rom-k/build/blood.o > "$tmp/names"
-grep -q 'std\.sync\.mutex_lock_slow_inner\$' "$tmp/names" || { echo "Blood locks a Mutex in another way: see no_wait in libexec/lower" >&2; exit 1; }
+grep -q 'std\.sync\.mutex_lock_slow_inner\$' "$tmp/names" || { echo "Blood locks a Mutex in another way: see no_wait in tools/llvm/lower" >&2; exit 1; }
 ! grep -E 'std\.rt\.(pool|blocking)_' "$tmp/names" >&2 || { echo "the thread pool is in the ROM" >&2; exit 1; }
 must_fail "crash: stack overflow" "$tool" test --rom -k "too deep"
 [ "$(grep -c "crash: stack overflow" "$tmp/said")" = 3 ] || { cat "$tmp/said" >&2; exit 1; }
@@ -338,7 +337,7 @@ pub fn main() -> u8 {
 END
 echo '"cut" offline 3600' > script.txt; "$tool" emu run 180 script.txt
 echo "== self-test on the DS"; cd "$root/tests/selftest"; "$tool" test; "$tool" test --rom
-# Blood's own check of UTF-8 takes 75 KB on ARM; the one of libexec/lower, not 1.
+# Blood's own check of UTF-8 takes 75 KB on ARM; the one of tools/llvm/lower, not 1.
 size=$((16#$(llvm-nm -S build/rom/build/blood.o | awk '/std\.validate_utf8_slow\$/ { print $2 }')))
 ((size > 0 && size < 1024)) || { echo "the check of UTF-8 takes $size bytes" >&2; exit 1; }
 echo "== a ROM in many parts on the card"; cd "$root/tests/parts"; "$tool" emu run 600

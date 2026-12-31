@@ -1,5 +1,5 @@
 // Putting a part of one list of 16-bit pixels in another. The console draws with it, and so does
-// nds/emulated.c for lists that stay on the computer.
+// sdk/nds/emulated.c for lists that stay on the computer.
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>

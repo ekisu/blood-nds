@@ -1,7 +1,7 @@
 // nds.Console.Emulated: the console for tests on this computer. Each nds_* call of the test goes to an
-// emulated DS that runs runtime/console.c, which does it with the runtime games have.
+// emulated DS that runs sdk/runtime/arm9/console.c, which does it with the runtime games have.
 // `blood-nds test` builds that ROM and says where things are in the environment.
-#if __has_include("calls.inc") // not in nds/ itself: a game's .nds/nds has what blood-nds generates
+#if __has_include("calls.inc") // not in sdk/nds/ itself: a game's .nds/nds has what blood-nds generates
 #define _GNU_SOURCE
 #include "emulator.h"
 #include "pixels.h"
@@ -70,7 +70,7 @@ static uint64_t finish_filled(void *list, size_t count, size_t each) {
 // What a list may hold: the DS has room for this much, and says how much it filled.
 static uint32_t room_for(size_t count, size_t each) { return count * each > sizeof calls->out ? sizeof calls->out / each : count; }
 
-#include "calls.inc" // generated from nds.Shim by libexec/calls
+#include "calls.inc" // generated from nds.Shim by tools/build/calls
 
 // They came back with the last frame.
 uint32_t nds_pressed(void) { return calls ? calls->pressed : 0; }

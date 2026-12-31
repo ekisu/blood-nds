@@ -1,5 +1,5 @@
 // An emulated DS without a window: melonDS DS, a libretro core, which is a library that runs one
-// frame per call. libexec/emu.c runs a whole game on it and emulated.c the tests of this computer.
+// frame per call. tools/emulator/emu.c runs a whole game on it and emulated.c the tests of this computer.
 // Whoever includes this writes game_said() and keep_shot().
 #include <dlfcn.h>
 #include <ftw.h>

@@ -57,8 +57,7 @@ put("$tmp/card/folder/k.bin", blocks(24));
 chdir "$tmp/rom" or die;
 {
     local $ENV{BLOOD_NDS_LAB_EMU} = 1;
-    local $ENV{BLOOD_NDS_RUNTIME} = "$root/runtime";
-    system('sh', "$root/libexec/link.sh", 'lab') == 0 or die "the lab does not build\n";
+    system('sh', "$root/tools/build/link.sh", 'lab') == 0 or die "the lab does not build\n";
 }
 
 my @children;
@@ -109,7 +108,7 @@ sub check { alarm 300; my ($ok, $what, $said) = @_; print $ok ? "ok     $what\n"
 sub run {
     unlink "$tmp/moved";
     my $start = time;
-    my $said = join '', `@{[join ' ', $^X, "$root/libexec/lab", map { "'$_'" } @_]} 2>&1`;
+    my $said = join '', `@{[join ' ', $^X, "$root/tools/lab/client", map { "'$_'" } @_]} 2>&1`;
     my $code = $? >> 8;
     sleep 0.3;
     my $moved = 0;

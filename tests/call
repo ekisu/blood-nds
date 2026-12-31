@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# tests/call: how long nds.Net.open_soon goes on calling a host: the code of runtime/net.c with made-up sockets and
+# tests/call: how long nds.Net.open_soon goes on calling a host: the code of sdk/runtime/arm9/net.c with made-up sockets and
 # a made-up clock. lwIP gives up on a host that says nothing after 13 seconds, whatever time the program gave.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -48,7 +48,7 @@ static bool ready_to(int fd, short what, int ms) {
 static int error_of(int *out) { *out = failed(); return 0; }
 #define getsockopt(a, b, c, d, e) ((void)(e), error_of(d))
 END
-    sed -n '/^static bool reach(/,/^}/p; /^static int call_host(/,/^}/p' "$root/runtime/net.c"
+    sed -n '/^static bool reach(/,/^}/p; /^static int call_host(/,/^}/p' "$root/sdk/runtime/arm9/net.c"
     cat <<'END'
 static int bad;
 static void is(const char *what, u32 seconds, bool there, double least, double most, int calls) {

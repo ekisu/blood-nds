@@ -18,7 +18,7 @@
 #undef MBEDTLS_SSL_DTLS_CONNECTION_ID_COMPAT
 #undef MBEDTLS_SSL_RENEGOTIATION
 
-// runtime/tls.c has these.
+// sdk/runtime/arm9/tls.c has these.
 #define MBEDTLS_NO_PLATFORM_ENTROPY
 #define MBEDTLS_ENTROPY_HARDWARE_ALT
 #define MBEDTLS_PLATFORM_MS_TIME_ALT

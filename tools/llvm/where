@@ -19,7 +19,7 @@ for my $file (glob("$irdir/*.ll")) {
     elsif ($fn && /call void \@__blood_trap_(\w+?)(?:_id)?\((?:i32 -?\d+, i32 (-?\d+))?/) { push @{$asked{$fn}}, [$1, $2 // -1] }
   }
 }
-# The name the crash screen has: see the end of libexec/lower.
+# The name the crash screen has: see the end of tools/llvm/lower.
 sub short { my $n = shift; $n =~ s/\$[0-9a-f]{32}$//; $n =~ s/^(.+?)_(?=\1\.)//; $n =~ s/_[0-9a-f]{32,}$//; $n =~ s/[^\w.<>, ]/ /g; return substr $n, 0, 60 }
 die "where: no function named $name in this program: is this the source of that ROM?\n" unless %asked;
 

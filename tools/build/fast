@@ -61,7 +61,7 @@ libgcc/_arm_muldivsf3
 libgcc/_arm_truncdfsf2
 libgcc/_arm_addsubdf3
 libgcc/_arm_cmpdf2
-# Drawing with nds.Surface: runtime/ui.c
+# Drawing with nds.Surface: sdk/runtime/arm9/ui.c
 nds_ui_box
 span
 nds_ui_words

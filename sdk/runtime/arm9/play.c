@@ -95,7 +95,7 @@ u32 play_frame(u32 held, u32 *touch) {
 
 // ---- pictures ----
 
-// Only the main engine can capture what it shows. The other one's memory goes to the computer, and libexec/screens draws
+// Only the main engine can capture what it shows. The other one's memory goes to the computer, and tools/lab/screens draws
 // from it what the console did. What cannot be read back from its registers comes from video.c.
 typedef struct {
     char magic[8];

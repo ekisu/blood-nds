@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# tests/script: what a script of emu run and lab play holds in each frame (runtime/play.h), on this computer.
+# tests/script: what a script of emu run and lab play holds in each frame (sdk/runtime/arm9/play.h), on this computer.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
@@ -62,5 +62,5 @@ int main(void) {
     return wrong;
 }
 END
-${CC:-cc} -Wall -Wextra -Werror -I"$root/runtime" "$tmp/script.c" -o "$tmp/script"
+${CC:-cc} -Wall -Wextra -Werror -I"$root/sdk/runtime/arm9" "$tmp/script.c" -o "$tmp/script"
 "$tmp/script"

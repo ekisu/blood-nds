@@ -3,7 +3,7 @@
 set -euo pipefail
 
 BLOOD_VERSION=0.0.26
-home=${BLOOD_NDS_HOME:-$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)}
+home=${BLOOD_NDS_HOME:-$(cd "$(dirname "$(readlink -f "$0")")/../.." && pwd)}
 
 die() { echo "blood-nds: $*" >&2; exit 1; }
 
@@ -108,18 +108,18 @@ sync_packages() {
   local p f
   for p in nds ${ui:+nds_ui}; do
     mkdir -p ".nds/$p"
-    for f in "$home/$p"/*.blood; do
+    for f in "$home/sdk/$p"/*.blood; do
       case $f in *_tests.blood) continue ;; esac
       cmp -s "$f" ".nds/$p/$(basename "$f")" || cat "$f" > ".nds/$p/$(basename "$f")"
     done
   done
   # What nds.Console.Emulated is made of.
-  "$home/libexec/calls" pc "$home/nds/hardware.blood" > build/gen/calls-pc.inc
-  for f in "$home"/nds/*.[ch] "$home/runtime/emu.h" "$home/runtime/pixels.h" build/gen/calls-pc.inc; do
+  "$home/tools/build/calls" pc "$home/sdk/nds/hardware.blood" > build/gen/calls-pc.inc
+  for f in "$home"/sdk/nds/*.[ch] "$home/sdk/runtime/shared/emu.h" "$home/sdk/runtime/shared/pixels.h" build/gen/calls-pc.inc; do
     p=.nds/nds/$(basename "$f"); p=${p/calls-pc/calls}
     cmp -s "$f" "$p" || cat "$f" > "$p"
   done
-  "$home/libexec/assets" assets .nds/assets build/gen
+  "$home/tools/assets/generate" assets .nds/assets build/gen
 }
 
 need_blocksds() {
@@ -145,7 +145,7 @@ where() {
   rm -rf "$out"; mkdir -p "$out"
   BLOOD_CPU=-mno-simd128 blood build "$entry" --target wasm32-unknown-unknown --emit ir -o "$out/ir" > "$out/log" 2>&1 &&
     blood build "$entry" --dev --emit dylib -o "$out/lines.so" >> "$out/log" 2>&1 || { cat "$out/log" >&2; exit 1; }
-  "$home/libexec/where" "$out/ir" "$out/lines.so" "$1" "$2"
+  "$home/tools/llvm/where" "$out/ir" "$out/lines.so" "$1" "$2"
 }
 
 build() {
@@ -163,14 +163,14 @@ build() {
   # Skip even the IR rewrite for the same program. lower itself reuses parts after an edit.
   local sum
   local tools
-  tools=$("$home/libexec/lower" --tools)
-  sum=$({ sha256sum build/ir/*.ll "$home/libexec/lower"; echo "$tools"; } | sha256sum)
+  tools=$("$home/tools/llvm/lower" --tools)
+  sum=$({ sha256sum build/ir/*.ll "$home/tools/llvm/lower"; echo "$tools"; } | sha256sum)
   if [ -f build/blood.o ] && [ -f build/gen/functions.h ] && [ "$(cat build/blood.sum 2>/dev/null)" = "$sum" ]; then
     echo "llvm   unchanged"
   else
     echo "llvm   armv5te"
     rm -f build/blood.sum
-    "$home/libexec/lower" build/ir build/blood.o build/gen/functions.h
+    "$home/tools/llvm/lower" build/ir build/blood.o build/gen/functions.h
     echo "$sum" > build/blood.sum
   fi
   printf '#define NDS_HEAP_KB %s\n#define NDS_SAVE_NAME "%s"\n#define NDS_DSI %s\n' "$heap" "$name" "${dsi:-false}" > build/gen/config.h
@@ -183,7 +183,7 @@ build() {
   rm -f build/gen/icon.bmp
   [ ! -f icon.bmp ] || cp icon.bmp build/gen/icon.bmp
   echo "link   blocksds"
-  (cd build && BLOOD_NDS_DSI=$dsi BLOOD_NDS_TLS=${https:+$BLOOD_NDS_TLS} BLOOD_NDS_RUNTIME=$home/runtime sh "$home/libexec/link.sh" game)
+  (cd build && BLOOD_NDS_DSI=$dsi BLOOD_NDS_TLS=${https:+$BLOOD_NDS_TLS} sh "$home/tools/build/link.sh" game)
   mv build/game.nds "build/$name.nds"
   echo "ok     build/$name.nds ($(($(stat -c %s "build/$name.nds") / 1024)) KB)"
 }
@@ -202,7 +202,7 @@ lab() {
     update)
       [ $# -le 1 ] || die "usage: blood-nds lab update [HOST]"
       build_lab
-      "$home/libexec/lab" update "${1:-}" "$tmp/lab.nds"
+      "$home/tools/lab/client" update "${1:-}" "$tmp/lab.nds"
       rm -rf "$tmp" ;;
     build | run)
       if [ "$verb $*" = "build --play" ]; then
@@ -218,7 +218,7 @@ lab() {
       enter_game
       name=$name-lab build
       [ "$verb" = run ] || return 0
-      "$home/libexec/lab" run "$host" "build/$name-lab.nds" build/lab "$lab_seconds" ;;
+      "$home/tools/lab/client" run "$host" "build/$name-lab.nds" build/lab "$lab_seconds" ;;
     play)
       if [ $# -eq 2 ]; then host=$1; shift; fi
       [ $# -eq 1 ] || die "usage: blood-nds lab play [HOST] SCRIPT"
@@ -227,7 +227,7 @@ lab() {
       script=$(realpath "$1")
       enter_game
       lab_play=1 name=$name-play build
-      "$home/libexec/lab" play "$host" "build/$name-play.nds" build/lab "$lab_seconds" "$script" ;;
+      "$home/tools/lab/client" play "$host" "build/$name-play.nds" build/lab "$lab_seconds" "$script" ;;
     send)
       local flags=() words=()
       for word in "$@"; do
@@ -238,7 +238,7 @@ lab() {
         esac
       done
       ((${#words[@]} == 2 || ${#words[@]} == 3)) || die "usage: blood-nds lab send FILE PATH [HOST] [--replace] [--mkdir] [--check]"
-      "$home/libexec/lab" send "${words[2]:-}" "${words[0]}" "${words[1]}" "${flags[@]}" ;;
+      "$home/tools/lab/client" send "${words[2]:-}" "${words[0]}" "${words[1]}" "${flags[@]}" ;;
     *) die "usage: blood-nds lab install HOST:PORT | lab run [HOST] [SECONDS] | lab play [HOST] SCRIPT | lab build [--play] | lab send FILE PATH [HOST] | lab update [HOST]" ;;
   esac
 }
@@ -247,7 +247,7 @@ build_lab() {
   [ -f "${BLOOD_NDS_WIFI:-}/arm7.elf" ] ||
     die "the lab needs its own DSWifi: point BLOOD_NDS_WIFI to this flake's dswifi package (nix develop does)"
   tmp=$(mktemp -d)
-  (cd "$tmp" && BLOOD_NDS_RUNTIME=$home/runtime sh "$home/libexec/link.sh" lab)
+  (cd "$tmp" && sh "$home/tools/build/link.sh" lab)
 }
 
 need_emu() {
@@ -302,7 +302,7 @@ test_here() {
     export NDS_TEST_CARDS=$cards
     # A test asked for by name runs even when the emulated DS has seen it before.
     if [ $# -eq 0 ] && [ -z "${BLOOD_NO_VERDICT_CACHE:-}" ]; then
-      "$home/libexec/kept" run "$home"
+      "$home/tools/testing/kept" run "$home"
       return
     fi
   fi
@@ -311,15 +311,15 @@ test_here() {
 build_console() {
   need_blocksds
   local out=build/console sum
-  sum=$("$home/libexec/kept" console "$home")
+  sum=$("$home/tools/testing/kept" console "$home")
   [ ! -f "$out/console.nds" ] || [ "$(cat "$out/sum" 2>/dev/null)" != "$sum" ] || return 0
   rm -rf "$out"; mkdir -p "$out"
   cp -r build/gen "$out/gen"
-  "$home/libexec/calls" ds "$home/nds/hardware.blood" > "$out/gen/calls.inc"
+  "$home/tools/build/calls" ds "$home/sdk/nds/hardware.blood" > "$out/gen/calls.inc"
   printf '#define NDS_HEAP_KB 64\n#define NDS_SAVE_NAME "test"\n#define NDS_DSI false\n#define NDS_EMU\n' > "$out/gen/config.h"
   echo 'static const struct { u32 id; const char *name; } nds_functions[] = {{0, 0}};' > "$out/gen/functions.h"
   echo "link   the console for tests"
-  (cd "$out" && BLOOD_NDS_DSI= BLOOD_NDS_TLS=${https:+$BLOOD_NDS_TLS} BLOOD_NDS_ASSETS=../../assets BLOOD_NDS_RUNTIME=$home/runtime sh "$home/libexec/link.sh" console)
+  (cd "$out" && BLOOD_NDS_DSI= BLOOD_NDS_TLS=${https:+$BLOOD_NDS_TLS} BLOOD_NDS_ASSETS=../../assets sh "$home/tools/build/link.sh" console)
   echo "$sum" > "$out/sum"
 }
 
@@ -329,22 +329,22 @@ test_rom() {
   if [ "${1:-}" = -k ] && [ $# -eq 2 ]; then only=("$2"); out=build/rom-k; shift 2; fi
   [ $# -eq 0 ] || die "usage: blood-nds test --rom [-k TEXT]"
   need_emu
-  "$home/libexec/romtests" make "$entry" "$out" "${only[@]}"
+  "$home/tools/testing/romtests" make "$entry" "$out" "${only[@]}"
   # The tests run only when something they use has changed, unless one is asked for.
   local common="" status=0
   rm -f "$out/keys.tsv" "$out/passed"
   if [ ${#only[@]} -eq 0 ] && [ -z "${BLOOD_NO_VERDICT_CACHE:-}" ]; then
     need_blood; sync_packages
-    common=$("$home/libexec/kept" common "$home")
-    "$home/libexec/kept" keys "$common" > "$out/keys.tsv"
-    if "$home/libexec/romtests" kept "$out"; then return; fi
+    common=$("$home/tools/testing/kept" common "$home")
+    "$home/tools/testing/kept" keys "$common" > "$out/keys.tsv"
+    if "$home/tools/testing/romtests" kept "$out"; then return; fi
   fi
   (cd "$out" && emulated=1 name=tests heap=$test_heap crash_log= build)
-  "$home/libexec/romtests" run "$BLOOD_NDS_EMU/bin/nds-emu" "$out/build/tests.nds" "$out" || status=$?
+  "$home/tools/testing/romtests" run "$BLOOD_NDS_EMU/bin/nds-emu" "$out/build/tests.nds" "$out" || status=$?
   # What changed while they ran is not what passed.
-  if [ -n "$common" ] && [ -f "$out/passed" ] && [ "$common" = "$("$home/libexec/kept" common "$home")" ] &&
-     "$home/libexec/kept" keys "$common" | cmp -s - "$out/keys.tsv"; then
-    "$home/libexec/romtests" save "$out"
+  if [ -n "$common" ] && [ -f "$out/passed" ] && [ "$common" = "$("$home/tools/testing/kept" common "$home")" ] &&
+     "$home/tools/testing/kept" keys "$common" | cmp -s - "$out/keys.tsv"; then
+    "$home/tools/testing/romtests" save "$out"
   fi
   return "$status"
 }

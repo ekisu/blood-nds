@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# tests/random: which microphones HTTPS makes its keys from. It runs that part of runtime/tls.c on a
+# tests/random: which microphones HTTPS makes its keys from. It runs that part of sdk/runtime/arm9/tls.c on a
 # console that is made up here, with a card, a clock and counters that are the same in every run. A
 # simple mix of bytes stands for SHA-512, so this says nothing about the hash or about a real microphone.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
-sed -n '/^\/\/ ---- random numbers ----/,/^\/\/ ---- trusted roots ----/p' "$root/runtime/tls.c" > "$tmp/random.h"
+sed -n '/^\/\/ ---- random numbers ----/,/^\/\/ ---- trusted roots ----/p' "$root/sdk/runtime/arm9/tls.c" > "$tmp/random.h"
 grep -q mbedtls_hardware_poll "$tmp/random.h"
-sed -n '/^\/\/ ---- microphone ----/,$p' "$root/runtime/audio.c" > "$tmp/microphone.h"
+sed -n '/^\/\/ ---- microphone ----/,$p' "$root/sdk/runtime/arm9/audio.c" > "$tmp/microphone.h"
 cat > "$tmp/random.c" <<'END_C'
 #include <stdbool.h>
 #include <stdint.h>

@@ -51,7 +51,7 @@ cat > "$tmp/mbedtls/mbedtls_config.h" <<'END2'
 #define MBEDTLS_SHA1_C
 #define MBEDTLS_PLATFORM_C
 END2
-cp "$root/runtime/wpa_keys.h" "$wifi/source/arm7/twl/ath/" # as nix/dswifi.nix does
+cp "$root/sdk/runtime/arm7/wpa_keys.h" "$wifi/source/arm7/twl/ath/" # as nix/dswifi.nix does
 # shellcheck disable=SC2086
 ${BLOOD_CC:-clang} -std=gnu2x -O1 -g ${MIC_FLAGS:--fsanitize=address,undefined -fno-sanitize=alignment} -w -DARM7 -D__NDS__ \
   -I"$tmp" -I"$root/tests" -I"$wifi/source" -I"$wifi/include" -I"$wifi/mbedtls/include" -I"$wifi/mbedtls/library" \

@@ -1,7 +1,7 @@
 #!/usr/bin/env perl
 # screens SHOT.raw PICTURE.png : make the picture of both screens from what `blood-nds lab play` left on the card.
-# runtime/play.c writes the file: what the main engine captured, and the memory of the other one, which this draws as
-# the console does. It knows what runtime/video.c and ui.c use, and says so when it finds anything else.
+# sdk/runtime/arm9/play.c writes the file: what the main engine captured, and the memory of the other one, which this draws as
+# the console does. It knows what sdk/runtime/arm9/video.c and ui.c use, and says so when it finds anything else.
 use strict;
 use warnings;
 use Compress::Zlib qw(compress crc32);

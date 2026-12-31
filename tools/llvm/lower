@@ -4,7 +4,7 @@
 #
 # Blood has no 32-bit ARM target. Its wasm32 IR already has 32-bit pointers and the C ABI, so only
 # the target lines, the page allocator, thread-locals and the program's edges need changing.
-# This edits text the compiler prints: it is tied to the Blood version in bin/blood-nds.
+# This edits text the compiler prints: it is tied to the Blood version in apps/cli/blood-nds.
 set -euo pipefail
 # Both build/blood.sum and the shared verdicts depend on the programs that made blood.o.
 ld=$WONDERFUL_TOOLCHAIN/toolchain/gcc-arm-none-eabi/bin/arm-none-eabi-ld
@@ -76,7 +76,7 @@ rewrite() {
     sub scalar_utf8 {
       my ($head, $body) = @_;
       my ($step) = $body =~ /call fastcc \{ i64, i64 \} (\@blood\$std\.utf8_step_non_ascii\$\w+)\(ptr %arg_0_ptr, i64 %arg_0_len, i64 %\w+, i8 %\w+\)/;
-      die "blood-nds: this Blood checks UTF-8 in another way: see scalar_utf8 in libexec/lower\n"
+      die "blood-nds: this Blood checks UTF-8 in another way: see scalar_utf8 in tools/llvm/lower\n"
         unless $step && $head =~ /^define hidden fastcc \{ i64, i64 \} [^(]*\(ptr [^,]*%arg_0_ptr, i64 [^,]*%arg_0_len, i64 [^,]*%arg_1\)/;
       return $head . $ENV{utf8} =~ s/STEP/$step/r . "}\n";
     }
@@ -86,7 +86,7 @@ rewrite() {
       my ($checks, $rest) = $body =~ /\A(.*?\@blood\$std\.sync\.mutex_trap_deadlock\$[^\n]*\n)(.*)\z/s;
       # From the first call to std.rt in a block to the end of that block.
       $waits = ($rest =~ s/^  (?:%\w+ = )?call [^\n]*\@blood\$std\.rt\.(?:enter_blocking|park_)[^\n]*\n(?:  [^\n]*\n)*/  call void \@llvm.trap()\n  unreachable\n/gm) if defined $checks;
-      die "blood-nds: this Blood waits for a Mutex in another way: see no_wait in libexec/lower\n"
+      die "blood-nds: this Blood waits for a Mutex in another way: see no_wait in tools/llvm/lower\n"
         unless $waits && $checks !~ /\@blood\$std\.rt\./;
       return "$head$checks$rest}\n";
     }
@@ -158,7 +158,7 @@ compile() {
       my $pad = qr/\t\.pad\t#(\d+)\n\tsub\tsp, sp, #\g{-1}\n/;
       s{$arm\K([^\t\n].*:\n\t\.fnstart\n$save?$fp?$pad+)(?![\s\S]*\t\.pad\t)}
        {$label:\n\t.long\tnds_stack_end\n$1\tldr\tip, $label\n\tcmp\tsp, ip\n\tbllo\tnds_too_deep\n}
-        or die "blood-nds: this llc makes room in the stack in another way: see libexec/lower\n";
+        or die "blood-nds: this llc makes room in the stack in another way: see tools/llvm/lower\n";
     ' | llvm-mc -triple=armv5te-none-unknown-eabi -mcpu=arm946e-s -mattr=+strict-align -filetype=obj -o "$i.o"
   llvm-dis "$i.opt" -o - | perl -ne 'print "$1\n" while /i32 (\d+)(?=, i32)/g' > "$i.ids"
   if [[ -n $cache ]]; then

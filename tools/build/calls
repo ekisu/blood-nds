@@ -1,7 +1,7 @@
 #!/usr/bin/env perl
 # calls pc|ds HARDWARE.blood : one end of every console call, from the declaration of nds.Shim.
-#   pc   the nds_* functions a test on this computer links to; they send the call (nds/emulated.c)
-#   ds   the cases that take it and do it (runtime/console.c)
+#   pc   the nds_* functions a test on this computer links to; they send the call (sdk/nds/emulated.c)
+#   ds   the cases that take it and do it (sdk/runtime/arm9/console.c)
 use strict;
 use warnings;
 

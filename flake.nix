@@ -13,7 +13,7 @@
     in
     {
       packages = each (pkgs: system: release: rec {
-        # Must match BLOOD_VERSION in bin/blood-nds: libexec/lower depends on this compiler's output.
+        # Must match BLOOD_VERSION in apps/cli/blood-nds: tools/llvm/lower depends on this compiler's output.
         blood = pkgs.stdenvNoCC.mkDerivation rec {
           pname = "blood";
           version = "0.0.26";
@@ -67,25 +67,25 @@
           in pkgs.runCommandCC "blood-nds-emulator" { buildInputs = [ pkgs.openssl ]; } ''
             mkdir -p $out/bin $out/lib
             cp ${melondsds}/lib/retroarch/cores/melondsds_libretro.so $out/lib/
-            cp ${./libexec/card.h} card.h
-            $CC -O2 -Wall -Wextra -Werror -I. -I${common}/include -I${./nds} -I${./runtime} -DNDS_EMU_CORE="\"$out/lib/melondsds_libretro.so\"" ${./libexec/emu.c} -o $out/bin/nds-emu -ldl -lcrypto
+            cp ${./tools/emulator/card.h} card.h
+            $CC -O2 -Wall -Wextra -Werror -I. -I${common}/include -I${./sdk/nds} -I${./sdk/runtime/shared} -DNDS_EMU_CORE="\"$out/lib/melondsds_libretro.so\"" ${./tools/emulator/emu.c} -o $out/bin/nds-emu -ldl -lcrypto
           '';
 
         # Link Blood's IR, remove dead code and divide the rest between LLVM workers.
         split = pkgs.runCommandCC "blood-nds-split" { nativeBuildInputs = [ pkgs.llvmPackages_21.llvm ]; } ''
           mkdir -p $out/bin
-          $CXX -O2 ${./libexec/split.cpp} $(llvm-config --cxxflags --ldflags --libs) -o $out/bin/blood-nds-split
+          $CXX -O2 ${./tools/llvm/split.cpp} $(llvm-config --cxxflags --ldflags --libs) -o $out/bin/blood-nds-split
         '';
 
         blood-nds = pkgs.stdenvNoCC.mkDerivation {
           name = "blood-nds";
           src = self;
-          nativeBuildInputs = [ pkgs.makeWrapper ];
+          nativeBuildInputs = [ pkgs.makeWrapper pkgs.perl ];
           dontBuild = true;
           installPhase = ''
             mkdir -p $out/share/blood-nds $out/bin
-            cp -r bin libexec nds nds_ui runtime template $out/share/blood-nds/
-            makeWrapper $out/share/blood-nds/bin/blood-nds $out/bin/blood-nds \
+            cp -r apps sdk tools template $out/share/blood-nds/
+            makeWrapper $out/share/blood-nds/apps/cli/blood-nds $out/bin/blood-nds \
               --set BLOOD_NDS_HOME $out/share/blood-nds \
               --set-default BLOOD_CC ${clang}/bin/clang \
               --set-default BLOCKSDS ${blocksds.variables.BLOCKSDS} \
@@ -94,6 +94,16 @@
               --set-default BLOOD_NDS_WIFI ${dswifi} \
               --set-default BLOOD_NDS_EMU ${emulator} \
               --prefix PATH : ${pkgs.lib.makeBinPath [ blood split pkgs.llvmPackages_21.llvm pkgs.imagemagick pkgs.perl pkgs.curl pkgs.git ]}
+          '';
+          # tests/run uses the checkout. Exercise the installed wrapper and its copy of the SDK too.
+          doInstallCheck = true;
+          installCheckPhase = ''
+            "$out/bin/blood-nds" new sample
+            (cd sample && "$out/bin/blood-nds" sync)
+            cmp sdk/nds/nds.blood sample/.nds/nds/nds.blood
+            cmp sdk/runtime/shared/emu.h sample/.nds/nds/emu.h
+            test -s sample/.nds/nds/calls.inc
+            test -s sample/build/gen/assets.c
           '';
         };
 
