@@ -10,7 +10,7 @@ ff=$src/fatfs/source
 sed '/^#define ff_mem\(alloc\|free\) /d' "$libc/fatfs/ffconf.h" > ffconf.h
 sed -n '/^int fatfs_error_to_posix(/,/^}/p' "$libc/fatfs_helpers.c" > adapters.h
 sed -n -e '/^int fat_open(/,/^}/p' -e '/^ssize_t fat_write(/,/^}/p' \
-    -e '/^int fat_close(/,/^}/p' "$libc/fat_device.c" >> adapters.h
+    -e '/^int fat_fsync(/,/^}/p' -e '/^int fat_close(/,/^}/p' "$libc/fat_device.c" >> adapters.h
 "${CC:-cc}" -std=gnu11 -O2 -fno-strict-aliasing -I. -I"$ff" -I"$libc/fatfs" \
     "$test_c" "$ff/ff.c" "$ff/ffunicode.c" -o check
 ./check

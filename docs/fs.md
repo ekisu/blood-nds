@@ -95,6 +95,11 @@ have written a prefix. `.Truncate` discards the old content at open.
 Coordinate users of the same descriptor: large writes use several calls
 and other operations on that descriptor can run between chunks.
 
+After a FatFs I/O error, close the descriptor. Later `sync(.Ordered)` and
+`close` report the recorded failure even if the device is available again.
+Closing still releases the handle. Check the first error: retrying `sync`
+cannot recover lost data.
+
 `sync(fd, .Ordered)` asks libnds to flush FatFs buffers. `.Stable` is
 unsupported; the SD and DLDI drivers cannot confirm a device-cache flush.
 Directory sync is unsupported too. **Do not use `write_durable` here.**

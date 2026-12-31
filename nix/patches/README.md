@@ -104,10 +104,15 @@ produce ARM7 and ARM9 archives in both release and debug configurations.
 `FF_FS_LOCK=32` makes FatFs arbitrate opens and mutations using the volume
 and directory entry, including aliases. It affects all consumers of the
 mount. This limit is separate from the eight `nds.Fs` slots. Close releases
-the sharing record even if flushing failed. The POSIX adapter maps exclusive
-create without requiring truncation and distinguishes full media, sharing
-conflicts and invalid parents. The unaligned DLDI write path borrows a
-sector from the cache; it must not free the cache's storage on failure.
+the sharing record even if flushing failed. `f_sync` propagates a prior
+FatFs abort and records a flush error in `FIL.err`. Only a successful flush
+clears `FA_MODIFIED`. Test `fat_fsync` and `fat_close` after failures in
+both the data and metadata paths, including errors reported after a write.
+
+The POSIX adapter maps exclusive create without requiring truncation and
+distinguishes full media, sharing conflicts and invalid parents. The unaligned
+DLDI write path borrows a sector from the cache; it must not free the
+cache's storage on failure.
 
 `nds_fat_replace` is the one additional ARM9 export. The ordinary `f_rename`
 keeps its no-overwrite behavior. The private function compares logical

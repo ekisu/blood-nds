@@ -253,6 +253,68 @@ static void close_error(void)
     assert(f_unlink("failed") == FR_OK); // A failed close cannot leak a share slot.
 }
 
+// Start each fault with a fresh file. In particular, a failed directory-sector
+// write used to clear FA_MODIFIED: the next sync and close returned success
+// without issuing any I/O, even when the directory still recorded zero bytes.
+static int sync_fault(int fault, int completed)
+{
+    format();
+    assert(fat_open("flush", O_CREAT | O_EXCL | O_WRONLY, 0) == 1);
+    assert(fat_write(1, "abc", 3) == 3);
+    int start = ops;
+    fail = fault ? start + fault : 0;
+    late = completed;
+    int result = fat_fsync(1);
+    int used = ops - start;
+    fail = late = 0;
+    if (fault) {
+        assert(result == -1 && errno == EIO);
+        assert(fat_fsync(1) == -1 && errno == EIO);
+        assert(fat_write(1, "x", 1) == -1 && errno == EIO);
+        assert(fat_close(1) == -1 && errno == EIO);
+        assert(ops == start + used);
+    } else {
+        assert(result == 0 && used > 0);
+        assert(fat_fsync(1) == 0 && fat_close(1) == 0);
+        expect("flush", "abc");
+    }
+    assert(f_unlink("flush") == FR_OK); // Close always releases the share.
+    return used;
+}
+
+static void sticky_errors(void)
+{
+    int count = sync_fault(0, 0);
+    for (int i = 1; i <= count; i++) {
+        sync_fault(i, 0);
+        sync_fault(i, 1);
+    }
+
+    // An earlier failure in f_write must also reach sync and close.
+    format();
+    char block[bytes] = {0};
+    assert(fat_open("failed", O_CREAT | O_WRONLY, 0) == 1);
+    fail = ops + 1;
+    assert(fat_write(1, block, sizeof block) == -1 && errno == EIO);
+    fail = 0;
+    assert(fat_fsync(1) == -1 && errno == EIO);
+    assert(fat_close(1) == -1 && errno == EIO);
+    assert(f_unlink("failed") == FR_OK);
+
+    // Read failures also set FIL.err. Closing must release the reader even
+    // though f_close goes through f_sync on this writable FatFs build.
+    format();
+    put("read", "abc");
+    FIL reader;
+    UINT n;
+    assert(f_open(&reader, "read", FA_READ) == FR_OK);
+    fail = ops + 1;
+    assert(f_read(&reader, block, 3, &n) == FR_DISK_ERR);
+    fail = 0;
+    assert(f_close(&reader) == FR_DISK_ERR);
+    assert(f_unlink("read") == FR_OK);
+}
+
 static void cross_link(void)
 {
     format();
@@ -300,6 +362,7 @@ int main(void)
     full();
     share_slots();
     close_error();
+    sticky_errors();
     cross_link();
     for (int exists = 0; exists <= 1; exists++) {
         int count = exercise(exists, 0, 0);

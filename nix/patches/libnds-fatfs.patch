@@ -49,17 +49,31 @@
 +			else if (mode & FA_CREATE_NEW) {
 +				res = FR_EXIST;	/* Exclusive create never opens an existing file */
 +			}
-@@ -4465,2 +4480,3 @@ FRESULT f_close (
+@@ -4385,0 +4401,2 @@ FRESULT f_sync (
++		/* Keep the first abort visible to every later sync and to f_close. */
++		if (fp->err) LEAVE_FF(fs, (FRESULT)fp->err);
+@@ -4389 +4406 @@ FRESULT f_sync (
+-				if (disk_write(fs->pdrv, fp->buf, fp->sect, 1) != RES_OK) LEAVE_FF(fs, FR_DISK_ERR);
++				if (disk_write(fs->pdrv, fp->buf, fp->sect, 1) != RES_OK) ABORT(fs, FR_DISK_ERR);
+@@ -4420 +4437 @@ FRESULT f_sync (
+-							fp->flag &= (BYTE)~FA_MODIFIED;
++							if (res == FR_OK) fp->flag &= (BYTE)~FA_MODIFIED;
+@@ -4439 +4456 @@ FRESULT f_sync (
+-					fp->flag &= (BYTE)~FA_MODIFIED;
++					if (res == FR_OK) fp->flag &= (BYTE)~FA_MODIFIED;
+@@ -4442,0 +4460 @@ FRESULT f_sync (
++		if (res != FR_OK) fp->err = (BYTE)res;
+@@ -4465,2 +4483,3 @@ FRESULT f_close (
 -	res = f_sync(fp);					/* Flush cached data */
 -	if (res == FR_OK)
 +	/* libnds always frees FIL on close, including when sync fails. Release
 +	   the share entry in that case too, preserving the original error. */
 +	FRESULT flushed = f_sync(fp);
-@@ -4481,0 +4498,3 @@ FRESULT f_close (
+@@ -4481,0 +4501,3 @@ FRESULT f_close (
 +#if !FF_FS_READONLY
 +	if (flushed != FR_OK) return flushed;
 +#endif
-@@ -5136,3 +5155,9 @@ FRESULT f_getfree (
+@@ -5136,3 +5158,9 @@ FRESULT f_getfree (
 -        if (path == NULL) fs = *fatfs;
 -        if (path == NULL || (res = mount_volume(&path, &fs, 0)) == FR_OK) {
 -#else
@@ -72,14 +86,14 @@
 +		path = drive;
 +	}
 +#endif
-@@ -5140 +5164,0 @@ FRESULT f_getfree (
+@@ -5140 +5167,0 @@ FRESULT f_getfree (
 -
-@@ -5142 +5165,0 @@ FRESULT f_getfree (
+@@ -5142 +5168,0 @@ FRESULT f_getfree (
 -#endif
-@@ -5386 +5409 @@ FRESULT f_mkdir (
+@@ -5386 +5412 @@ FRESULT f_mkdir (
 -			if (dcl == 0) res = FR_DENIED;		/* No space to allocate a new cluster? */
 +			if (dcl == 0) res = FR_NO_SPACE;		/* No space to allocate a new cluster? */
-@@ -5440,6 +5463,133 @@ FRESULT f_mkdir (
+@@ -5440,6 +5466,133 @@ FRESULT f_mkdir (
 
 
 
