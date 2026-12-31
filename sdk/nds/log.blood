@@ -1,0 +1,60 @@
+/// Structured events for the same log as [[nds.Log.line]].
+namespace nds
+
+// Only this operation can be forwarded to workers. Shots and the other
+// console calls must stay on the thread that owns the console.
+priv shareable service LogOutput { fn write_event(text: str); }
+
+priv const LOG_BYTES: u64 = 119
+
+// Clip each borrowed string before copying it. Stop at the first cut,
+// even if a partial character would leave room for another field.
+priv fn append_log(mut line: str, text: str) -> bool {
+    let end = text.floor_char_boundary(LOG_BYTES - line.len())
+    let start = 0u64
+    for i in 0..end {
+        let b = text.byte(i)
+        if b < 32u8 || b == 127u8 {
+            line.push(text[start..i])
+            line.push(" ")
+            start = i + 1
+        }
+    }
+    line.push(text[start..end])
+    end == text.len()
+}
+
+priv fn event_line(level: std.log.Level, target: str, msg: str, fields: [std.log.Field]) -> str {
+    let line = "[${level.as_str()}] "
+    if !target.is_empty() {
+        if !append_log(mut line, target) || !append_log(mut line, ": ") { return line }
+    }
+    if !append_log(mut line, msg) { return line }
+    for field in fields {
+        if !append_log(mut line, " ") || !append_log(mut line, field.key()) || !append_log(mut line, "=") { break }
+        let fits = match field {
+            .Str(_, v) => append_log(mut line, v),
+            .Int(_, v) => append_log(mut line, "$v"),
+            .Uint(_, v) => append_log(mut line, "$v"),
+            .Float(_, v) => append_log(mut line, "$v"),
+            .Bool(_, v) => append_log(mut line, "$v"),
+        }
+        if !fits { break }
+    }
+    line
+}
+
+/// Add `nds.StdLog(.Info)` alongside [[nds.Console]], [[nds.Console.Emulated]]
+/// or [[nds.Fake]] to send `std.Log` events at or above that level to the log.
+/// Each event occupies one line of at most 119 UTF-8 bytes. Spans are disabled.
+pub layer StdLog(minimum: std.log.Level): std.Log needs { LogOutput } {
+    fn enabled(level: std.log.Level, _target: str) -> bool { level >= minimum }
+    fn emit(level: std.log.Level, target: str, _ctx: Option<std.log.SpanContext>, msg: str, fields: [std.log.Field]) {
+        if level >= minimum { LogOutput.write_event(event_line(level, target, msg, fields)) }
+    }
+    fn begin_span(_level: std.log.Level, _target: str, _parent: Option<std.log.SpanContext>, _name: str,
+                  _fields: [std.log.Field]) -> Option<std.log.SpanOpen> { .None }
+    fn end_span(move open: std.log.SpanOpen, _status: std.log.SpanStatus, _fields: [std.log.Field]) {
+        let _ = std.log.SpanOpen.into_parts(move open)
+    }
+}

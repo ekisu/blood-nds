@@ -39,6 +39,16 @@ echo "== random numbers for HTTPS"; "$root/tests/random"
 echo "== DNS with a simulated resolver"; "$root/tests/dns"
 echo "== TCP and UDP on IPv4 and IPv6 loopback"; "$root/tests/sockets"
 echo "== what TCP does on bad networks"; "$root/tests/tcp"
+echo "== structured events and a literal script marker"
+(
+  cd "$root/examples/logging"
+  "$tool" test
+  "$tool" emu run 5
+  grep -Fxq '[info] game: level ready level=3 bonus=true' build/emu/out.log
+  grep -Fxq 'ready' build/emu/out.log
+  if grep -Fq 'opening the level' build/emu/out.log; then exit 1; fi
+  test -s build/emu/shot-1.png
+)
 echo "== stopwatch"; (cd "$root/examples/stopwatch" && "$tool" test && "$tool" build)
 echo "== breakout"; (cd "$root/examples/breakout" && "$tool" test && "$tool" test --rom && "$tool" build)
 echo "== HTTP/1.1 over sockets"

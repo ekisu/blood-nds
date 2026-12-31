@@ -1,0 +1,21 @@
+namespace game
+
+test "the game sends one event at the selected level" {
+    provide { nds.Fake(Vec.new()), nds.StdLog(.Info) } {
+        load()
+        assert nds.FakeControl.log() == ["[info] game: level ready level=3 bonus=true"]
+    }
+}
+
+test "logging leaves the emulated console available for a shot" {
+    provide { std.tasks.PoolTasks, nds.Console.Emulated, nds.StdLog(.Info) } {
+        let red = nds.Color { r: 31u32, g: 0u32, b: 0u32 }
+        scope {
+            let worker = fork { load() }
+            nds.Video.backdrop(red)
+            std.tasks.Task.join_ok(move worker)
+        }
+        nds.Log.shot()
+        assert nds.Console.EmulatedControl.pixel(.Bottom, 0u32, 0u32) == red
+    }
+}
