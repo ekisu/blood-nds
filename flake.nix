@@ -82,7 +82,10 @@
           name = "clang-with-llvm";
           buildCommand = old.buildCommand + ''
             echo "-cxx-isystem ${pkgs.llvmPackages_21.llvm.dev}/include" >> $out/nix-support/libcxx-cxxflags
-            echo "-L${pkgs.llvmPackages_21.llvm.lib}/lib" >> $out/nix-support/cc-ldflags
+            # Blood runs test binaries outside the package fixup phase, with
+            # a clean environment. They need the runtime paths at link time.
+            llvmLib=${pkgs.llvmPackages_21.llvm.lib}/lib
+            echo "-L$llvmLib -rpath $llvmLib -rpath ${pkgs.stdenv.cc.cc.lib}/lib" >> $out/nix-support/cc-ldflags
           '';
         });
 
