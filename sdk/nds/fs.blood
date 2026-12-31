@@ -1,0 +1,246 @@
+namespace nds
+
+/// Read regular files from NitroFS and the card through `std.sys.Fs`.
+/// Keep card files unchanged until closed, including from transfers and saves.
+/// Provide explicitly alongside `nds.Console` or `nds.Console.Emulated`.
+/// For untrusted sizes prefer `std.sys.Fs.read_regular_bounded`.
+pub layer Fs = { FileShim, ConsoleFs }
+
+// The emulator has one 256 KiB output area per transaction. Only the ARM9
+// knows the native descriptor, its logical cursor, and the libc errno values.
+priv const FS_CHUNK: u64 = 262144
+
+priv fn fs_error(status: i32, path: str) -> std.sys.IoError {
+    let code = match status {
+        -1i32 => std.os.ENOENT,
+        -2i32 => std.os.EBADF,
+        -3i32 => std.os.EINVAL,
+        -4i32 => std.os.EMFILE,
+        -6i32 => std.os.EISDIR,
+        -7i32 => std.os.EACCES,
+        -8i32 => std.os.EFBIG,
+        -9i32 => std.os.ENOTDIR,
+        -10i32 => std.os.ENOMEM,
+        -11i32 => std.os.ENOTSUP,
+        _ => std.os.EIO,
+    }
+    std.sys.io_of(code, path)
+}
+
+priv fn fs_path(path: str) fails { std.sys.IoError } {
+    // Reject oversized arguments before the PC ever queues the path.
+    if path.len >= 512 { fail std.sys.io_of(std.os.ENAMETOOLONG, path) }
+    if path.len == 0 || path.contains("\0") { fail std.sys.io(.Invalid, path) }
+}
+
+priv fn fs_open_id(path: str, how: std.sys.OpenHow) -> i32 needs { FileShim } fails { std.sys.IoError } {
+    if !(how is .Read) && !(how is .ReadNonBlock) && !(how is .ReadNonBlockNoFollow) {
+        fail std.sys.io_of(std.os.ENOTSUP, path)
+    }
+    fs_path(path)?
+    let id = FileShim.fs_open(std.bytes.of_str(path))
+    if id <= 0i32 { fail fs_error(id, path) }
+    id
+}
+
+priv fn fs_length(id: i32) -> u64 needs { FileShim } fails { std.sys.IoError } {
+    let size = FileShim.fs_size(id)
+    if size < 0i32 { fail fs_error(size, "") }
+    size.to_u64()
+}
+
+// Clip to the size of this open file before allocating or narrowing an offset.
+// Even a huge request at EOF takes no space.
+priv fn fs_count(size: u64, at: u64, len: u64) -> u64 fails { std.sys.IoError } {
+    if len > std.sys.MAX_FILE_LEN || at > std.sys.MAX_FILE_LEN - len { fail std.sys.io(.Invalid, "") }
+    if at >= size { 0u64 } else { std.num.min(size - at, len) }
+}
+
+// A negative position selects the sequential cursor. A positional read has
+// already been clipped to EOF, so an early short read is an error. Roll back
+// the entire append, even when a later emulator reply fails.
+priv fn fs_append(mut into: std.bytes.Bytes, pos: i32, count: u64, read: |i32, mut [u8]| -> i32)
+    -> u64 fails { std.sys.IoError } {
+    let start = into.len()
+    if start > 2147483647 || count > 2147483647 - start { fail std.sys.io_of(std.os.EFBIG, "") }
+    into.resize(start + count, 0u8)
+    let done = 0u64
+    while done < count {
+        let take = std.num.min(count - done, FS_CHUNK)
+        let status = {
+            let buf = into.slice_mut(start + done, start + done + take)
+            read(pos + done.to_i32(), mut buf)
+        }
+        if status < 0i32 || status.to_u64() > take || (pos >= 0i32 && status.to_u64() != take) {
+            into.truncate(start)
+            fail fs_error(status, "")
+        }
+        done += status.to_u64()
+        if pos < 0i32 { into.truncate(start + done); break }
+    }
+    done
+}
+
+priv fn fs_at(id: i32, at: u64, len: u64, mut into: std.bytes.Bytes)
+    -> u64 needs { FileShim } fails { std.sys.IoError } {
+    let count = fs_count(fs_length(id)?, at, len)?
+    if count == 0 { return 0u64 }
+    fs_append(mut into, at.to_i32(), count, |p: i32, mut out: [u8]| { FileShim.fs_read(id, p, mut out) })?
+}
+
+priv fn fs_next(fd: std.os.Fd, max_bytes: u64, mut into: std.bytes.Bytes)
+    -> u64 needs { FileShim } fails { std.sys.IoError } {
+    let id = fd.borrow().raw_fd()
+    fs_append(mut into, -1i32, std.num.min(max_bytes, std.sys.READ_SPARE), |p: i32, mut out: [u8]| {
+        FileShim.fs_read(id, p, mut out)
+    })?
+}
+
+priv fn fs_load(path: str, mut into: std.bytes.Bytes) needs { FileShim } fails { std.sys.IoError } {
+    let start = into.len()
+    let id = fs_open_id(path, .Read)?
+    let result = try fs_at(id, 0, std.sys.MAX_FILE_LEN, mut into)
+    let closed = FileShim.fs_close(id)
+    if result is .Err(e) { fail e.with_path(path) }
+    if closed < 0i32 {
+        into.truncate(start)
+        fail fs_error(closed, path)
+    }
+}
+
+priv fn fs_utf8(path: std.path.OsPath) -> str fails { std.sys.IoError } {
+    path.to_str() ?? fail std.sys.io(.Invalid, "")
+}
+
+priv layer ConsoleFs: std.sys.Fs needs { FileShim } {
+    fn read(path: str) -> Vec<u8> fails { std.sys.IoError } {
+        let b = std.bytes.Bytes.new()
+        fs_load(path, mut b)?
+        std.bytes.Bytes.into_vec(move b)
+    }
+    fn read_into(path: str, mut into: std.bytes.Bytes) fails { std.sys.IoError } { fs_load(path, mut into)? }
+    fn read_into_os(path: std.path.OsPath, mut into: std.bytes.Bytes) fails { std.sys.IoError } {
+        fs_load(fs_utf8(path)?, mut into)?
+    }
+    fn read_text(path: str) -> str fails { std.sys.IoError, std.Malformed } {
+        let b = std.bytes.Bytes.new()
+        fs_load(path, mut b)?
+        std.bytes.Bytes.into_str(move b)?
+    }
+    fn open(path: str, how: std.sys.OpenHow) -> std.os.Fd fails { std.sys.IoError } {
+        std.os.from_raw(fs_open_id(path, how)?)
+    }
+    fn open_mode_os(path: std.path.OsPath, how: std.sys.OpenHow, _mode: u32) -> std.os.Fd fails { std.sys.IoError } {
+        std.os.from_raw(fs_open_id(fs_utf8(path)?, how)?)
+    }
+    fn read_at(fd: std.os.Fd, at: u64, len: u64, mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } {
+        fs_at(fd.borrow().raw_fd(), at, len, mut into)?
+    }
+    fn read_some(fd: std.os.Fd, mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } {
+        fs_next(fd, std.sys.READ_SPARE, mut into)?
+    }
+    fn read_some_max(fd: std.os.Fd, mut into: std.bytes.Bytes, max_bytes: u64) -> u64 fails { std.sys.IoError } {
+        fs_next(fd, max_bytes, mut into)?
+    }
+    fn size(fd: std.os.Fd) -> u64 fails { std.sys.IoError } { fs_length(fd.borrow().raw_fd())? }
+    fn stat_fd(fd: std.os.Fd) -> std.sys.Stat fails { std.sys.IoError } {
+        // The provider accepts regular files only. No reliable identity or UTC timestamp.
+        let len = fs_length(fd.borrow().raw_fd())?
+        std.sys.Stat { kind: .File, len, inode: 0, modified: std.time.Timestamp { ns: 0 } }
+    }
+    fn close(move fd: std.os.Fd) fails { std.sys.IoError } {
+        let status = FileShim.fs_close(std.os.into_raw(move fd))
+        if status < 0i32 { fail fs_error(status, "") }
+    }
+    fn native_fd(_fd: std.os.Fd) -> Option<std.sys.NativeFileFd> { .None }
+    fn temp_seed(_leaf: str) -> (i32, u64) { (0i32, 0u64) }
+
+    // Never forward to SystemFs: an emulated game must not touch a host file.
+    fn write(path: str, _bytes: std.Vec<u8>) fails { std.sys.IoError } {
+        fail std.sys.io_of(std.os.ENOTSUP, path)
+    }
+    fn list(dir: str) -> std.Vec<std.sys.DirEntry> fails { std.sys.IoError } {
+        fail std.sys.io_of(std.os.ENOTSUP, dir)
+    }
+    fn stat(path: str) -> std.sys.Stat fails { std.sys.IoError } {
+        fail std.sys.io_of(std.os.ENOTSUP, path)
+    }
+    fn remove(path: str) fails { std.sys.IoError } {
+        fail std.sys.io_of(std.os.ENOTSUP, path)
+    }
+    fn rename(from: str, _to: str) fails { std.sys.IoError } {
+        fail std.sys.io_of(std.os.ENOTSUP, from)
+    }
+    fn create_dir_mode(path: str, _mode: u32) fails { std.sys.IoError } {
+        fail std.sys.io_of(std.os.ENOTSUP, path)
+    }
+    fn read_link(path: str) -> str fails { std.sys.IoError } {
+        fail std.sys.io_of(std.os.ENOTSUP, path)
+    }
+    fn resolve(path: str) -> str fails { std.sys.IoError } {
+        fail std.sys.io_of(std.os.ENOTSUP, path)
+    }
+    fn exists(path: str) -> bool fails { std.sys.IoError } {
+        fail std.sys.io_of(std.os.ENOTSUP, path)
+    }
+    fn make_dir_all(path: str) fails { std.sys.IoError } {
+        fail std.sys.io_of(std.os.ENOTSUP, path)
+    }
+    fn remove_tree(path: str) fails { std.sys.IoError } {
+        fail std.sys.io_of(std.os.ENOTSUP, path)
+    }
+    fn write_all(_fd: std.os.Fd, _bytes: [u8]) fails { std.sys.IoError } {
+        fail std.sys.io_of(std.os.ENOTSUP, "")
+    }
+    fn sync(_fd: std.os.Fd, _how: std.os.SyncMode) fails { std.sys.IoError } {
+        fail std.sys.io_of(std.os.ENOTSUP, "")
+    }
+    fn lock(_fd: std.os.Fd, _how: std.os.FlockMode) fails { std.sys.IoError } {
+        fail std.sys.io_of(std.os.ENOTSUP, "")
+    }
+    fn write_at(_fd: std.os.Fd, _at: u64, _bytes: [u8]) -> u64 fails { std.sys.IoError } {
+        fail std.sys.io_of(std.os.ENOTSUP, "")
+    }
+    fn truncate(_fd: std.os.Fd, _len: u64) fails { std.sys.IoError } {
+        fail std.sys.io_of(std.os.ENOTSUP, "")
+    }
+    fn copy_file_with(from: str, _to: str, _opts: std.sys.CopyOptions) -> u64 fails { std.sys.IoError } {
+        fail std.sys.io_of(std.os.ENOTSUP, from)
+    }
+    fn write_os(_path: std.path.OsPath, _bytes: std.Vec<u8>) fails { std.sys.IoError } {
+        fail std.sys.io_of(std.os.ENOTSUP, "")
+    }
+    fn stat_os(_path: std.path.OsPath) -> std.sys.Stat fails { std.sys.IoError } {
+        fail std.sys.io_of(std.os.ENOTSUP, "")
+    }
+    fn stat_follow_os(_path: std.path.OsPath) -> std.sys.Stat fails { std.sys.IoError } {
+        fail std.sys.io_of(std.os.ENOTSUP, "")
+    }
+    fn exists_os(_path: std.path.OsPath) -> bool fails { std.sys.IoError } {
+        fail std.sys.io_of(std.os.ENOTSUP, "")
+    }
+    fn remove_os(_path: std.path.OsPath) fails { std.sys.IoError } {
+        fail std.sys.io_of(std.os.ENOTSUP, "")
+    }
+    fn rename_os(_from: std.path.OsPath, _to: std.path.OsPath) fails { std.sys.IoError } {
+        fail std.sys.io_of(std.os.ENOTSUP, "")
+    }
+    fn link_os(_from: std.path.OsPath, _to: std.path.OsPath) fails { std.sys.IoError } {
+        fail std.sys.io_of(std.os.ENOTSUP, "")
+    }
+    fn create_dir_mode_os(_path: std.path.OsPath, _mode: u32) fails { std.sys.IoError } {
+        fail std.sys.io_of(std.os.ENOTSUP, "")
+    }
+    fn sync_dir_os(_dir: std.path.OsPath) fails { std.sys.IoError } {
+        fail std.sys.io_of(std.os.ENOTSUP, "")
+    }
+    fn mmap_ro_os(_path: std.path.OsPath) -> std.ReadMap fails { std.sys.IoError } {
+        fail std.sys.io_of(std.os.ENOTSUP, "")
+    }
+    fn mmap_ro_fd(_fd: std.os.Fd) -> std.ReadMap fails { std.sys.IoError } {
+        fail std.sys.io_of(std.os.ENOTSUP, "")
+    }
+    fn mmap_shm_ro_fd(_fd: std.os.Fd) -> std.SharedReadMap fails { std.sys.IoError } {
+        fail std.sys.io_of(std.os.ENOTSUP, "")
+    }
+}

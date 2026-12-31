@@ -9,6 +9,7 @@ test "console calls use stable ids and wait only for replies or shots" {
     source.push("\npriv shareable extern service DnsShim {\nfn dns_lookup(host: [u8], family: u32, mut out: [u8]) -> i32 = \"nds_dns_lookup\";\n}")
     source.push("\npriv shareable extern service PollShim {\nfn wait(id: i32, ms: u32, mut events: [u32]) -> i32 = \"nds_poll_wait\";\nfn scan() -> u64 = \"nds_poll_scan\";\n}")
     source.push("\npriv extern service SocketInfoShim {\nfn peer(fd: i32, mut out: [u8]) -> i32 = \"nds_sock_peer\";\n}")
+    source.push("\npriv shareable extern service FileShim {\nfn fs_read(id: i32, at: i32, mut out: [u8]) -> i32 = \"nds_fs_read\";\nfn fs_close(id: i32) -> i32 = \"nds_fs_close\";\n}")
     let code = calls(source)?
     assert code.pc.contains("uint32_t nds_random_bytes(uint8_t *a_out, size_t n_out) {\n    lock_console();\n    begin(8);")
     assert code.ds.contains("case 9: {\n        extern int32_t nds_root_der(uint32_t, uint8_t *, uint32_t);")
@@ -29,8 +30,12 @@ test "console calls use stable ids and wait only for replies or shots" {
     assert code.ds.contains("calls->answer = (uint64_t)nds_poll_scan();")
     assert code.pc.contains("int32_t nds_sock_peer(int32_t a_fd, uint8_t *a_out, size_t n_out) {\n    lock_console();\n    begin(13);")
     assert code.ds.contains("calls->answer = (uint64_t)nds_sock_peer(a_fd, (uint8_t *)calls->out, n_out);")
+    assert code.pc.contains("begin(14);\n    put((uint32_t)a_id);\n    put((uint32_t)a_at);")
+    assert code.pc.contains("int32_t answer = (int32_t)finish_filled(a_out, r_out, sizeof *a_out);")
+    assert code.ds.contains("calls->answer = (uint64_t)nds_fs_read(a_id, a_at, (uint8_t *)calls->out, n_out);")
+    assert code.pc.contains("begin(15);\n    put((uint32_t)a_id);\n    int32_t answer = (int32_t)finish(NULL, 0);")
 }
 
 test "an unsupported signature cannot shift subsequent calls" {
-    assert (try calls("extern service Shim {\nfn bad(a: tuple) = \"bad\";\n}\nextern service SocketShim {\n}\nextern service ClockShim {\n}\nextern service RandomShim {\n}\nextern service RootShim {\n}\nextern service DnsShim {\n}\nextern service PollShim {\n}\nextern service SocketInfoShim {\n}")) is .Err(_)
+    assert (try calls("extern service Shim {\nfn bad(a: tuple) = \"bad\";\n}\nextern service SocketShim {\n}\nextern service ClockShim {\n}\nextern service RandomShim {\n}\nextern service RootShim {\n}\nextern service DnsShim {\n}\nextern service PollShim {\n}\nextern service SocketInfoShim {\n}\nextern service FileShim {\n}")) is .Err(_)
 }

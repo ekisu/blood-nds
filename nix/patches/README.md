@@ -62,9 +62,15 @@ peak use on hardware before reducing it. The BIOS System stack is a
 - [wifi.h](../../sdk/runtime/arm9/wifi.h) wraps `wifi_lwip_init` and
   `sys_mark_tcpip_thread` so the TCP/IP thread waits for network setup.
   Revisit when upstream changes initialization order or locking.
-- [device.c](../../sdk/runtime/arm9/device.c) wraps `fatInitLookupCache` outside the lab
+- [fs_reader.h](../../sdk/runtime/arm9/fs_reader.h) wraps `fatInitLookupCache` outside the lab
   program. If NitroFS builds an incomplete lookup table for a fragmented ROM,
   reopen without the table. Check reads near the end of a fragmented ROM.
+  The read-only [`nds.Fs`](../../docs/fs.md) provider also relies on the
+  card fallback when a file exceeds the 4 KiB lookup table. Its ARM9 mutex
+  covers seek and read together. The volume lock alone covers individual
+  calls. Keep the file unchanged while open; `FF_FS_LOCK` is disabled.
+  Recheck `tests/reader` and the fragmented card test in `tests/suite` after
+  changing libnds or FatFs.
 - [mbedtls.nix](../mbedtls.nix) builds the optional ARM9 TLS 1.3 client with
   [console settings](../mbedtls_nds.h) and [packed trust roots](../roots.pl).
   The [TLS 1.3 profile](../tls13.h) also excludes TLS 1.2 key derivations.

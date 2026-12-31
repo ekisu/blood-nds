@@ -1,0 +1,10 @@
+Package {
+    name: "reader"
+    entry: "reader.main"
+    caps: []
+    ffi: Ffi { symbols: ["reader_check"] }
+    deps: [
+        Dep { name: "nds", caps: [], allow_ffi: true }
+        Dep { name: "assets", caps: [], allow_ffi: true }
+    ]
+}

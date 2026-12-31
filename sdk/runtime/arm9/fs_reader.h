@@ -39,7 +39,7 @@ static bool rom_open(const char *back) {
 #endif
     // NitroFS moved to nitro:/. A failed restore must not redirect card paths
     // (including the save) to files in the ROM.
-    if (ok && back) card_state = chdir(back) == 0 ? 1 : 2;
+    if (back) card_state = chdir(back) == 0 ? 1 : 2;
     return ok;
 }
 
@@ -47,7 +47,7 @@ static bool rom_open(const char *back) {
 static bool mount_rom(void) {
     static int state; // 0 unknown, 1 ready, 2 missing
     if (state) return state == 1;
-    char here[PATH];
+    static char here[PATH]; // files_busy protects this scratch space; keep it off the ARM9 stack
     bool back = mount_card();
     if (back && !getcwd(here, sizeof(here))) return false;
     bool ok = rom_open(back ? here : NULL);
@@ -172,10 +172,10 @@ static int32_t fs_start(char *path) {
 
 int32_t nds_fs_open(const uint8_t *path, uint32_t len) {
     if (!path || !len || len >= PATH || memchr(path, 0, len)) return FS_INVALID;
-    char name[PATH];
+    static char name[PATH]; // used only under files_busy, including during the fallback reopen
+    comutex_acquire(&files_busy);
     memcpy(name, path, len);
     name[len] = 0;
-    comutex_acquire(&files_busy);
     int32_t result = fs_start(name);
     comutex_release(&files_busy);
     return result;

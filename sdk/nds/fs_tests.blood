@@ -1,0 +1,58 @@
+namespace nds
+
+test "card paths fit the native buffer and cannot alias at an embedded zero" {
+    let name = ""
+    for _ in 0..511 { name.push("x") }
+    fs_path(name)?
+    name.push("x")
+    assert (try fs_path(name)) is .Err(e) && e.kind == std.sys.io_of(std.os.ENAMETOOLONG, "").kind
+    assert (try fs_path("")) is .Err(e) && e.kind == .Invalid
+    assert (try fs_path("a\0b")) is .Err(e) && e.kind == .Invalid
+    assert (try fs_utf8(std.path.OsPath.from_bytes(b"a\xff"))) is .Err(e) && e.kind == .Invalid
+}
+
+test "file ranges clip at EOF before narrowing to the ARM9 seek position" {
+    assert fs_count(3, 1, std.sys.MAX_FILE_LEN - 1)? == 2
+    assert fs_count(3, 4294967296, 1)? == 0
+    assert fs_count(2147483647, 2147483646, 2)? == 1
+    assert (try fs_count(3, std.sys.MAX_FILE_LEN, 1)) is .Err(e) && e.kind == .Invalid
+    assert (try fs_count(3, 0, std.sys.MAX_FILE_LEN + 1)) is .Err(e) && e.kind == .Invalid
+}
+
+test "a second card reply can fail after filling bytes without changing the caller's prefix" {
+    let b = std.bytes.Bytes.zeroed(2)
+    { let prefix = b.slice_mut(0, 2); prefix[1] = 42u8 }
+    let result = try fs_append(mut b, 9i32, 262146, |at: i32, mut out: [u8]| {
+        out[0] = 99u8
+        if at == 9i32 && out.len == 262144 { return 262144i32 }
+        if at == 262153i32 && out.len == 2 { -7i32 } else { -5i32 }
+    })
+    assert result is .Err(e) && e.kind == .Denied
+    assert b.view_of() == b"\0*"
+}
+
+test "only sequential reads accept a short answer after clipping" {
+    let b = std.bytes.Bytes.new()
+    for status in [-5i32, 0i32, 1i32, 3i32] {
+        let result = try fs_append(mut b, 0i32, 2, |_at: i32, mut out: [u8]| {
+            out[0] = 20u8
+            status
+        })
+        assert result is .Err(e) && e.kind == std.sys.io_of(std.os.EIO, "").kind
+        assert b.is_empty()
+    }
+    assert fs_append(mut b, -1i32, 2, |at: i32, mut out: [u8]| {
+        out[0] = 65u8
+        if at == -1i32 { 1i32 } else { -5i32 }
+    })? == 1
+    assert b.view_of() == b"A"
+}
+
+test "card failures keep the path and distinguish missing files, stale slots and capacity" {
+    assert fs_error(-1i32, "/x").kind == .NotFound && fs_error(-1i32, "/x").path == "/x"
+    assert fs_error(-2i32, "").kind == std.sys.io_of(std.os.EBADF, "").kind
+    assert fs_error(-4i32, "").kind == std.sys.io_of(std.os.EMFILE, "").kind
+    assert fs_error(-6i32, "").kind == .IsDir
+    assert fs_error(-9i32, "").kind == .NotDir
+    assert fs_error(-11i32, "").kind == std.sys.io_of(std.os.ENOTSUP, "").kind
+}
