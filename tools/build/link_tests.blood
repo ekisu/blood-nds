@@ -32,6 +32,8 @@ test "a DSi pairs its rebuilt Wi-Fi library with the matching ARM7" {
         assert ds.pack.args[5] == "/sdk/sys/arm7/main_core/arm7_dswifi_maxmod.elf"
         assert ds.inputs[9] == "/kit/sdk/runtime/arm9/console.c"
         assert !std.sys.Fs.exists("/out/gen/roots.s")?
+        // first_link compiles this one again when the game has a lot of DTCM data
+        assert runtime_at(dsi) == .Some(0u64) && runtime_at(ds) == .Some(0u64)
     }
 }
 
@@ -88,6 +90,7 @@ test "a Blood ARM7 replaces just the packaged core; services need no ARM9 Blood 
         let rom = link_plan("/kit", "/out", .Game { dsi: false, tls: "", arm7: mode.arm7, services: true })?
         assert rom.pack.args[5] == "arm7/arm7.elf"
         assert rom.inputs == ["/kit/sdk/runtime/shared/ipc.c", "/kit/sdk/runtime/arm9/services.c"]
+        assert runtime_at(rom) == .None
     }
 }
 
