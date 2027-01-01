@@ -4,9 +4,10 @@ Package {
     test_caps: [.Fs, .Env]
     ffi: Ffi {
         symbols: ["nds_llvm_split"]
-        common: Link { c_sources: ["split.cpp"], c_flags: ["-std=c++17", "-O2", "-fno-rtti"] }
-        linux: Link { libs: ["LLVM", "stdc++"], ld_flags: ["-pthread"] }
-        windows: Link { libs: ["LLVM-21", "c++"] }
+        // Blood never caches C++, nor the tests linked with it (anomalyco/blood#9233).
+        // On Linux flake.nix compiles split.cpp into libnds_split.a, found through LIBRARY_PATH.
+        linux: Link { libs: ["nds_split", "LLVM", "stdc++"], ld_flags: ["-pthread"] }
+        windows: Link { c_sources: ["split.cpp"], c_flags: ["-std=c++17", "-O2", "-fno-rtti"], libs: ["LLVM-21", "c++"] }
     }
     deps: [
         Dep { name: "nds_host", caps: [] }

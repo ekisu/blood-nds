@@ -76,8 +76,8 @@
             $CC -O2 -Wall -Wextra -Werror -I. -I${common}/include -I${./sdk/nds} -I${./sdk/runtime/shared} -DNDS_EMU_CORE="\"$out/lib/melondsds_libretro.so\"" ${./tools/emulator/emu.c} -o $out/bin/nds-emu -ldl -lcrypto
           '';
 
-        # Blood compiles split.cpp as part of nds_llvm. Give only the host
-        # workspace's compiler the search paths for the LLVM 21 C++ API.
+        # Compiles split.cpp and links the host workspace with it. Only this
+        # compiler gets the search paths for the LLVM 21 C++ API.
         hostClang = clang.overrideAttrs (old: {
           name = "clang-with-llvm";
           buildCommand = old.buildCommand + ''
@@ -88,6 +88,15 @@
             echo "-L$llvmLib -rpath $llvmLib -rpath ${pkgs.stdenv.cc.cc.lib}/lib" >> $out/nix-support/cc-ldflags
           '';
         });
+
+        # Blood does not cache C++ or the tests linked with it, so nds_llvm links this library instead.
+        # tests/run compares the copy of the source with the checkout.
+        splitter = pkgs.runCommand "nds-split" { } ''
+          mkdir -p $out/lib $out/src
+          cp ${./tools/llvm/split.cpp} $out/src/split.cpp
+          ${hostClang}/bin/clang -std=c++17 -O2 -fno-rtti -fPIC -c $out/src/split.cpp -o split.o
+          ${pkgs.llvmPackages_21.llvm}/bin/llvm-ar rcsD $out/lib/libnds_split.a split.o
+        '';
 
         # Let Blood verify the locked dependencies. Keep its package trees and receipts,
         # but leave the mutable Git mirrors out of the fixed-output derivation.
@@ -114,7 +123,7 @@
           nativeBuildInputs = [ blood pkgs.makeWrapper ];
           dontConfigure = true;
           buildPhase = ''
-            export HOME=$TMPDIR BLOOD_CC=${hostClang}/bin/clang
+            export HOME=$TMPDIR BLOOD_CC=${hostClang}/bin/clang LIBRARY_PATH=${splitter}/lib
             # Blood requires the cache directory to belong to the user running it.
             cp -r ${hostDeps} "$TMPDIR/host-pkgs"
             chmod -R u+w "$TMPDIR/host-pkgs"
@@ -179,7 +188,8 @@
           packages = [ self.packages.${system}.blood pkgs.clang pkgs.desmume pkgs.util-linux pkgs.llvmPackages_21.llvm pkgs.imagemagick pkgs.curl pkgs.git pkgs.perl ];
           shellHook = "unset NIX_CFLAGS_COMPILE NIX_LDFLAGS";
           BLOOD_CC = "${self.packages.${system}.hostClang}/bin/clang";
-          LIBRARY_PATH = pkgs.lib.makeLibraryPath [ pkgs.stdenv.cc.libc pkgs.llvmPackages_21.llvm.lib pkgs.stdenv.cc.cc.lib ];
+          LIBRARY_PATH = pkgs.lib.makeLibraryPath [ self.packages.${system}.splitter pkgs.stdenv.cc.libc pkgs.llvmPackages_21.llvm.lib pkgs.stdenv.cc.cc.lib ];
+          BLOOD_NDS_SPLITTER = self.packages.${system}.splitter;
           BLOOD_NDS_HOST_DEPS = self.packages.${system}.hostDeps;
           inherit (self.packages.${system}.blocksds.variables) BLOCKSDS WONDERFUL_TOOLCHAIN;
           BLOOD_NDS_WIFI = self.packages.${system}.dswifi;
