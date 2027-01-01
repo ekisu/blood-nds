@@ -576,6 +576,19 @@ for script in instruction address; do
   must_fail "crash: processor exception" env lab_seconds=30 NDS_EMU_JIT=0 timeout 120 "$tool" emu run 25 "$script.txt"
 done
 echo "== all of malloc in use"; cd "$root/tests/memory"; "$tool" emu run 20
+echo "== 10 KB of data in the stack's fast memory"
+cp -r "$root/tests/memory" "$tmp/memory"; cd "$tmp/memory"; rm -rf build .nds
+sed -i 's/^#define FAST 600 /#define FAST 2136 /' c/fill.c
+address() { echo $((16#$(llvm-nm build/game.elf | awk -v name="$1" '$3 == name { print $1 }'))); }
+fast_data() { # STACK BYTES
+  local stack; stack=$(($(address __sp_usr) - $(address nds_stack_end)))
+  [ "$(($(address __dtcm_data_top) - $(address __sp_usr)))" = 10752 ] && [ "$stack" = "$1" ] || { echo "a stack of $stack bytes" >&2; exit 1; }
+}
+"$tool" emu run 20; fast_data 28096 # as much stack as with less data
+echo 'dsi = true' >> nds.toml; "$tool" emu run 20; fast_data 28096
+echo 'stack_kb = 32' >> nds.toml; "$tool" emu run 20
+sed -i 's/^#define FAST 2136 /#define FAST 2400 /' c/fill.c
+must_fail "DTCM data overflow" "$tool" build
 echo "== self-test on a DSi"
 cp -r "$root/tests/selftest" "$tmp/selftest"; cd "$tmp/selftest"; rm -rf build .nds; echo 'dsi = true' >> nds.toml
 sed -i 's/^heap_kb = .*/heap_kb = 8192/' nds.toml # more than a DS has

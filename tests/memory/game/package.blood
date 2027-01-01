@@ -2,7 +2,7 @@ Package {
     name: "memory"
     entry: "memory.main"
     caps: []
-    ffi: Ffi { symbols: ["memory_fast", "memory_fill", "memory_wrong"] }
+    ffi: Ffi { symbols: ["memory_fast", "memory_fast_wrong", "memory_fill", "memory_wrong"] }
     deps: [
         Dep { name: "nds", caps: [], allow_ffi: true }
         Dep { name: "assets", caps: [], allow_ffi: true }

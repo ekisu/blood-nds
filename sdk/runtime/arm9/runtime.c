@@ -289,9 +289,20 @@ extern u32 __sp_usr[], nds_stack_end[];
 #ifdef NDS_STACK_KB
 SET_END(__heap_base + HEAP_BYTES + MARKED);
 #define STACK_TOP (STACK_END + STACK_BYTES / 4)
+#ifdef NDS_DTCM_DATA
+// main still runs in fast memory. Keep malloc away from as much as it has with 8 KB of data.
+static bool take_stack(void) { return reduceHeapSize(NDS_DTCM_DATA - 8192) == 0; }
+#else
 static bool take_stack(void) { return true; }
+#endif
+#else
+// tools/build/link.blood gives NDS_DTCM_DATA when the program has more than 8 KB of data in fast memory. The
+// stack keeps its 27 KB: what the data takes above the usual 2 KB comes from main memory.
+#ifdef NDS_DTCM_DATA
+#define SPILL (16384 + NDS_DTCM_DATA - 2048)
 #else
 #define SPILL 16384
+#endif
 #define DTCM 0x02FF4000 // __dtcm_start
 SET_END(DTCM - SPILL);
 #define STACK_TOP __sp_usr

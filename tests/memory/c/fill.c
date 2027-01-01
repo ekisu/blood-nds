@@ -5,13 +5,14 @@
 #define WORDS 256
 typedef struct Block { struct Block *next; u32 words[WORDS]; } Block;
 static Block *blocks;
-DTCM_BSS static u32 fast[600];
+#define FAST 600 // tests/run also tries other sizes
+DTCM_BSS static vu32 fast[FAST];
 
-u32 memory_fast(void) {
-    u32 sum = 0;
-    for (u32 i = 0; i < 600; i++) fast[i] = i;
-    for (u32 i = 0; i < 600; i++) sum += ((vu32 *)fast)[i];
-    return sum;
+void memory_fast(void) { for (u32 i = 0; i < FAST; i++) fast[i] = (u32)fast + i; }
+u32 memory_fast_wrong(void) {
+    u32 wrong = 0;
+    for (u32 i = 0; i < FAST; i++) wrong += fast[i] != (u32)fast + i;
+    return wrong;
 }
 // How many KB there were.
 u32 memory_fill(void) {

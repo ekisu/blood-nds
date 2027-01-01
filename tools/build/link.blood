@@ -110,6 +110,9 @@ fn link_plan(home: str, dir: str, target: Target) -> Link
     Link { dir: dir.clone(), name, prefix, flags, specs, inputs, libraries, pack }
 }
 
+/// The most DTCM data a program gets. About 3 KB of fast stack are left, and the ones of interrupts are as always.
+const MOST_DATA: u64 = 10752
+
 /// DTCM also holds the stack. Keep it as large as possible, only retrying for data overflow.
 priv fn link_elf(plan: Link, inputs: Vec<str>, data: u64, output: str) -> std.sys.Output
     needs { std.sys.Process } fails { std.sys.IoError } {
@@ -122,12 +125,27 @@ priv fn link_elf(plan: Link, inputs: Vec<str>, data: u64, output: str) -> std.sy
     std.sys.Process.run_status(cmd)?
 }
 
+fn runtime_at(plan: Link) -> Option<u64> {
+    for i in 0..plan.inputs.len() {
+        if plan.inputs[i].ends_with("/sdk/runtime/arm9/runtime.c") { return .Some(i) }
+    }
+    .None
+}
+
+/// Only the last size changes runtime.c: there the stack gets in main memory what it loses in DTCM.
 priv fn first_link(plan: Link, inputs: Vec<str>) -> u64
     needs { std.sys.Fs, std.sys.Stdio, std.sys.Process } fails { nds_host.Error, std.sys.IoError } {
-    for size in [2048u64, 4096u64, 8192u64] {
+    let runtime = runtime_at(plan)
+    let most = if runtime is .Some(_) { MOST_DATA } else { 8192u64 }
+    for size in [2048u64, 4096u64, 8192u64, MOST_DATA] {
+        if size == MOST_DATA && runtime is .Some(at) {
+            let cmd = nds_host.command(plan.dir, "${plan.prefix}gcc", plan.flags)
+            cmd.args.append_cloned(["-DNDS_DTCM_DATA=$size", "-c", plan.inputs[at].clone(), "-o", inputs[at].clone()])
+            nds_host.run(cmd)?
+        }
         let result = link_elf(plan, inputs, size, plan.name)?
         let code = nds_host.exit_code(result.status)
-        if code != 0 && size < 8192 && result.stderr.contains("DTCM data overflow") { continue }
+        if code != 0 && size < most && result.stderr.contains("DTCM data overflow") { continue }
         nds_host.put("${plan.dir}/objects/link.said", result.stderr)?
         if result.stderr != "" { std.sys.Stdio.write_err_bytes(result.stderr)? }
         nds_host.require_success(code)?
