@@ -33,10 +33,16 @@ if "$tool" build > err 2>&1; then echo "accepted missing ARM7 entry" >&2; exit 1
 grep -q 'missing.main' err || { cat err; exit 1; }
 cp dual nds.toml
 echo 'dsi = true' >> nds.toml
-"$tool" build
+# Reuse both queues in DSi mode, with the ARM7 allocator and all services.
+cp reuse/arm7.blood sender/main.blood
+cp reuse/arm9.blood receiver/main.blood
+"$tool" emu run 12
+grep -Fxq '640 pairs 173568 bytes each heap and battery ok' build/emu/out.log
+grep -Fxq 'end: 0' build/emu/out.log
 llvm-nm build/arm7/arm7.elf > symbols
-grep -q ' blood_main$' symbols
+grep -Eq '^030[0-3][[:xdigit:]]{4} T blood_main$' symbols
 grep -q ' installWifiFIFO$' symbols
+grep -q ' __heap_base$' symbols
 cp dual nds.toml
 
 # Timer 1 belongs either to the ARM7 clock or to libnds microphone capture.

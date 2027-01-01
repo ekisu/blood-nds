@@ -140,6 +140,9 @@ filesystem. To save blocks using `nds.Fs`, add an ARM9 consumer.
 Use `provide { nds_ipc.Port }` on both sides. There is one foreground writer
 and reader per direction. The [two-way test](../tests/duo) fills both kinds of
 queue, checks a short read and drains the data after the ARM7 entry returns.
+The [DSi test](../tests/duo/reuse) sends 640 blocks in each direction and checks
+every byte as both processors reuse the slots. Run both with `tests/arm7`
+from the SDK checkout after building the CLI.
 
 * `nds_ipc.send(value)` and `nds_ipc.receive()` use a 16-word queue.
   `receive` returns `Option<u32>`; every bit pattern is valid.
@@ -207,6 +210,12 @@ or deadlines on a console.
   checks for 8 KiB of main stack and a 2 KiB user IRQ stack (8 KiB with
   `dsi = true`). Keep locals small: the compiler checks large frames, but
   recursion and native code can still exhaust the stack.
+* With `dsi = true`, the SDK links the ARM7 Blood object as `blood.twl.o`.
+  BlocksDS loads the application's code and globals in the DSi's extra 256 KiB
+  of ARM7 RAM (NWRAM A), shared with DSi drivers and the native heap. Keep that
+  bank mapped. The startup code and stacks stay in DS RAM. DS builds use
+  `blood.o` in DS RAM, and the usual prelinked ARM7 is unchanged for games
+  with no ARM7 entry.
 * A Blood ARM7 entry that uses dynamic allocation gets a private 64 KiB page
   in main RAM, plus alignment padding. The ARM9 ELF reserves it. `heap_kb`,
   `stack_kb`, UI, TLS and crash logs are ARM9 options. ROM tests and Lab

@@ -48,7 +48,15 @@ fn link_arm7(home: str, plan: Link, dsi: bool, wraps: Vec<str>, heap: bool)
         "-fmacro-prefix-map=$home/=blood-nds/", "-D__NDS__", "-DARM7", "-I../gen", "-I$src/shared",
         "-I$sdk/libs/libnds/include", "-I$wifi/include", "-I$sdk/libs/maxmod/include", "-specs=$specs",
     ]
-    let inputs: Vec<str> = ["$src/arm7/application.c", "$src/shared/ipc.c", "blood.o"]
+    // With DSi Wi-Fi, Maxmod and the larger IRQ stack, even the Blood
+    // allocator can exhaust DS IWRAM. DSi-only ROMs can use the extra 256
+    // KiB bank. Let the BlocksDS linker and CRT handle both code and BSS.
+    let program = "blood.o"
+    if dsi {
+        program = "blood.twl.o"
+        nds_host.put("$dir/$program", std.sys.Fs.read("$dir/blood.o")?.view_of())?
+    }
+    let inputs: Vec<str> = ["$src/arm7/application.c", "$src/shared/ipc.c", program]
     let libraries: Vec<str> = [
         "-L$sdk/libs/libnds/lib", "-L$wifi/lib", "-L$sdk/libs/maxmod/lib", "-Wl,--gc-sections",
         "-Wl,--defsym=nds_stack_end=__sp_usr-8192", "-Wl,-Map=objects/map",
