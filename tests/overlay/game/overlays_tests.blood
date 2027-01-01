@@ -1,0 +1,4 @@
+namespace overlays
+
+// A ROM test cannot provide a service of the game's C, so this checks that such a ROM builds and runs.
+test "a ROM of tests has the overlays too" { assert 6u32 * 7u32 == 42u32 }

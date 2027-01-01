@@ -30,6 +30,7 @@ pub fn header(c: Config, mode: Mode, build_id: str, lab_seconds: str, lab_play: 
         s.push("#define NDS_ARM9_SERVICES\n")
     }
     if c.stack is .Some(stack) { s.push("#define NDS_STACK_KB $stack\n") }
+    s.push(overlay_header(c.overlays))
     let (seconds, play) = match mode {
         .Lab { seconds, play } => (seconds.clone(), play),
         _ => (lab_seconds.clone(), lab_play),

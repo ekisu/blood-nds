@@ -52,7 +52,7 @@ pub fn build(home: str, project: Project, mode: Mode) -> str
         nds_host.put("$gen/icon.bmp", std.sys.Fs.read("$root/icon.bmp")?.view_of())?
     } else if std.sys.Fs.exists("$gen/icon.bmp")? { std.sys.Fs.remove("$gen/icon.bmp")? }
     nds_host.say("link   blocksds")?
-    link(home, "$root/build", .Game { dsi: c.dsi, tls, arm7: c.arm7.clone(), services: c.entry == "" })?
+    link(home, "$root/build", .Game { dsi: c.dsi, tls, arm7: c.arm7.clone(), services: c.entry == "", overlays: c.overlays.clone() })?
     let rom = "build/${rom_name(c, mode)}.nds"
     if rom != "build/game.nds" { std.sys.Fs.rename("$root/build/game.nds", "$root/$rom")? }
     let kb = std.sys.Fs.stat("$root/$rom")?.len / 1024

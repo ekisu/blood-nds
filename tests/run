@@ -102,6 +102,11 @@ part_arm7() {
 echo "== ARM7 entries"; "$root/tests/arm7"
 }
 
+# Parts of a game that share the fast memory
+part_overlays() {
+echo "== overlays in fast memory"; "$root/tests/overlays"
+}
+
 # The HTTP and HTTPS examples
 part_https() {
 echo "== HTTP/1.1 over sockets"
@@ -655,7 +660,7 @@ grep -qF "the log keeps 100% %s %n %r0%" build/emu/out.log || { echo "the log ch
 }
 
 # The long ones first, so that none is left alone at the end.
-parts=(cache packages arm7 lab-emu timer failures network roms cards lab models suite https games)
+parts=(cache packages arm7 overlays lab-emu timer failures network roms cards lab models suite https games)
 # A part runs in a process of its own: in a condition, set -e would not stop its function.
 if [ "${1:-}" = --part ]; then "part_${2//-/_}"; exit; fi
 case "${1:-}" in

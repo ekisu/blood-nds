@@ -137,7 +137,7 @@ An emulated DS at 67 MHz takes:
 
 ## Settings
 
-`nds.toml` is read as TOML. Quote string values and use `true` or `false` for switches. It takes `name`, `title`, `author`, `entry`, [the optional ARM7 settings](docs/arm7.md), `heap_kb` (up to 3072), `test_heap_kb` (the heap in the ROM of `test --rom`, the same as `heap_kb` unless given), `stack_kb` (see [Limits](#limits)), `dsi`, `https`, `ui` and `crash_log` (see [On a real DS](#on-a-real-ds)). With `dsi = true` the game opens only on a DSi, runs at 134 MHz and may use up to 12288 KB. Without it the game runs on every model, and `nds.Machine.is_dsi` tells them apart.
+`nds.toml` is read as TOML. Quote string values and use `true` or `false` for switches. It takes `name`, `title`, `author`, `entry`, [the optional ARM7 settings](docs/arm7.md), [the optional overlays](docs/overlays.md), `heap_kb` (up to 3072), `test_heap_kb` (the heap in the ROM of `test --rom`, the same as `heap_kb` unless given), `stack_kb` (see [Limits](#limits)), `dsi`, `https`, `ui` and `crash_log` (see [On a real DS](#on-a-real-ds)). With `dsi = true` the game opens only on a DSi, runs at 134 MHz and may use up to 12288 KB. Without it the game runs on every model, and `nds.Machine.is_dsi` tells them apart.
 
 ### Run code on ARM7
 
@@ -375,6 +375,8 @@ pub fn main() -> u8 {
 Data marked `DTCM_DATA` or `DTCM_BSS` goes to the fast memory that the stack also uses. There are about 500 bytes for a game. With more, the fast part of the stack is 2 KB smaller, or 6 KB, and up to about 6,600 bytes fit.
 
 Code marked `ITCM_CODE` goes to 32 KB of fast memory, where it does not wait for the cache. Yours comes first: what you leave free gets the parts of Blood, of `nds.Surface` and of `ui` that a program runs the most, if yours uses them. `tools/llvm/fast.blood` has the list.
+
+When parts of a game that never run together need more than that, they can [take turns in the same fast memory](docs/overlays.md).
 
 ## On an emulated DS
 

@@ -1,0 +1,104 @@
+/// Parts of a game that never run together can share the same fast memory. Their images stay in
+/// main RAM, after the program's data, and sdk/runtime/arm9/overlay.c copies one at a time.
+namespace nds_build
+
+/// Bytes reserved for the overlays, out of what the whole program has. No names: no overlays.
+pub struct Overlays {
+    pub names: Vec<str>,
+    pub itcm: i64,
+    pub dtcm: i64,
+}
+
+// The DTCM below the interrupt stacks holds the overlays, the data of every part and the start of
+// the program's stack, which goes on in main RAM. Overlays may leave 1472 bytes of it for the stack.
+const DTCM_TOP: u64 = 13760
+const DTCM_SHARED: u64 = 12288
+const DTCM_LEAST: u64 = 2048
+pub const ITCM_BYTES: u64 = 32768
+// The vectors and libnds already take most of this. The linker checks the rest.
+const ITCM_LEAST: u64 = 2048
+
+pub fn no_overlays() -> Overlays { Overlays { names: [], itcm: 0, dtcm: 0 } }
+
+fn overlay_limit(itcm: bool) -> i64 {
+    if itcm { (ITCM_BYTES - ITCM_LEAST).to_i64() } else { (DTCM_SHARED - DTCM_LEAST).to_i64() }
+}
+
+/// How much DTCM to try for the data of every part. Each step costs a link, and a larger one takes
+/// fast memory from the stack, so go in small steps only when overlays already took most of it.
+fn data_sizes(o: Overlays) -> Vec<u64> {
+    if o.dtcm == 0 { return [2048u64, 4096u64, 8192u64] }
+    let sizes: Vec<u64> = []
+    let size = DTCM_LEAST
+    while size + o.dtcm.to_u64() <= DTCM_SHARED { sizes.push(size); size += 512 }
+    sizes
+}
+
+priv fn replace_once(text: str, old: str, new: str) -> str fails { nds_host.Error } {
+    if text.count(old) != 1 { fail nds_host.error("unexpected BlocksDS ARM9 linker script") }
+    text.replace(old, new)
+}
+
+/// Add the overlays to BlocksDS's own script. `data` is this link's __dtcm_data_size.
+fn overlay_script(layout: str, o: Overlays, data: u64) -> str fails { nds_host.Error } {
+    let memories: Vec<(str, i64)> = []
+    if o.itcm != 0 { memories.push(("itcm", o.itcm)) }
+    if o.dtcm != 0 { memories.push(("dtcm", o.dtcm)) }
+    let regions = "MEMORY {\n"
+    for (memory, bytes) in memories {
+        // ORIGIN takes no symbols. The ASSERT below compares the second with BlocksDS's.
+        let below = if memory == "itcm" { 0u64 } else { 16384 - DTCM_TOP + data }
+        regions.push("    overlay_$memory : ORIGIN = ORIGIN($memory) + LENGTH($memory) - $below - $bytes, LENGTH = $bytes\n")
+    }
+    regions.push("}\n")
+    let headers = ""
+    let table = "    .overlay_table : {\n        nds_overlay_table = .;\n"
+    let sections = ""
+    let last = ".overlay_table"
+    for name in o.names {
+        for (memory, _) in memories {
+            let section = ".overlay.$name.$memory"
+            // ndstool needs the segments in the order of their load addresses.
+            headers.push("    overlay_${name}_$memory PT_LOAD FLAGS(7);\n")
+            table.push("        LONG(LOADADDR($section)) LONG(SIZEOF($section))\n")
+            sections.push("    $section ORIGIN(overlay_$memory) : {\n        KEEP(*($section.nds_image))\n        *($section $section.*)\n        . = ALIGN(4);\n    } >overlay_$memory AT>ewram :overlay_${name}_$memory = 0\n")
+            last = section
+        }
+    }
+    table.push("    } >ewram :main\n")
+    // A name that nds.toml does not have, or a memory with no bytes for overlays.
+    sections.push("    .overlay_unknown : { *(.overlay.*) } >ewram :main\n")
+    let text = replace_once(layout, "    main    PT_LOAD FLAGS(7);\n", "    main    PT_LOAD FLAGS(7);\n$headers")?
+    // The startup code clears .bss, so it begins after the images.
+    text = replace_once(text, "    __bss_vma = . ;\n", "$table$sections    __bss_vma = LOADADDR($last) + SIZEOF($last);\n")?
+    let checks = "\nASSERT(SIZEOF(.overlay_unknown) == 0, \"a section is for an overlay that nds.toml does not have, or for a memory without overlay bytes\");\n"
+    if o.itcm != 0 {
+        checks.push("nds_overlay_itcm = ORIGIN(overlay_itcm);\nASSERT(__itcm_end <= nds_overlay_itcm, \"ITCM_CODE runs into the overlays: lower overlay_itcm_bytes or move code out of ITCM\");\n")
+    }
+    if o.dtcm != 0 {
+        text = replace_once(text, "__sp_usr\t=\t__dtcm_data_start;", "__sp_usr = ORIGIN(overlay_dtcm);")?
+        checks.push("nds_overlay_dtcm = ORIGIN(overlay_dtcm);\nASSERT(nds_overlay_dtcm + LENGTH(overlay_dtcm) == __dtcm_data_start, \"unexpected BlocksDS DTCM layout\");\n")
+    }
+    // One overlay is never in memory with another: a jump or an address between them is a mistake.
+    for one in o.names {
+        for other in o.names {
+            if one == other { continue }
+            for (memory, _) in memories {
+                for (target, _) in memories { checks.push("NOCROSSREFS_TO(.overlay.$other.$target .overlay.$one.$memory)\n") }
+            }
+        }
+    }
+    "$regions$text$checks"
+}
+
+fn overlay_specs(base: str) -> str fails { nds_host.Error } {
+    replace_once(base, "%:getenv(BLOCKSDS /sys/crts/ds_arm9.ld)", "overlay.ld")?
+}
+
+fn overlay_header(o: Overlays) -> str {
+    if o.names.is_empty() { return "" }
+    let s = "#define NDS_OVERLAYS(X)"
+    for name in o.names { s.push(" X($name)") }
+    s.push("\n#define NDS_OVERLAY_ITCM_BYTES ${o.itcm}\n#define NDS_OVERLAY_DTCM_BYTES ${o.dtcm}\n")
+    s
+}

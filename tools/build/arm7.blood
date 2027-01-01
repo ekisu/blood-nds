@@ -107,7 +107,7 @@ fn link_arm7(home: str, plan: Link, dsi: bool, custom: bool, wraps: Vec<str>, he
     }
     libraries.append_cloned(["-ldswifi7", "-lmm7", "-lnds7", "-lc", "-Wl,--end-group", "-o", "arm7.elf"])
     let core = Link {
-        dir, name: "arm7", prefix: plan.prefix.clone(), flags, specs, inputs, libraries, pack: plan.pack.clone(),
+        dir, name: "arm7", prefix: plan.prefix.clone(), flags, specs, overlays: no_overlays(), inputs, libraries, pack: plan.pack.clone(),
     }
     let cmd = nds_host.command(core.dir, "${core.prefix}gcc", core.flags)
     cmd.args.append_cloned(objects(core)?)

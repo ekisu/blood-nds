@@ -2,7 +2,7 @@
 namespace nds_build
 
 pub enum Target {
-    Game { dsi: bool, tls: str, arm7: Arm7, services: bool },
+    Game { dsi: bool, tls: str, arm7: Arm7, services: bool, overlays: Overlays },
     Console { tls: str },
     Lab,
 }
@@ -13,6 +13,7 @@ struct Link {
     prefix: str,
     flags: Vec<str>,
     specs: str,
+    overlays: Overlays,
     inputs: Vec<str>,
     libraries: Vec<str>,
     pack: std.sys.Command,
@@ -38,6 +39,7 @@ priv fn sources(home: str, dir: str, target: Target) -> Vec<str>
     files.push("blood.o")
     // Even an empty object moves code in other ROMs. Include play.c only for playback.
     if nds_host.read_text("$dir/gen/config.h")?.contains("NDS_PLAY") { files.push("$src/play.c") }
+    if target is .Game { overlays, .. } && !overlays.names.is_empty() { files.push("$src/overlay.c") }
     if nds_host.is_dir("$dir/../c") {
         for entry in std.sys.Fs.list("$dir/../c")? {
             let file = "../c/${entry.name}"
@@ -107,13 +109,25 @@ fn link_plan(home: str, dir: str, target: Target) -> Link
             pack.args.push(folder.clone())
         }
     }
-    Link { dir: dir.clone(), name, prefix, flags, specs, inputs, libraries, pack }
+    let overlays = match target {
+        .Game { overlays, .. } => overlays.clone(),
+        _ => no_overlays(),
+    }
+    Link { dir: dir.clone(), name, prefix, flags, specs, overlays, inputs, libraries, pack }
 }
 
 /// DTCM also holds the stack. Keep it as large as possible, only retrying for data overflow.
 priv fn link_elf(plan: Link, inputs: Vec<str>, data: u64, output: str) -> std.sys.Output
-    needs { std.sys.Process } fails { std.sys.IoError } {
-    let cmd = nds_host.command(plan.dir, "${plan.prefix}gcc", plan.flags)
+    needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails { nds_host.Error, std.sys.IoError } {
+    let flags = plan.flags.clone()
+    if !plan.overlays.names.is_empty() {
+        // Only the link has another script, so the compiled C is still shared with other games.
+        let layout = nds_host.read_text("${nds_host.env("BLOCKSDS")}/sys/crts/ds_arm9.ld")?
+        nds_host.put("${plan.dir}/overlay.ld", overlay_script(layout, plan.overlays, data)?)?
+        nds_host.put("${plan.dir}/overlay.specs", overlay_specs(nds_host.read_text(plan.specs)?)?)?
+        for i in 0..flags.len() { if flags[i].starts_with("-specs=") { flags[i] = "-specs=overlay.specs" } }
+    }
+    let cmd = nds_host.command(plan.dir, "${plan.prefix}gcc", flags)
     cmd.args.append_cloned(inputs)
     cmd.args.append_cloned(plan.libraries)
     cmd.args.append_cloned(["-Wl,--defsym=__dtcm_data_size=$data", "-Wl,--start-group", "-ldswifi9", "-lmm9",
@@ -123,11 +137,12 @@ priv fn link_elf(plan: Link, inputs: Vec<str>, data: u64, output: str) -> std.sy
 }
 
 priv fn first_link(plan: Link, inputs: Vec<str>) -> u64
-    needs { std.sys.Fs, std.sys.Stdio, std.sys.Process } fails { nds_host.Error, std.sys.IoError } {
-    for size in [2048u64, 4096u64, 8192u64] {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process } fails { nds_host.Error, std.sys.IoError } {
+    let sizes = data_sizes(plan.overlays)
+    for size in sizes {
         let result = link_elf(plan, inputs, size, plan.name)?
         let code = nds_host.exit_code(result.status)
-        if code != 0 && size < 8192 && result.stderr.contains("DTCM data overflow") { continue }
+        if code != 0 && size != sizes[sizes.len() - 1] && result.stderr.contains("DTCM data overflow") { continue }
         nds_host.put("${plan.dir}/objects/link.said", result.stderr)?
         if result.stderr != "" { std.sys.Stdio.write_err_bytes(result.stderr)? }
         nds_host.require_success(code)?
@@ -138,9 +153,9 @@ priv fn first_link(plan: Link, inputs: Vec<str>) -> u64
 
 /// Only replace the first, working ELF once the relink succeeds.
 priv fn faster(plan: Link, inputs: Vec<str>, data: u64)
-    needs { std.sys.Fs, std.sys.Process } fails { nds_host.Error, std.sys.IoError } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { nds_host.Error, std.sys.IoError } {
     let dir = plan.dir
-    let moves = nds_llvm.fast(nds_host.read_text("$dir/objects/map")?)?
+    let moves = nds_llvm.fast(nds_host.read_text("$dir/objects/map")?, ITCM_BYTES - plan.overlays.itcm.to_u64())?
     let files = inputs.clone()
     let changes: Map<str, str> = Map.new()
     let report = ""

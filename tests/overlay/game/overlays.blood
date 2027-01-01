@@ -1,0 +1,46 @@
+/// Two parts of a game take turns in the same fast memory, and neither touches what both use or the stack.
+namespace overlays
+
+pub extern service Parts {
+    fn load(which: u32) = "overlays_load";
+    fn run(which: u32) -> u32 = "overlays_run";
+    fn keep() = "overlays_keep";
+    fn kept() -> u32 = "overlays_kept";
+}
+
+@inline(never)
+priv fn deep(left: u32) -> u32 {
+    let room: [u32; 256] = [left; 256]
+    let below = if left > 0u32 { deep(left - 1u32) } else { 0u32 }
+    room[(below % 256u32).to_u64()] = below + 1u32
+    let sum = 0u32
+    for n in room { sum = sum.wrapping_add(n) }
+    sum
+}
+
+/// What is wrong, or 0.
+priv fn turns() -> u32 needs { nds.Frame, Parts } {
+    for turn in 0u32..6u32 {
+        let which = turn % 2u32
+        Parts.load(which)
+        let wrong = Parts.run(which)
+        if wrong != 0u32 { return turn * 100u32 + wrong }
+        // Past the fast part of the stack, which begins right below the overlays.
+        if turn == 2u32 { let _ = deep(10u32) }
+        let _ = nds.Frame.next()
+        if Parts.kept() != 0u32 { return turn * 100u32 + 99u32 }
+    }
+    // The same one again: its data has the first values.
+    Parts.load(1u32)
+    let wrong = Parts.run(1u32)
+    if wrong != 0u32 { 900u32 + wrong } else { 0u32 }
+}
+
+pub fn main() -> u8 {
+    provide { nds.Console, Parts } {
+        Parts.keep()
+        let wrong = turns()
+        nds.Log.line("overlays: $wrong wrong, used ${nds.Machine.stack_used()} bytes of stack")
+        if wrong == 0u32 && nds.Machine.stack_used() > 20000u32 { 0u8 } else { 1u8 }
+    }
+}

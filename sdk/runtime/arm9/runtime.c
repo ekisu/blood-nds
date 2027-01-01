@@ -289,9 +289,17 @@ extern u32 __sp_usr[], nds_stack_end[];
 #ifdef NDS_STACK_KB
 SET_END(__heap_base + HEAP_BYTES + MARKED);
 #define STACK_TOP (STACK_END + STACK_BYTES / 4)
+#if NDS_OVERLAY_DTCM_BYTES // what comes before and after the program has less of the fast memory
+static bool take_stack(void) { return reduceHeapSize(NDS_OVERLAY_DTCM_BYTES) == 0; }
+#else
 static bool take_stack(void) { return true; }
+#endif
+#else
+#if NDS_OVERLAY_DTCM_BYTES
+#define SPILL (16384 + NDS_OVERLAY_DTCM_BYTES) // overlays take fast memory from the stack, not its size
 #else
 #define SPILL 16384
+#endif
 #define DTCM 0x02FF4000 // __dtcm_start
 SET_END(DTCM - SPILL);
 #define STACK_TOP __sp_usr

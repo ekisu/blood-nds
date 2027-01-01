@@ -82,12 +82,13 @@ priv fn sections(text: str) -> (u64, Vec<Section>) fails { nds_host.Error } {
     (bytes, found)
 }
 
-pub fn fast(text: str) -> Vec<Move> fails { nds_host.Error } {
+/// `room` is the ITCM that the program keeps: 32 KiB without overlays.
+pub fn fast(text: str, room: u64) -> Vec<Move> fails { nds_host.Error } {
     let (used, found) = sections(text)?
     let moves: Vec<Move> = []
     // Leave 512 bytes for alignment and the jumps the linker inserts between memories.
-    if used >= 32768 - 512 { return moves }
-    let left = 32768 - 512 - used
+    if used + 512 >= room { return moves }
+    let left = room - 512 - used
     for want in PRIORITIES {
         for s in found {
             if !matches(s.key, want) { continue }

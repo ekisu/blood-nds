@@ -1,0 +1,7 @@
+name = "overlays"
+title = "Blood overlays"
+entry = "overlays.main"
+heap_kb = 1024
+overlays = ["base", "high"]
+overlay_itcm_bytes = 28800
+overlay_dtcm_bytes = 8192

@@ -1,0 +1,113 @@
+#!/usr/bin/env bash
+# Overlays of fast memory on a DS and a DSi, and the mistakes that must stop a build.
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+tool=$root/build/blood-nds
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+cp -R "$root/tests/overlay" "$tmp/game"
+cd "$tmp/game"
+rm -rf build .nds
+must_fail() { # WHAT IT SAYS
+  if "$tool" build > "$tmp/said" 2>&1; then echo "it built without: $1" >&2; exit 1; fi
+  grep -Fq "$1" "$tmp/said" || { cat "$tmp/said" >&2; exit 1; }
+}
+runs() {
+  "$tool" emu run 20
+  grep -q '^overlays: 0 wrong' build/emu/out.log
+  grep -Fxq 'end: 0' build/emu/out.log
+}
+field() { llvm-readelf -SW build/game.elf | sed 's/^ *\[ *[0-9]*\] *//' | awk -v s="$1" -v f="$2" '$1 == s { print $f }'; }
+symbol() { llvm-nm build/game.elf | awk -v s="$1" '$3 == s { print $1 }'; }
+
+runs
+NDS_EMU_JIT=0 "$tool" emu run 20
+grep -q '^overlays: 0 wrong' build/emu/out.log
+# The same addresses for both, at the end of ITCM and right below the data of every part.
+for name in base high; do
+  [ "$(field .overlay.$name.itcm 3)" = 01ff0f80 ]
+  [ "$(field .overlay.$name.itcm 2)" = PROGBITS ]
+  [ "$(field .overlay.$name.dtcm 2)" = PROGBITS ]
+done
+[ "$(field .overlay.base.dtcm 3)" = "$(field .overlay.high.dtcm 3)" ]
+[ "$(field .overlay.base.dtcm 3)" = "$(symbol __sp_usr)" ]
+[ $((16#$(symbol __sp_usr) + 8192)) = $((16#$(symbol __dtcm_data_start))) ]
+# What blood-nds moves to ITCM stays out of the overlays.
+[ $((16#$(symbol __itcm_end))) -le $((16#01ff0f80)) ]
+"$tool" test --rom
+
+echo "== on a DSi"
+cp nds.toml plain
+echo 'dsi = true' >> nds.toml
+runs
+cp plain nds.toml
+
+echo "== with a stack of its own in main memory"
+echo 'stack_kb = 64' >> nds.toml
+runs
+cp plain nds.toml
+
+echo "== to the last byte of ITCM, and no further""$tool" build
+words=$(sed -n 's/^#define BASE_FILL \([0-9]*\).*/\1/p' c/overlays.c)
+full=$((words + (28800 - 16#$(field .overlay.base.itcm 5)) / 4))
+sed -i "s/^#define BASE_FILL .*/#define BASE_FILL $full/" c/overlays.c
+runs
+[ $((16#$(field .overlay.base.itcm 5))) = 28800 ]
+sed -i "s/^#define BASE_FILL .*/#define BASE_FILL $((full + 1))/" c/overlays.c
+must_fail 'overlay_itcm'
+sed -i "s/^#define BASE_FILL .*/#define BASE_FILL $words/" c/overlays.c
+cp c/overlays.c good.c
+sed -i 's/base_data\[2048\]/base_data[2049]/' c/overlays.c
+must_fail 'overlay_dtcm'
+cp good.c c/overlays.c
+
+echo "== mistakes"
+sed -i 's/both(7) == 15/base_run() == 15/' c/overlays.c
+must_fail 'prohibited cross reference'
+cp good.c c/overlays.c
+sed -i 's/for (u32 i = 1; i < 2047; i++) if (base_data\[i\])/if (high_zeros[3])/; /^NDS_OVERLAY_ITCM_DATA(base)/i extern vu32 high_zeros[1024];' c/overlays.c
+must_fail 'prohibited cross reference'
+cp good.c c/overlays.c
+sed -i 's/NDS_OVERLAY_CODE(high)/NDS_OVERLAY_CODE(hihg)/' c/overlays.c
+must_fail 'an overlay that nds.toml does not have'
+cp good.c c/overlays.c
+sed -i 's/^#define KEPT .*/#define KEPT 1100/' c/overlays.c
+must_fail 'DTCM data overflow'
+cp good.c c/overlays.c
+echo 'ITCM_CODE __attribute__((used)) void overlays_large(void) { __asm__(".space 4000"); }
+void overlays_also(void); void (*const volatile overlays_use)(void) = overlays_large;
+__attribute__((constructor)) void overlays_also(void) { (void)overlays_use; }' >> c/overlays.c
+must_fail 'ITCM_CODE runs into the overlays'
+cp good.c c/overlays.c
+sed -i '/^overlay/d' nds.toml
+must_fail 'needs overlays in nds.toml'
+cp plain nds.toml
+sed -i 's/^overlay_dtcm_bytes = .*/overlay_dtcm_bytes = 10272/' nds.toml
+must_fail 'overlay_dtcm_bytes is a multiple of 32'
+cp plain nds.toml
+
+echo "== an overlay that does not exist"
+sed -i 's/{ nds_overlay_load(which); }/{ nds_overlay_load(which + 2); }/' c/overlays.c
+if "$tool" emu run 20 > "$tmp/said" 2>&1; then echo "it loaded overlay 2" >&2; exit 1; fi
+grep -q 'there is no such overlay' "$tmp/said" || { cat "$tmp/said" >&2; exit 1; }
+cp good.c c/overlays.c
+
+echo "== one memory at a time, and again without a cache of objects"
+cat > c/overlays.c <<'C'
+#include "nds_overlay.h"
+NDS_OVERLAY_CODE(base) static u32 one(u32 n) { return n + 3; }
+NDS_OVERLAY_CODE(high) static u32 two(u32 n) { return n + 5; }
+void overlays_load(u32 which) { nds_overlay_load(which); }
+u32 overlays_run(u32 which) { return which ? two(2) != 7 : one(2) != 5; }
+void overlays_keep(void) {}
+u32 overlays_kept(void) { return 0; }
+C
+sed -i '/^overlay_dtcm_bytes/d' nds.toml
+runs
+[ -z "$(field .overlay.base.dtcm 3)" ]
+[ "$(symbol __sp_usr)" = "$(symbol __dtcm_data_start)" ]
+sed -i 's/NDS_OVERLAY_CODE(base) static u32 one(u32 n) { return n + 3; }/NDS_OVERLAY_DTCM_DATA(base) static vu32 three = 3; static u32 one(u32 n) { return n + three; }/
+s/NDS_OVERLAY_CODE(high) static u32 two(u32 n) { return n + 5; }/NDS_OVERLAY_DTCM_DATA(high) static vu32 five = 5; static u32 two(u32 n) { return n + five; }/' c/overlays.c
+cp plain nds.toml
+sed -i '/^overlay_itcm_bytes/d' nds.toml
+runs
+[ -z "$(field .overlay.base.itcm 3)" ]

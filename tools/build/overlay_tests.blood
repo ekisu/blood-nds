@@ -1,0 +1,64 @@
+namespace nds_build
+
+const LAYOUT: str = "__sp_usr\t=\t__dtcm_data_start;\nPHDRS {\n    main    PT_LOAD FLAGS(7);\n    dtcm    PT_LOAD FLAGS(7);\n}\n    __bss_vma = . ;\n"
+
+test "overlays are off unless nds.toml names them" {
+    let c = parse_config("", "demo")?
+    assert c.overlays.names.is_empty() && c.overlays.itcm == 0 && c.overlays.dtcm == 0
+    assert !header(c, .Game, "", "", false).contains("OVERLAY")
+    assert data_sizes(c.overlays) == [2048u64, 4096u64, 8192u64]
+}
+
+test "the limits of each memory and the names of the overlays" {
+    let c = parse_config("overlays = ['base', 'high']\noverlay_itcm_bytes = 28800\noverlay_dtcm_bytes = 8192", "demo")?
+    assert c.overlays.names == ["base", "high"] && c.overlays.itcm == 28800 && c.overlays.dtcm == 8192
+    assert header(c, .Game, "", "", false).contains("#define NDS_OVERLAYS(X) X(base) X(high)\n#define NDS_OVERLAY_ITCM_BYTES 28800\n#define NDS_OVERLAY_DTCM_BYTES 8192\n")
+    assert parse_config("overlays = ['a']\noverlay_itcm_bytes = 30720", "demo")?.overlays.dtcm == 0
+    assert parse_config("overlays = ['a']\noverlay_dtcm_bytes = 10240", "demo")?.overlays.itcm == 0
+    for bad in ["overlay_itcm_bytes = 32", "overlay_dtcm_bytes = 32", "overlays = ['a']", "overlays = 'a'\noverlay_itcm_bytes = 32",
+        "overlays = []\noverlay_itcm_bytes = 32", "overlays = [1]\noverlay_itcm_bytes = 32",
+        "overlays = ['a', 'a']\noverlay_itcm_bytes = 32", "overlays = ['a.b']\noverlay_itcm_bytes = 32",
+        "overlays = ['A']\noverlay_itcm_bytes = 32", "overlays = ['1a']\noverlay_itcm_bytes = 32",
+        "overlays = ['a','b','c','d','e','f','g','h','i']\noverlay_itcm_bytes = 32",
+        "overlays = ['a']\noverlay_itcm_bytes = 0", "overlays = ['a']\noverlay_itcm_bytes = -32",
+        "overlays = ['a']\noverlay_itcm_bytes = 33", "overlays = ['a']\noverlay_itcm_bytes = 30752",
+        "overlays = ['a']\noverlay_dtcm_bytes = 10272", "overlays = ['a']\noverlay_dtcm_bytes = '32'",
+        "arm7_entry = 'x.main'\noverlays = ['a']\noverlay_itcm_bytes = 32"] {
+        assert (try parse_config(bad, "demo")) is .Err(_)
+    }
+}
+
+test "the DTCM of every part grows in small steps and leaves room for the stack" {
+    let sizes = data_sizes(Overlays { names: ["a"], itcm: 0, dtcm: 8192 })
+    assert sizes == [2048u64, 2560u64, 3072u64, 3584u64, 4096u64]
+    assert data_sizes(Overlays { names: ["a"], itcm: 0, dtcm: overlay_limit(false) }) == [2048u64]
+}
+
+test "images load between the data and .bss, in the order of their segments" {
+    let o = Overlays { names: ["base", "high"], itcm: 28800, dtcm: 8192 }
+    let s = overlay_script(LAYOUT, o, 2560)?
+    assert s.contains("overlay_itcm : ORIGIN = ORIGIN(itcm) + LENGTH(itcm) - 0 - 28800, LENGTH = 28800\n")
+    assert s.contains("overlay_dtcm : ORIGIN = ORIGIN(dtcm) + LENGTH(dtcm) - 5184 - 8192, LENGTH = 8192\n")
+    let order = ["main    PT_LOAD", "overlay_base_itcm PT_LOAD", "overlay_base_dtcm PT_LOAD", "overlay_high_itcm PT_LOAD",
+        "overlay_high_dtcm PT_LOAD", "dtcm    PT_LOAD", "    .overlay.base.itcm ORIGIN", "    .overlay.base.dtcm ORIGIN",
+        "    .overlay.high.itcm ORIGIN", "    .overlay.high.dtcm ORIGIN", "__bss_vma = LOADADDR(.overlay.high.dtcm) + SIZEOF(.overlay.high.dtcm);"]
+    let rest = s.clone()
+    for part in order { rest = rest.split_once(part)?.after }
+    assert s.contains("NOCROSSREFS_TO(.overlay.high.dtcm .overlay.base.itcm)") && !s.contains("NOCROSSREFS_TO(.overlay.base.dtcm .overlay.base.itcm)")
+    assert s.contains("__sp_usr = ORIGIN(overlay_dtcm);")
+}
+
+test "one memory alone leaves the other as it was" {
+    let s = overlay_script(LAYOUT, Overlays { names: ["a", "b"], itcm: 4096, dtcm: 0 }, 2048)?
+    assert !s.contains(".overlay.a.dtcm") && s.contains("__sp_usr\t=\t__dtcm_data_start;")
+    let d = overlay_script(LAYOUT, Overlays { names: ["a", "b"], itcm: 0, dtcm: 4096 }, 2048)?
+    assert !d.contains(".overlay.a.itcm") && !d.contains("nds_overlay_itcm")
+}
+
+test "another BlocksDS linker script is refused" {
+    let o = Overlays { names: ["a"], itcm: 32, dtcm: 32 }
+    for gone in ["main    PT_LOAD", "__bss_vma", "__sp_usr"] { assert (try overlay_script(LAYOUT.replace(gone, "other"), o, 2048)) is .Err(_) }
+    assert (try overlay_script("$LAYOUT$LAYOUT", o, 2048)) is .Err(_)
+    assert (try overlay_specs("-T other.ld")) is .Err(_)
+    assert overlay_specs("-T %:getenv(BLOCKSDS /sys/crts/ds_arm9.ld) -z")? == "-T overlay.ld -z"
+}

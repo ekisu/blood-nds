@@ -46,6 +46,36 @@ priv fn arm7_config(doc: toml.Value) -> Arm7 fails { nds_host.Error } {
     .Blood { entry, custom: mode == "custom", wraps }
 }
 
+priv fn overlay_bytes(doc: toml.Value, key: str, most: i64) -> i64 fails { nds_host.Error } {
+    if doc.get(key) is .None { return 0 }
+    let n = doc.get_int(key) ?? 0i64
+    if n < 32 || n > most || n % 32 != 0 { fail nds_host.error("nds.toml: $key is a multiple of 32, from 32 to $most") }
+    n
+}
+
+priv fn overlay_config(doc: toml.Value) -> Overlays fails { nds_host.Error } {
+    let itcm = overlay_bytes(doc, "overlay_itcm_bytes", overlay_limit(true))?
+    let dtcm = overlay_bytes(doc, "overlay_dtcm_bytes", overlay_limit(false))?
+    if doc.get("overlays") is .None {
+        if itcm != 0 || dtcm != 0 { fail nds_host.error("nds.toml: overlay_itcm_bytes and overlay_dtcm_bytes need overlays") }
+        return no_overlays()
+    }
+    let bad = nds_host.error("nds.toml: overlays is an array of 1 to 8 different names, of a-z 0-9 _ from a letter")
+    let .Some(list) = doc.get_array("overlays") else { fail bad }
+    let names: Vec<str> = []
+    for item in list {
+        let .Str { v } = item else { fail bad }
+        if !symbol(v) || v.len > 24 || names.contains(v) { fail bad }
+        let bytes: [u8] = v
+        if !std.text.is_ascii_lower(bytes[0]) { fail bad }
+        for b in bytes { if b != '_' && !std.text.is_ascii_lower(b) && !std.text.is_ascii_digit(b) { fail bad } }
+        names.push(v.clone())
+    }
+    if names.is_empty() || names.len() > 8 { fail bad }
+    if itcm == 0 && dtcm == 0 { fail nds_host.error("nds.toml: overlays needs overlay_itcm_bytes, overlay_dtcm_bytes or both") }
+    Overlays { names, itcm, dtcm }
+}
+
 pub struct Config {
     pub name: str,
     pub title: str,
@@ -53,6 +83,7 @@ pub struct Config {
     pub entry: str,
     pub arm7: Arm7,
     pub ipc_bytes: i64,
+    pub overlays: Overlays,
     pub dsi: bool,
     pub https: bool,
     pub ui: bool,
@@ -144,6 +175,7 @@ pub fn parse_config(source: str, folder: str) -> Config fails { nds_host.Error }
         if ui && n < 64 { fail nds_host.error("nds.toml: ui needs a stack_kb of at least 64") }
         .Some(n)
     } else if ui { .Some(64i64) } else { .None }
+    let overlays = overlay_config(doc)?
     let crash_log = text(doc, "crash_log", "")?
     if crash_log != "" && !valid_log(crash_log) {
         fail nds_host.error("nds.toml: crash_log is a file on the card, in full, as in \"/mygame/crash.txt\"")
@@ -151,5 +183,6 @@ pub fn parse_config(source: str, folder: str) -> Config fails { nds_host.Error }
     if entry == "" && (ui || https || crash_log != "" || stack is .Some(_)) {
         fail nds_host.error("nds.toml: ui, https, crash_log and stack_kb need an ARM9 entry")
     }
-    Config { name, title, author, entry, arm7, ipc_bytes, dsi, https, ui, stack, heap, test_heap, crash_log }
+    if entry == "" && !overlays.names.is_empty() { fail nds_host.error("nds.toml: overlays need an ARM9 entry") }
+    Config { name, title, author, entry, arm7, ipc_bytes, overlays, dsi, https, ui, stack, heap, test_heap, crash_log }
 }
