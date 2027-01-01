@@ -26,6 +26,7 @@ pub extern service Shim {
     fn layer_bend(screen: u32, layer: u32, shifts: [i32]) = "nds_layer_bend";
     fn tile(screen: u32, layer: u32, x: i32, y: i32) -> u32 = "nds_tile";
     fn tile_set(screen: u32, layer: u32, x: i32, y: i32, tile: u32) = "nds_tile_set";
+    fn palette_replace(screen: u32, from: [u16], to: [u16]) = "nds_palette_replace";
     fn canvas(screen: u32, on: u32) = "nds_canvas";
     fn canvas_scroll(screen: u32, x: i32, y: i32) = "nds_canvas_scroll";
     fn ui_open(low: u32) = "nds_ui_open";
@@ -181,6 +182,10 @@ pub layer HardwareLayer: Layer needs { Shim } {
     fn bend(screen: Screen, layer: u32, shifts: [i32]) { Shim.layer_bend(screen.id(), layer, shifts) }
     fn tile(screen: Screen, layer: u32, x: i32, y: i32) -> u32 { Shim.tile(screen.id(), layer, x, y) }
     fn set_tile(screen: Screen, layer: u32, x: i32, y: i32, tile: u32) { Shim.tile_set(screen.id(), layer, x, y, tile) }
+}
+
+pub layer HardwarePalette: Palette needs { Shim } {
+    fn replace(screen: Screen, from: [u16], to: [u16]) { Shim.palette_replace(screen.id(), from, to) }
 }
 
 pub layer HardwareCanvas: Canvas needs { Shim } {
@@ -491,7 +496,7 @@ priv layer ConsoleOutput: LogOutput needs { LogShim } {
 /// The console itself: `provide { nds.Console } { .. }` in `main`.
 pub layer Console = {
     LogShim, ConsoleOutput,
-    Shim, HardwareVideo, HardwareLayer, HardwareCanvas, HardwarePixels, HardwareSurface, HardwareSpace, HardwareSound, HardwareStream,
+    Shim, HardwareVideo, HardwareLayer, HardwarePalette, HardwareCanvas, HardwarePixels, HardwareSurface, HardwareSpace, HardwareSound, HardwareStream,
     HardwareMic, HardwareSave, HardwareFiles, HardwareMachine, HardwareMemory, HardwareCamera, HardwareWifi, HardwareTransfer
 }
 

@@ -184,6 +184,19 @@ pub service Layer {
     fn set_tile(screen: Screen, layer: u32, x: i32, y: i32, tile: u32);
 }
 
+/// Other colors for the pictures in `assets/`, for a flash, a team's colors or a sunset. Nothing is
+/// drawn or loaded again. It changes sprites of up to 15 colors and all tile layers, those shown
+/// later too. Sprites with more colors, the backdrop, text, the canvas and 3D keep theirs, and holes
+/// stay holes.
+pub service Palette {
+    /// From the next [[nds.Frame.next]] on, show `to[i]` on `screen` wherever a picture has the color
+    /// `from[i]`, both as [[nds.Color.bits]]. `from` is always the color in the PNG, with the low 3
+    /// bits of each channel dropped, and not one this call put there. Each call takes the place of
+    /// the last one for that screen; empty lists bring the pictures' own colors back.
+    ///
+    /// The first of two equal colors in `from` counts, and what is over in the longer list does not.
+    fn replace(screen: Screen, from: [u16], to: [u16]);
+}
 /// ASCII text, 32 columns by 24 rows on each screen, in front of the rest.
 pub service Text {
     /// Print on the top screen; what does not fit in the row is cut.

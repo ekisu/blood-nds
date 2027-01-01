@@ -277,6 +277,53 @@ bool layer_2_flat(void) { return layers[BOTTOM][2].flat; }
 static s32 wrap(s32 a, s32 n) { a %= n; return a < 0 ? a + n : a; }
 static u16 tiles_used[2] = {1, 1}, palettes_used[2]; // tile 0 is blank
 
+// ---- colors in place of those of the pictures ----
+
+// Sprites with a palette and tile layers keep their colors in palette memory. nds.Palette changes only
+// that copy, and always starts from the colors in the ROM, so one list never adds to another.
+#define CHAINS 64
+typedef struct { u16 from, to; u32 next; } Swap; // next, as in chains, counts from 1; 0 ends
+static Swap *swaps[2];
+static u32 swap_count[2], chains[2][CHAINS];
+static bool swaps_changed[2];
+static u32 chain_of(u32 color) { return (color ^ color >> 5 ^ color >> 10) % CHAINS; }
+
+static u16 color_now(int s, u16 color) {
+    for (u32 i = chains[s][chain_of(color)]; i; i = swaps[s][i - 1].next) if (swaps[s][i - 1].from == color) return swaps[s][i - 1].to;
+    return color;
+}
+static void background_colors(int s, const Layer *l) {
+    u16 *palette = (s == BOTTOM ? BG_PALETTE : BG_PALETTE_SUB) + l->first_palette * 16;
+    for (u32 p = 0; p < l->bg->palette_count; p++)
+        for (int c = 1; c < 15; c++) palette[p * 16 + c] = color_now(s, l->bg->palettes[p * 16 + c]); // 0 and 15 are the backdrop and text
+}
+static void palette_frame(int s) {
+    if (!swaps_changed[s]) return;
+    swaps_changed[s] = false;
+    u16 *sprites = s == BOTTOM ? SPRITE_PALETTE : SPRITE_PALETTE_SUB;
+    for (u32 i = 0; i < nds_sprite_palette_count * 16; i++) if (i % 16) sprites[i] = color_now(s, nds_sprite_palettes[i]); // 0 is see-through
+    for (int i = 0; i < LAYERS; i++) if (layers[s][i].bg) background_colors(s, &layers[s][i]);
+}
+// From the next frame on, `to[i]` shows in place of `from[i]`. It keeps its own copy of both.
+void nds_palette_replace(u32 s, const u16 *from, u32 count, const u16 *to, u32 to_count) {
+    if (s > 1) return;
+    if (to_count < count) count = to_count;
+    if (!count && !swap_count[s]) return;
+    if (count != swap_count[s]) {
+        free(swaps[s]);
+        swaps[s] = count ? malloc(count * sizeof(Swap)) : NULL;
+        if (count && !swaps[s]) stop("out of memory", "replacing colors");
+        swap_count[s] = count;
+    }
+    memset(chains[s], 0, sizeof(chains[s]));
+    for (u32 i = count; i--;) { // backwards, so the first of two equal colors is found first
+        u32 color = from[i] & 0x7FFF, *chain = &chains[s][chain_of(color)];
+        swaps[s][i] = (Swap){color, to[i] & 0x7FFF, *chain};
+        *chain = i + 1;
+    }
+    swaps_changed[s] = true;
+}
+
 static bool place(int s, Layer *l) {
     // Another layer may already hold the same picture.
     for (int i = 0; i < LAYERS; i++) {
@@ -292,10 +339,9 @@ static bool place(int s, Layer *l) {
     l->first_palette = palettes_used[s];
     tiles_used[s] += l->bg->tile_count;
     palettes_used[s] += l->bg->palette_count;
-    u16 *gfx_base = s == BOTTOM ? BG_GFX : BG_GFX_SUB, *palette = s == BOTTOM ? BG_PALETTE : BG_PALETTE_SUB;
+    u16 *gfx_base = s == BOTTOM ? BG_GFX : BG_GFX_SUB;
     if (l->bg->tile_count) dmaCopyWords(3, l->bg->tiles, gfx_base + 0x2000 + l->first_tile * 16, l->bg->tile_count * 32);
-    for (u32 p = 0; p < l->bg->palette_count; p++)
-        for (int c = 1; c < 15; c++) palette[(l->first_palette + p) * 16 + c] = l->bg->palettes[p * 16 + c]; // 0 and 15 are the backdrop and text
+    background_colors(s, l);
     return true;
 }
 
@@ -832,6 +878,7 @@ void video_place(SubPlace *out) { *out = place_now; }
 void video_frame(void) {
     oamUpdate(&oamMain);
     oamUpdate(&oamSub);
+    for (int s = 0; s < 2; s++) palette_frame(s);
     canvas_frame(); // early, before the screen gets to the first row
     turn++;
     for (int s = 0; s < 2; s++)
