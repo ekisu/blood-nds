@@ -81,6 +81,10 @@ u32 wifi_get_dns(int i) { return Wifi_GetIP(); }
 bool wifi_get_ip6(void *a) { return false; }
 bool wifi_card_initted(void) { return true; }
 void wifi_card_poll(void) {}
+// A card that always starts; tests/card has the others
+bool wifi_card_up(void) { return true; }
+void wifi_card_look(void) {}
+bool wifi_card_behind(void) { return false; }
 u32 wifi_card_read_intern_word(u32 a) { return 0; }
 void wifi_card_write_intern_word(u32 a, u32 b) {}
 u32 wifi_card_host_interest_addr(void) { return 0; }

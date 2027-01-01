@@ -94,6 +94,9 @@ static bool on_environment(unsigned what, void *data) {
         if (live && !strcmp(v->key, "melonds_start_time_mode")) v->value = "real";
         // With this card in, the core says it opened the ROM from there, and a DSi's games would use it, not their own
         if (dsi && !strcmp(v->key, "melonds_homebrew_sdcard")) v->value = "disabled";
+        // Only the slower interpreter checks the protection of the memory: see tests/faults
+        const char *jit = getenv("NDS_EMU_JIT");
+        if (jit && !strcmp(jit, "0") && !strcmp(v->key, "melonds_jit_enable")) v->value = "disabled";
         if ((cut || (replay && !replay_network)) && !strcmp(v->key, "melonds_network_mode")) v->value = "disabled";
         return v->value != NULL;
     }
