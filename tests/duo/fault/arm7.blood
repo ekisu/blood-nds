@@ -15,15 +15,16 @@ priv fn second(n: u32) -> u8 {
 }
 
 pub fn main() -> u8 {
-    provide { nds7.Console, nds_ipc.Console } {
+    provide { nds7.Console, nds_ipc.Arm7.Console } {
+        let io = wire.words().arm7()
         if !nds7.Timer.start(100u32) { return 3u8 }
         while nds7.System.running() {
-            let .Ok(next) = try nds_ipc.receive<u32>() else { return 4u8 }
+            let .Ok(next) = try io.receive() else { return 4u8 }
             if next is .Some(n) {
                 if n == 41u32 { return first(n) }
                 return second(n)
             }
-            nds_ipc.wait()
+            io.wait()
         }
         first(41u32)
     }

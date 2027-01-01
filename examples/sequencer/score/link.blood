@@ -1,0 +1,5 @@
+/// What crosses the link. Both programs import this package.
+namespace score
+
+/// ARM7 sends the beat number. ARM9 sends nothing.
+pub fn link() -> nds_ipc.Link<(), u32> { nds_ipc.link<(), u32>() }

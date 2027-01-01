@@ -3,14 +3,15 @@
 namespace sender
 
 pub fn main() -> u8 {
-    provide { nds7.Console, nds_ipc.Console } {
+    provide { nds7.Console, nds_ipc.Arm7.Console } {
+        let io = wire.work().arm7()
         let seeds: Vec<u32> = []
         for i in 0..640u32 { seeds.push(i * 41u32 + (i >> 8u32) * 101u32 + 13u32) }
         let i = 0u64
         while nds7.System.running() {
-            let .Ok(next) = try nds_ipc.receive<wire.Request>() else { return 1u8 }
+            let .Ok(next) = try io.receive() else { return 1u8 }
             let .Some(request) = next else {
-                nds_ipc.wait()
+                io.wait()
                 continue
             }
             match request {
@@ -21,11 +22,11 @@ pub fn main() -> u8 {
                         if data[j] != expected { return 3u8 }
                         data[j] = 255u8 - data[j]
                     }
-                    if !nds_ipc.send(wire.Reply.Checked { id: id + 100000u32, data }) { return 4u8 }
+                    if !io.send(wire.Reply.Checked { id: id + 100000u32, data }) { return 4u8 }
                     i += 1
                 },
                 .Stop => {
-                    if i != seeds.len() || !nds_ipc.send(wire.Reply.Stopped) { return 5u8 }
+                    if i != seeds.len() || !io.send(wire.Reply.Stopped) { return 5u8 }
                     return 0u8
                 },
             }

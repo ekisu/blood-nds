@@ -3,6 +3,7 @@ Package {
     entry: "display.main"
     caps: []
     deps: [
+        Dep { name: "score", caps: [], allow_ffi: true }
         Dep { name: "nds", caps: [], allow_ffi: true }
         Dep { name: "nds_ipc", caps: [], allow_ffi: true }
         Dep { name: "assets", caps: [], allow_ffi: true }

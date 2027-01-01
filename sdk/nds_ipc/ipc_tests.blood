@@ -1,84 +1,87 @@
 namespace nds_ipc
 
-@derive(Eq, bind.Pack)
+@derive(Eq, Wire)
 struct Event { id: u32, time: u64, name: str, data: Vec<u8> }
 
-@derive(Eq, bind.Pack)
+@derive(Eq, Wire)
 enum Command { Stop, Run { event: Event } }
 
-test "the same typed API works from both ends and preserves send order" {
+test "each end sends its own type and messages keep their order" {
     provide { Fake } {
-        assert receive<Command>()? is .None && result() is .None
+        let nine = link<Command, Event>().arm9()
+        let seven = link<Command, Event>().arm7()
+        assert nine.receive()? is .None && seven.receive()? is .None && nine.result() is .None
         let e = Event { id: 7u32, time: 0xfedcba9876543210u64, name: "café\x00λ", data: [5u8, 0u8, 255u8] }
-        assert send(Command.Run { event: e.clone() }) && send(Command.Stop)
+        assert nine.send(Command.Run { event: e.clone() }) && nine.send(Command.Stop)
         e.data[0] = 42u8
-        FakeControl.swap()
-        assert send(120u64) && send(0xffffffffffffffffu64)
+        assert seven.send(e.clone())
         e.data[0] = 5u8
-        assert receive<Command>()? == .Some(Command.Run { event: e.clone() })
-        assert receive<Command>()? == .Some(Command.Stop)
-        assert receive<Command>()? is .None
-        assert send(e.clone())
+        assert seven.receive()? == .Some(Command.Run { event: e.clone() })
+        assert seven.receive()? == .Some(Command.Stop)
+        assert seven.receive()? is .None
         FakeControl.finish(255u8)
-        FakeControl.swap()
-        assert result() == .Some(255u8) && !send(Command.Stop)
-        assert receive<u64>()? == .Some(120u64)
-        assert receive<u64>()? == .Some(0xffffffffffffffffu64)
-        assert receive<Event>()? == .Some(e)
-        assert receive<Event>()? is .None
+        assert nine.result() == .Some(255u8) && !nine.send(Command.Stop) && !seven.send(e.clone())
+        e.data[0] = 42u8
+        assert nine.receive()? == .Some(e)
+        assert nine.receive()? is .None
     }
 }
 
 test "full byte rings are independent; failed sends leave no records" {
     provide { Fake } {
+        let nine = link<Vec<u8>, u32>().arm9()
+        let seven = link<Vec<u8>, u32>().arm7()
         // 2042 bytes plus two bytes of vector length and the four-byte header.
         let max = Vec.filled<u8>(2042, 29u8)
-        assert !send(Vec.filled<u8>(2043, 1u8))
-        assert send(max.clone()) && !send(0u32)
-        FakeControl.swap()
-        for i in 0..64u32 { assert send(i) }
-        assert !send(64u32)
-        assert receive<Vec<u8>>()? == .Some(max)
-        assert receive<Vec<u8>>()? is .None
-        wait()
+        assert !nine.send(Vec.filled<u8>(2043, 1u8))
+        assert nine.send(max.clone()) && !nine.send([])
+        for i in 0..64u32 { assert seven.send(i) }
+        assert !seven.send(64u32)
+        assert seven.receive()? == .Some(max)
+        assert seven.receive()? is .None
+        seven.wait()
         assert FakeControl.waits() == 1u32
-        FakeControl.swap()
-        for i in 0..64u32 { assert receive<u32>()? == .Some(i) }
-        assert receive<u32>()? is .None
+        for i in 0..64u32 { assert nine.receive()? == .Some(i) }
+        assert nine.receive()? is .None
     }
 }
 
 test "a partial release need not make a larger send fit" {
     provide { Fake } {
+        let nine = link<Vec<u8>, ()>().arm9()
+        let seven = link<Vec<u8>, ()>().arm7()
         // 27 bytes plus a one-byte length and four-byte header fit in 32.
         let small = Vec.filled<u8>(27, 1u8)
         let big = Vec.filled<u8>(60, 2u8)
-        for _ in 0..63u32 { assert send(small.clone()) }
-        assert !send(big.clone())
-        FakeControl.swap()
-        assert receive<Vec<u8>>()? == .Some(small.clone())
-        FakeControl.swap()
-        assert !send(big.clone())
-        FakeControl.swap()
-        assert receive<Vec<u8>>()? == .Some(small.clone())
-        FakeControl.swap()
-        assert send(big.clone()) && !send(0u32)
-        FakeControl.swap()
-        for _ in 0..61u32 { assert receive<Vec<u8>>()? == .Some(small.clone()) }
-        assert receive<Vec<u8>>()? == .Some(big)
+        for _ in 0..63u32 { assert nine.send(small.clone()) }
+        assert !nine.send(big.clone())
+        assert seven.receive()? == .Some(small.clone())
+        assert !nine.send(big.clone())
+        assert seven.receive()? == .Some(small.clone())
+        assert nine.send(big.clone()) && !nine.send([])
+        for _ in 0..61u32 { assert seven.receive()? == .Some(small.clone()) }
+        assert seven.receive()? == .Some(big)
     }
 }
 
+fn raw(data: [u8]) -> bool needs { Arm9 } { Arm9.begin(data.len) && Arm9.put_u8(data) && Arm9.commit() }
+
 test "malformed data is an error and discards just that record" {
     provide { Fake } {
-        assert Port.offer(Packet { data: [128u8] })
-        assert Port.offer(Packet { data: [120u8, 0u8] })
-        assert Port.offer(Packet { data: [128u8, 0u8] })
-        assert Port.offer(Packet { data: [] })
-        assert send(120u64)
-        FakeControl.swap()
-        for _ in 0..4u32 { assert (try receive<u64>()) is .Err(_) }
-        assert receive<u64>()? == .Some(120u64)
-        assert receive<u64>()? is .None
+        let seven = link<u64, ()>().arm7()
+        assert raw([128u8]) && raw([120u8, 0u8]) && raw([128u8, 0u8]) && raw([])
+        assert link<u64, ()>().arm9().send(120u64)
+        for _ in 0..4u32 { assert (try seven.receive()) is .Err(_) }
+        assert seven.receive()? == .Some(120u64)
+        assert seven.receive()? is .None
+    }
+}
+
+test "a record is published only when it is complete" {
+    provide { Fake } {
+        let seven = link<u32, ()>().arm7()
+        assert Arm9.begin(4) && Arm9.put_u8([1u8]) && !Arm9.commit() && !Arm9.commit()
+        assert Arm9.begin(1) && !Arm9.put_u16([1u16]) && !Arm9.commit()
+        assert !Arm9.put_u8([1u8]) && seven.receive()? is .None
     }
 }

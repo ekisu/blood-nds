@@ -1,9 +1,10 @@
 namespace receiver
 
 pub fn main() -> u8 {
-    provide { nds_ipc.Console } {
-        if !nds_ipc.send(41u32) { return 1u8 }
-        while nds_ipc.result() is .None {}
+    provide { nds_ipc.Arm9.Console } {
+        let io = wire.words().arm9()
+        if !io.send(41u32) { return 1u8 }
+        while io.result() is .None {}
     }
     0u8
 }

@@ -214,9 +214,12 @@ static bool closed(void) { return nds_ipc_result() != 0 || shared->stop != 0; }
 
 #ifdef NDS_ARM9_SERVICES
 // No application on ARM9: only the startup, shutdown and fault record exist.
-u32 nds_ipc_offer(const u8 *data, u32 len) { return 0; }
-s32 nds_ipc_peek(void) { return -1; }
-u32 nds_ipc_consume(u8 *data, u32 len) { return 0; }
+u32 nds_ipc_begin(u32 len) { return 0; }
+u32 nds_ipc_commit(void) { return 0; }
+s32 nds_ipc_open(void) { return -1; }
+void nds_ipc_release(void) {}
+static u32 put(const void *data, u32 len) { return 0; }
+static u32 get(void *data, u32 len) { return 0; }
 #else
 
 static u32 span(u32 len) { return (HEADER + len + LINE - 1) & ~(LINE - 1); }
@@ -229,20 +232,43 @@ static u8 *payload(Queue *q) {
 #endif
 }
 
+// One record at a time in each direction, private to Shim. The writer fills
+// it in any number of parts and nothing is published before commit.
+static u32 tx_len, tx_at, rx_len, rx_at;
+static bool writing, reading;
+
 // A record starts on a cache line. The header always fits; only the payload
 // can wrap. Neither half shares a line with any other live record.
-u32 nds_ipc_offer(const u8 *data, u32 len) {
+u32 nds_ipc_begin(u32 len) {
+    writing = false;
     if (!tx || closed() || len > CAPACITY - HEADER) return 0;
-    u32 in = tx->in, bytes = span(len);
-    if (in - tx->out > CAPACITY - bytes) return 0;
+    u32 in = tx->in;
+    if (in - tx->out > CAPACITY - span(len)) return 0;
     fence();
-    u32 pos = in & (CAPACITY - 1), tail = CAPACITY - pos;
-    u32 first = len < tail - HEADER ? len : tail - HEADER;
+    memcpy(payload(tx) + (in & (CAPACITY - 1)), &len, HEADER);
+    tx_len = len;
+    tx_at = 0;
+    return writing = true;
+}
+
+static u32 put(const void *data, u32 len) {
+    if (!writing || len > tx_len - tx_at) return writing = false;
+    u32 pos = (tx->in + HEADER + tx_at) & (CAPACITY - 1), tail = CAPACITY - pos;
+    u32 first = len < tail ? len : tail;
     u8 *base = payload(tx);
-    memcpy(base + pos, &len, HEADER);
-    if (first) memcpy(base + pos + HEADER, data, first);
-    if (first < len) memcpy(base, data + first, len - first);
+    if (first) memcpy(base + pos, data, first);
+    if (first < len) memcpy(base, (const u8 *)data + first, len - first);
+    tx_at += len;
+    return 1;
+}
+
+u32 nds_ipc_commit(void) {
+    if (!writing || tx_at != tx_len) return writing = false;
+    writing = false;
+    u32 in = tx->in, bytes = span(tx_len);
 #ifdef ARM9
+    u32 pos = in & (CAPACITY - 1), tail = CAPACITY - pos;
+    u8 *base = payload(tx);
     DC_FlushRange(base + pos, bytes < tail ? bytes : tail);
     if (bytes > tail) DC_FlushRange(base, bytes - tail);
     CP15_DrainWriteBuffer();
@@ -253,41 +279,63 @@ u32 nds_ipc_offer(const u8 *data, u32 len) {
     return 1;
 }
 
-// Private to Shim. A zero-byte encoding is a real message. Read the length
-// through the uncached alias and validate it before Blood allocates memory.
-// Only this CPU advances out, so the record stays ours until consume.
-s32 nds_ipc_peek(void) {
+// The next record's length, or -1 if the ring is empty. A zero-byte encoding
+// is a real message. Read the length through the uncached alias and validate
+// it before Blood allocates memory. Only this CPU advances out, so the record
+// stays ours until release.
+s32 nds_ipc_open(void) {
 #ifdef ARM9
     (void)nds_ipc_result();
 #endif
+    reading = false;
     if (!rx) return -1;
     u32 out = rx->out, used = rx->in - out;
     if (!used) return -1;
     if (used > CAPACITY || ((out | used) & (LINE - 1))) return -2;
     fence();
-    u32 len;
-    memcpy(&len, rx->data + (out & (CAPACITY - 1)), HEADER);
+    u32 len, pos = out & (CAPACITY - 1);
+    memcpy(&len, rx->data + pos, HEADER);
     if (len > CAPACITY - HEADER || span(len) > used) return -2;
-    return (s32)len;
-}
-
-u32 nds_ipc_consume(u8 *data, u32 len) {
-    if (len > CAPACITY - HEADER || nds_ipc_peek() != (s32)len) return 0;
-    u32 out = rx->out, bytes = span(len);
-    u32 pos = out & (CAPACITY - 1), tail = CAPACITY - pos;
-    u32 first = len < tail - HEADER ? len : tail - HEADER;
-    u8 *base = payload(rx);
 #ifdef ARM9
+    u32 bytes = span(len), tail = CAPACITY - pos;
+    u8 *base = payload(rx);
     DC_InvalidateRange(base + pos, bytes < tail ? bytes : tail);
     if (bytes > tail) DC_InvalidateRange(base, bytes - tail);
 #endif
-    if (first) memcpy(data, base + pos + HEADER, first);
-    if (first < len) memcpy(data + first, base, len - first);
+    rx_len = len;
+    rx_at = 0;
+    reading = true;
+    return (s32)len;
+}
+
+static u32 get(void *data, u32 len) {
+    if (!reading || len > rx_len - rx_at) return 0;
+    u32 pos = (rx->out + HEADER + rx_at) & (CAPACITY - 1), tail = CAPACITY - pos;
+    u32 first = len < tail ? len : tail;
+    u8 *base = payload(rx);
+    if (first) memcpy(data, base + pos, first);
+    if (first < len) memcpy((u8 *)data + first, base, len - first);
+    rx_at += len;
+    return 1;
+}
+
+// Discard the open record, read or not.
+void nds_ipc_release(void) {
+    if (!reading) return;
+    reading = false;
     fence();
-    rx->out = out + bytes;
+    rx->out = rx->out + span(rx_len);
     // A producer may be waiting for a larger record even if the ring was
     // never full. Each release can be the one that makes its request fit.
     notify();
-    return 1;
 }
 #endif
+
+// Both CPUs are little-endian: numbers in memory are already the bytes to
+// send. Blood passes a count of items. Check it before multiplying.
+#define ITEMS(bits) \
+    u32 nds_ipc_put##bits(const void *data, u32 n) { return n < BIT(28) && put(data, n * (bits / 8)); } \
+    u32 nds_ipc_get##bits(void *data, u32 n) { return n < BIT(28) && get(data, n * (bits / 8)); }
+ITEMS(8)
+ITEMS(16)
+ITEMS(32)

@@ -7,7 +7,9 @@ priv extern service Probe {
 }
 
 pub fn main() -> u8 {
-    provide { nds.Console, nds_ipc.Console, Probe } {
+    provide { nds.Console, nds_ipc.Arm9.Console, Probe } {
+        let bytes = wire.bytes().arm9()
+        let words = wire.words().arm9()
         Probe.listen()
         let received = 0u32
         for used in [4u32, 3u32] {
@@ -15,24 +17,24 @@ pub fn main() -> u8 {
             // A vector of 28 or 60 bytes takes a 64 or 96 byte record.
             let size = if used == 4u32 { 28u64 } else { 60u64 }
             let data = Vec.filled<u8>(size, 123u8)
-            for i in 0..used { if !nds_ipc.send(i) { return 10u8 } }
-            if nds_ipc.send(data) { return 11u8 }
+            for i in 0..used { if !words.send(i) { return 10u8 } }
+            if bytes.send(data) { return 11u8 }
             for i in 0..used {
                 if Probe.release() == 0u32 { return 12u8 }
                 received += 1u32
                 while Probe.bells() < received {
-                    nds_ipc.wait()
-                    if nds_ipc.result() is .Some(code) && code != 0u8 { return 13u8 }
+                    words.wait()
+                    if words.result() is .Some(code) && code != 0u8 { return 13u8 }
                 }
-                if i == 0u32 && nds_ipc.send(data) { return 14u8 }
-                if i == 1u32 && !nds_ipc.send(data) { return 15u8 }
+                if i == 0u32 && bytes.send(data) { return 14u8 }
+                if i == 1u32 && !bytes.send(data) { return 15u8 }
             }
             // One more notification for reading the vector.
             received += 1u32
-            while Probe.bells() < received { nds_ipc.wait() }
+            while Probe.bells() < received { words.wait() }
         }
-        while nds_ipc.result() is .None { nds_ipc.wait() }
-        if nds_ipc.result() != .Some(0u8) { return 16u8 }
+        while words.result() is .None { words.wait() }
+        if words.result() != .Some(0u8) { return 16u8 }
         nds.Log.line("partial releases wake the producer")
     }
     0u8

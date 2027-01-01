@@ -143,8 +143,8 @@ An emulated DS at 67 MHz takes:
 
 Your game runs on ARM9 by default. To give ARM7 its own loop, set both
 `entry = "game.main"` and `arm7_entry = "beat.main"`. Set just `arm7_entry`
-to let ARM9 wait for the ARM7 application to finish. With both entries,
-`nds_ipc.send(value)` and `nds_ipc.receive<T>()` exchange `bind.Pack` values.
+to let ARM9 wait for the ARM7 application to finish. With both entries, an
+`nds_ipc.Link<Down, Up>` gives each CPU an end with its own message types.
 `ipc_bytes` sets the ring capacity in each direction (default: 2048). See
 [the examples, services and typed messages](docs/arm7.md).
 

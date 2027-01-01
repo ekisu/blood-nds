@@ -1,0 +1,25 @@
+namespace receiver
+
+priv fn sample(id: u32, i: u64) -> i16 { ((id * 401u32 + i.to_u32() * 197u32) % 32000u32).to_i16() }
+
+pub fn main() -> u8 {
+    provide { nds.Console, nds_ipc.Arm9.Console } {
+        let io = wire.blocks().arm9()
+        let reply = wire.Block { id: 0u32, last: false, pcm: [0i16; 160] }
+        for id in 0..177u32 {
+            let b = wire.Block { id, last: id == 176u32, pcm: [0i16; 160] }
+            for i in 0..160u64 { b.pcm[i] = sample(id, i) }
+            if !io.send(b) { return 1u8 }
+            loop {
+                let .Ok(got) = try io.receive_into(mut reply) else { return 2u8 }
+                if got { break }
+                if io.result() is .Some(code) && code != 0u8 { return 3u8 }
+                io.wait()
+            }
+            if reply.id != id || reply.last != b.last { return 4u8 }
+            for i in 0..160u64 { if reply.pcm[i] != b.pcm[i] + 1i16 { return 5u8 } }
+        }
+        nds.Log.line("177 blocks read in place")
+    }
+    0u8
+}

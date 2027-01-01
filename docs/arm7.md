@@ -26,9 +26,10 @@ arm7_entry = "beat.main"
 ```
 
 ```text
-workspace.blood     members: ["display", "beat", ".nds/nds", ".nds/nds7", ".nds/nds_ipc", ".nds/assets"]
+workspace.blood     members: ["display", "beat", "score", ".nds/nds", ".nds/nds7", ".nds/nds_ipc", ".nds/assets"]
 display/            package.blood (entry: "display.main"), main.blood
 beat/               package.blood (entry: "beat.main"), main.blood
+score/              package.blood, link.blood (the messages, imported by both)
 ```
 
 `blood-nds sync` supplies `nds7` for ARM7 and `nds_ipc` for either side.
@@ -41,19 +42,19 @@ both programs; each has its own globals, stack and allocator.
 ```blood
 namespace beat
 
-fn sequence(last: u32) -> u8 needs { nds7.System, nds7.Timer, nds_ipc.Port } {
+fn sequence(last: u32) -> u8 needs { nds7.System, nds7.Timer, nds_ipc.Arm7 } {
     if !nds7.Timer.start(20u32) { return 1u8 }
     let beat = 0u32
     while beat < last && nds7.System.running() {
         beat = nds7.Timer.next(beat)
-        let _ = nds_ipc.send(beat)
+        let _ = score.link().arm7().send(beat)
     }
     nds7.Timer.stop()
     0u8
 }
 
 pub fn main() -> u8 {
-    provide { nds7.Console, nds_ipc.Console } { sequence(40u32) }
+    provide { nds7.Console, nds_ipc.Arm7.Console } { sequence(40u32) }
 }
 ```
 
@@ -62,13 +63,13 @@ libnds until the count changes or a stop is requested. A jump of more than one
 means multiple ticks elapsed. The loop decides whether to catch up or skip work.
 The timer runs independently of the display, with no per-tick messages required.
 IRQ latency and foreground work still affect when Blood runs. Yield regularly
-(`Timer.next`, `System.frame` or `nds_ipc.wait`) so FIFO and network threads
+(`Timer.next`, `System.frame` or the link's `wait`) so FIFO and network threads
 get a turn. Never run the Blood loop in an interrupt handler.
 
 ## Test the application on a computer
 
 Keep application logic in a function that asks for the services it uses.
-Provide `nds7.Console` and, for the transport, `nds_ipc.Console` at the entry.
+Provide `nds7.Console` and, for the transport, `nds_ipc.Arm7.Console` at the entry.
 Choosing the hardware layers does not install drivers. In custom mode call
 `init()` and `System.ready()` as described below.
 
@@ -81,9 +82,9 @@ Run `blood-nds sync` then `blood test --offline` in `examples/sequencer`.
   counts calls; `Timer.next()` advances a running timer by one if needed.
   Use `advance_timer` to simulate missed ticks and `set_timer_busy` to model
   another owner.
-* `nds_ipc.Fake` starts on ARM9. `nds_ipc.FakeControl.swap()` selects the
-  other side of the same link. Send and receive through the regular API.
-  `finish(code)` publishes the ARM7 result. `nds_ipc.wait()` increments
+* `nds_ipc.Fake` has both ends of the link. Send from one and receive on the
+  other through the regular API. `nds_ipc.FakeControl.finish(code)` publishes
+  the ARM7 result. An end's `wait()` increments
   `FakeControl.waits()` and returns immediately. Supply inputs or bound
   loops in tests. Run `sync` after changing `ipc_bytes` so the fake uses
   the same capacity as the console.
@@ -166,38 +167,60 @@ filesystem. To save blocks using `nds.Fs`, add an ARM9 consumer.
 ## Typed messages
 
 With both entries, each direction has one byte ring, one foreground writer
-and one foreground reader. Provide `nds_ipc.Console` on each CPU. Call
-`nds_ipc.send(value)`, `nds_ipc.receive<T>()` and `nds_ipc.wait()` from code
-that `needs { nds_ipc.Port }`. The same functions work in a host test:
+and one foreground reader. Declare the messages once, in a package that both
+programs import. The first type goes from ARM9 to ARM7 and the second comes
+back. Use `()` for a direction with no messages:
 
 ```blood
-test "one value crosses the link" {
+namespace wire
+
+@derive(nds_ipc.Wire)
+pub enum Order { Start { beats: u32 }, Stop }
+
+@derive(nds_ipc.Wire)
+pub struct Block { pub id: u32, pub pcm: [i16; 160] }
+
+pub fn link() -> nds_ipc.Link<Order, Block> { nds_ipc.link<Order, Block>() }
+```
+
+ARM9 takes `wire.link().arm9()` and provides `nds_ipc.Arm9.Console`. ARM7
+takes `wire.link().arm7()` and provides `nds_ipc.Arm7.Console`. Each end has
+`send`, `receive`, `receive_into` and `wait`; ARM9's also has `result`. The
+compiler checks the type in each direction. Functions that use an end ask for
+`nds_ipc.Arm9` or `nds_ipc.Arm7`. Both ends work together in a host test:
+
+```blood
+test "an order crosses the link" {
     provide { nds_ipc.Fake } {
-        assert nds_ipc.send(120u64)
-        nds_ipc.FakeControl.swap()
-        assert nds_ipc.receive<u64>()? == .Some(120u64)
-        assert nds_ipc.receive<u64>()? is .None
+        let arm9 = wire.link().arm9()
+        let arm7 = wire.link().arm7()
+        assert arm9.send(wire.Order.Start { beats: 4u32 })
+        assert arm7.receive()? is .Some(.Start { beats: 4u32 })
+        assert arm7.receive()? is .None
     }
 }
 ```
 
-`T` must implement `bind.Pack`. Scalars, `Vec<u8>` and types with
-`@derive(bind.Pack)` use the same API. **Define one enum per direction in a
-shared package** when several kinds of message can arrive. Import that package
-on both CPUs. Put a command and its data in the same variant. The encoding
-carries the variant but no type ID: two unrelated types can accept exactly
-the same bytes. Both sides must agree on the type and variant order. See the
-[wire package](../tests/duo/wire) and its [two callers](../tests/duo/reuse).
+Messages implement `nds_ipc.Wire`. `u8`, the integers of 16, 32 and 64 bits,
+`f32`, `bool`, `str` and `Vec<u8>` already do. **Use one enum per direction** when several kinds of message can arrive,
+and put a command and its data in the same variant. The encoding carries the
+variant but no type ID. A link holds no data, so nothing stops you from
+declaring two for the same rings; both programs must then agree on the order
+of the messages. See the [wire package](../tests/duo/wire) and its
+[two callers](../tests/duo/reuse).
 
-* `send` encodes one value and never waits for the reader. `false` means the
+* `send` writes one value and never waits for the reader. `false` means the
   record did not fit, the peer closed or there is no other application. The
   ring is unchanged. Choose a policy: skip an update, retry with a deadline,
   or report an overrun. An oversized record will never fit, even after a wait.
-* `receive<T>()` returns `Option<T>` and can fail with `Malformed`. Only an
+* `receive()` returns an `Option` and can fail with `Malformed`. Only an
   empty ring gives `.None`. A complete record is consumed before decoding.
-  Invalid or truncated data fails, and `bind.finished` rejects trailing bytes.
-  A damaged length that would exceed the published data fails before allocation;
-  stop using that link because its next boundary is unknown.
+  Invalid, truncated or trailing data fails. A damaged length that would exceed
+  the published data fails before allocation; stop using that link because its
+  next boundary is unknown.
+* `receive_into(mut value)` reads over a value you already have. `false` means
+  empty. After `Malformed` the value may be partly replaced. Prefer it for
+  messages of fixed size: they are read in place, with no allocation.
 * `wait()` yields to libnds until a FIFO interrupt or VBlank. Check your
   condition again. Each publication notifies the reader. Each removal
   notifies the writer: the first read might free too little space, and
@@ -211,18 +234,56 @@ A game entry returns `u8`. Use `try` there to handle decoding errors explicitly.
 For example, to wait on ARM9 for the next beat or the end of the sequencer:
 
 ```blood
-fn listen() -> u8 needs { nds_ipc.Port } {
+fn listen() -> u8 needs { nds_ipc.Arm9 } {
+    let beats = score.link().arm9()
     loop {
-        let done = nds_ipc.result()
-        let .Ok(next) = try nds_ipc.receive<u32>() else { return 1u8 }
+        let done = beats.result()
+        let .Ok(next) = try beats.receive() else { return 1u8 }
         if next is .Some(beat) {
             // Process the beat here.
             if beat == 0u32 { return 2u8 }
         } else if done is .Some(code) {
             return code
         } else {
-            nds_ipc.wait()
+            beats.wait()
         }
+    }
+}
+```
+
+### How a message is laid out
+
+`@derive(nds_ipc.Wire)` needs no other derive. It chooses a layout for each type:
+
+* **A struct of fixed size** has only `bool`, `u8`, the integers of 16, 32 and
+  64 bits, and arrays of `u8`, `i16`, `u16`, `i32` or `u32`. Every field keeps
+  its full width, little-endian and with no padding. `send` and `receive_into`
+  copy each field straight between the value and the ring.
+* **Anything else** is built in a temporary vector with the layout of
+  `bind.Pack`: short integers take fewer bytes, a `Vec` or `str` has its
+  length first and an enum has its variant first. A nested struct or enum of
+  yours uses its own `Wire`. Arrays have no length; their integers keep their
+  width. `receive` also takes this path for a struct of fixed size.
+
+Some fields are refused at compile time: an array directly inside an array (put
+the inner one in a struct), an empty array, and more than 256 items that are not
+numbers or `bool` (use a `Vec`). A `Vec` or `Option` goes through `bind.Pack`, so
+your own type inside one must also derive `bind.Pack`, which does not take
+arrays. Decoding stops at 32 nested records to protect the ARM7 stack.
+
+For a layout of your own, implement the two functions. `encode` appends to a
+buffer and `decode` reads from the same position:
+
+```blood
+impl nds_ipc.Wire for Pair {
+    fn encode(x: Pair, mut out: buf<u8>) {
+        nds_ipc.Wire.encode(x.first, mut out)
+        nds_ipc.Wire.encode(x.second, mut out)
+    }
+    fn decode(bytes: [u8], mut r: bind.Reader) -> Pair fails { Malformed } {
+        let first: u8 = nds_ipc.Wire.decode(bytes, mut r)?
+        let second: u32 = nds_ipc.Wire.decode(bytes, mut r)?
+        Pair { first, second }
     }
 }
 ```
@@ -240,27 +301,25 @@ A record occupies `round_up(4 + encoded_length, 32)` bytes. Its little-endian
 the end of the ring. Even a zero-byte encoding occupies one line. The largest
 encoding is `ipc_bytes - 4`; there is no separate message limit. For example,
 a 2042-byte `Vec<u8>` has a two-byte length and fits exactly in an empty
-default ring. Packing, the receive buffer and the decoded value still need
-space in the sending or receiving CPU's heap. An allocation failure is a
-Blood trap. Plan for live values as well as the bytes on the wire.
+default ring. Except for structs of fixed size, encoding, the receive buffer
+and the decoded value still need space in the sending or receiving CPU's heap.
+An allocation failure is a Blood trap. Plan for live values as well as the
+bytes on the wire.
 
 The default is the smallest power of two that fits four 320-byte `Vec<u8>`
 messages and sixteen small commands at once: `4 * 352 + 16 * 32 = 1920`.
 Space is shared by all messages in that direction. An idle reader on the
 other CPU cannot take space from the return path.
 
-| Value | `bind.Pack` bytes | Ring bytes |
+| Value | Encoded bytes | Ring bytes |
 | --- | ---: | ---: |
 | `120u64` | 1 | 32 |
 | `Vec<u8>` of length 27 | 28 | 32 |
 | `Vec<u8>` of length 28 | 29 | 64 |
+| struct with `[i16; 160]` | 320 | 352 |
+| struct with `u32` and `[i16; 160]` | 324 | 352 |
 | `Vec<u8>` of length 320 | 322 | 352 |
 | `Vec<u8>` of length 2042 | 2044 | 2048 |
-
-The sender packs the value into a temporary vector and copies its encoding
-into the ring. The receiver copies it into a private vector before unpacking.
-This also applies to raw bytes: `Vec<u8>` adds a variable-length count and
-the same four-byte record header as any other value.
 
 ARM9 owns `96 + 2 * (32 + ipc_bytes)` bytes of main RAM throughout the run:
 4,256 by default. With only an ARM7 application the control area is 96 bytes
@@ -276,7 +335,9 @@ Run `tests/arm7` after building the CLI. The [two-way test](../tests/duo)
 checks exact fit, oversize, malformed values and draining after return.
 The [wake test](../tests/duo/wake) counts actual FIFO notifications on ARM9
 so a VBlank alone cannot pass. The [reuse test](../tests/duo/reuse) checks
-every byte through 640 round trips on both DS and DSi.
+every byte through 640 round trips on both DS and DSi. The
+[block test](../tests/duo/blocks) reads structs of fixed size in place while
+their fields cross the end of the ring.
 
 ## Why entries first?
 
@@ -288,8 +349,8 @@ choice to the two programs. It creates no pool and schedules no periodic jobs
 on behalf of the application.
 
 For example, mono 16-bit PCM at 16 kHz needs 320 bytes every 10 ms. Sending
-each chunk as a `Vec<u8>` costs 352 bytes including its length, header and
-padding. The default ring holds five chunks (50 ms) if empty. A 100 ms
+each chunk as a struct with an `[i16; 160]` and a sequence number costs 352
+bytes including its header and padding. The default ring holds five chunks (50 ms) if empty. A 100 ms
 consumer pause would overrun it. `ipc_bytes = 4096` holds eleven such records.
 Allow room for other messages and measure the time spent encoding and decoding
 on the target console.
@@ -306,7 +367,7 @@ or deadlines on a console.
 * Startup waits up to five seconds for the peer. A custom entry must call
   `ready()` within that window. Returning without it is a startup error.
 * An ARM7 return publishes the result **before** the notification. ARM9 can
-  read `nds_ipc.result()` (`None` while running), then drain the incoming ring. All
+  read the link's `result()` (`None` while running), then drain the incoming ring. All
   256 values, including `255`, are ordinary application return codes. The ARM7
   keeps servicing libnds until reset. Returning before `ready()` is a startup
   failure (code 254 on the service-only ARM9).

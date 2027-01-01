@@ -48,6 +48,18 @@ grep -q ' installWifiFIFO$' symbols
 grep -q ' __heap_base$' symbols
 cp dual nds.toml
 
+# The derive's direct path, where every field can cross the end of the ring.
+cp blocks/arm7.blood sender/main.blood
+cp blocks/arm9.blood receiver/main.blood
+"$tool" emu run 8
+grep -Fxq '177 blocks read in place' build/emu/out.log
+grep -Fxq 'end: 0' build/emu/out.log
+echo 'dsi = true' >> nds.toml
+"$tool" emu run 8
+grep -Fxq '177 blocks read in place' build/emu/out.log
+grep -Fxq 'end: 0' build/emu/out.log
+cp dual nds.toml
+
 # The first read frees too little space. Require a real second FIFO
 # notification, both from a full queue and from a partly occupied one.
 (
@@ -71,8 +83,9 @@ cp dual nds.toml
 namespace receiver
 test "the fake has the configured capacity" {
     provide { nds_ipc.Fake } {
-        for i in 0..4u32 { assert nds_ipc.send(i) }
-        assert !nds_ipc.send(4u32)
+        let io = wire.words().arm9()
+        for i in 0..4u32 { assert io.send(i) }
+        assert !io.send(4u32)
     }
 }
 BLOOD
@@ -111,10 +124,11 @@ C
 namespace sender
 priv extern service Probe { fn stopped() = "saw_stop"; }
 pub fn main() -> u8 {
-    provide { nds7.Console, nds_ipc.Console, Probe } {
+    provide { nds7.Console, nds_ipc.Arm7.Console, Probe } {
+        let io = wire.words().arm7()
         nds7.System.ready()
-        if !nds_ipc.send(42u32) { return 1u8 }
-        while nds7.System.running() { nds_ipc.wait() }
+        if !io.send(42u32) { return 1u8 }
+        while nds7.System.running() { io.wait() }
         Probe.stopped()
     }
     0u8
@@ -124,12 +138,13 @@ BLOOD
 namespace receiver
 priv extern service Probe { fn watch() = "watch_stop"; }
 pub fn main() -> u8 {
-    provide { nds_ipc.Console, Probe } {
+    provide { nds_ipc.Arm9.Console, Probe } {
+        let io = wire.words().arm9()
         Probe.watch()
         loop {
-            let .Ok(next) = try nds_ipc.receive<u32>() else { return 2u8 }
+            let .Ok(next) = try io.receive() else { return 2u8 }
             if next is .Some(n) { assert n == 0u32; break }
-            nds_ipc.wait()
+            io.wait()
         }
     }
     0u8
@@ -253,7 +268,7 @@ BLOOD
         grep -Fxq "crash: ARM7: assertion failed in sender.$1 (expr 1)" build/emu/out.log
     }
     expect_site first
-    sed -i 's/41u32/42u32/;s/while nds_ipc.result() is .None {}/while (try nds_ipc.receive<u32>()) is .Ok(.None) { nds_ipc.wait() }/' receiver/main.blood
+    sed -i 's/41u32/42u32/;s/while io.result() is .None {}/while (try io.receive()) is .Ok(.None) { io.wait() }/' receiver/main.blood
     expect_site second
     printf 'namespace receiver\npub fn main() -> u8 { 0u8 }\n' > receiver/main.blood
     expect_site first
@@ -264,15 +279,16 @@ BLOOD
 cat > sender/main.blood <<'BLOOD'
 namespace sender
 pub fn main() -> u8 {
-    provide { nds7.Console, nds_ipc.Console } {
+    provide { nds7.Console, nds_ipc.Arm7.Console } {
+        let io = wire.words().arm7()
         if nds7.Timer.start(7u32) || nds7.Timer.start(1001u32) { return 1u8 }
         if !nds7.Timer.start(100u32) || nds7.Timer.start(10u32) { return 2u8 }
-        if !nds_ipc.send(1u32) { return 3u8 }
-        while (try nds_ipc.receive<u32>()) is .Ok(.None) && nds7.System.running() { nds_ipc.wait() }
+        if !io.send(1u32) { return 3u8 }
+        while (try io.receive()) is .Ok(.None) && nds7.System.running() { io.wait() }
         if nds7.Timer.next(0u32) == 0u32 { return 4u8 }
         nds7.Timer.stop()
-        if !nds_ipc.send(2u32) { return 5u8 }
-        while (try nds_ipc.receive<u32>()) is .Ok(.None) && nds7.System.running() { nds_ipc.wait() }
+        if !io.send(2u32) { return 5u8 }
+        while (try io.receive()) is .Ok(.None) && nds7.System.running() { io.wait() }
         if nds7.Timer.start(10u32) { return 6u8 }
     }
     0u8
@@ -281,17 +297,18 @@ BLOOD
 cat > receiver/main.blood <<'BLOOD'
 namespace receiver
 pub fn main() -> u8 {
-    provide { nds.Console, nds_ipc.Console } {
-        while (try nds_ipc.receive<u32>()) is .Ok(.None) { nds_ipc.wait() }
+    provide { nds.Console, nds_ipc.Arm9.Console } {
+        let io = wire.words().arm9()
+        while (try io.receive()) is .Ok(.None) { io.wait() }
         if nds.Mic.start(8000u32) { return 1u8 }
         nds.Mic.stop()
-        if !nds_ipc.send(1u32) { return 2u8 }
-        while (try nds_ipc.receive<u32>()) is .Ok(.None) { nds_ipc.wait() }
+        if !io.send(1u32) { return 2u8 }
+        while (try io.receive()) is .Ok(.None) { io.wait() }
         if !nds.Mic.start(8000u32) { return 3u8 }
-        if !nds_ipc.send(2u32) { return 4u8 }
-        while nds_ipc.result() is .None { nds_ipc.wait() }
+        if !io.send(2u32) { return 4u8 }
+        while io.result() is .None { io.wait() }
         nds.Mic.stop()
-        if nds_ipc.result() != .Some(0u8) { return 5u8 }
+        if io.result() != .Some(0u8) { return 5u8 }
         nds.Log.line("timer handoff ok")
     }
     0u8
@@ -310,9 +327,10 @@ BLOOD
 cat > receiver/main.blood <<'BLOOD'
 namespace receiver
 pub fn main() -> u8 {
-    provide { nds.Console, nds_ipc.Console } {
-        while nds_ipc.result() is .None { nds_ipc.wait() }
-        if nds_ipc.result() != .Some(255u8) { return 1u8 }
+    provide { nds.Console, nds_ipc.Arm9.Console } {
+        let io = wire.words().arm9()
+        while io.result() is .None { io.wait() }
+        if io.result() != .Some(255u8) { return 1u8 }
         if nds.Mic.start(8000u32) || nds.Wifi.connect(1u32) { return 2u8 }
         nds.Mic.stop()
         let _ = nds.Machine.battery()

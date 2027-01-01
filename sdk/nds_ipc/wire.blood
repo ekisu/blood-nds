@@ -1,0 +1,410 @@
+/// What may cross the link, and how it is laid out.
+namespace nds_ipc
+
+/// Derive it for your message structs and enums. A fixed array is its items,
+/// with no length. A struct of just numbers, bools and number arrays keeps
+/// every field at its full width, so it goes to the ring with no allocation.
+/// Everything else has the layout of bind.Pack.
+///
+/// Write encode and decode by hand for a layout of your own.
+@deriver(nds_ipc.derive_wire, uses: [nds_ipc.lend_u8, nds_ipc.lend_one_u8, nds_ipc.fill_u8, nds_ipc.fill_one_u8,
+    nds_ipc.lend_i16, nds_ipc.lend_one_i16, nds_ipc.fill_i16, nds_ipc.fill_one_i16,
+    nds_ipc.lend_u16, nds_ipc.lend_one_u16, nds_ipc.fill_u16, nds_ipc.fill_one_u16,
+    nds_ipc.lend_i32, nds_ipc.lend_one_i32, nds_ipc.fill_i32, nds_ipc.fill_one_i32,
+    nds_ipc.lend_u32, nds_ipc.lend_one_u32, nds_ipc.fill_u32, nds_ipc.fill_one_u32,
+    nds_ipc.lend_one_u64, nds_ipc.lend_one_i64, nds_ipc.lend_one_bool, nds_ipc.fill_one_u64,
+    nds_ipc.fill_one_i64, nds_ipc.fill_one_bool, nds_ipc.lent, nds_ipc.reserve,
+    nds_ipc.fits, nds_ipc.put_lane, nds_ipc.put_lanes, nds_ipc.get_lanes,
+    nds_ipc.get_lane, nds_ipc.put_packs, nds_ipc.get_packs, nds_ipc.put_wires,
+    nds_ipc.put_pack, nds_ipc.get_pack, nds_ipc.put_wire, nds_ipc.get_wire,
+    nds_ipc.put_array, nds_ipc.get_array, nds_ipc.put_tag, nds_ipc.get_tag,
+    nds_ipc.bad_tag])
+pub trait Wire {
+    fn encode(x: Self, mut out: buf<u8>);
+    fn decode(bytes: [u8], mut r: bind.Reader) -> Self fails { Malformed };
+    // Filled in by the derive for a struct of fixed size. Same bytes as
+    // encode and decode, moved field by field. None means use those two.
+    priv fn lend(_x: Self, _begin: |u64| -> bool, _put_u8: |[u8]| -> bool, _put_i16: |[i16]| -> bool, _put_u16: |[u16]| -> bool, _put_i32: |[i32]| -> bool, _put_u32: |[u32]| -> bool) -> Option<bool> { .None }
+    priv fn fill(mut _x: Self, _size: u64, _get_u8: |mut [u8]| -> bool, _get_i16: |mut [i16]| -> bool, _get_u16: |mut [u16]| -> bool, _get_i32: |mut [i32]| -> bool, _get_u32: |mut [u32]| -> bool) -> Option<bool> { .None }
+}
+
+// A message can be a bare value too.
+impl Wire for u8 {
+    fn encode(x: u8, mut out: buf<u8>) { put_pack(x, mut out) }
+    fn decode(bytes: [u8], mut r: bind.Reader) -> u8 fails { Malformed } { get_pack<u8>(bytes, mut r)? }
+}
+impl Wire for u16 {
+    fn encode(x: u16, mut out: buf<u8>) { put_pack(x, mut out) }
+    fn decode(bytes: [u8], mut r: bind.Reader) -> u16 fails { Malformed } { get_pack<u16>(bytes, mut r)? }
+}
+impl Wire for u32 {
+    fn encode(x: u32, mut out: buf<u8>) { put_pack(x, mut out) }
+    fn decode(bytes: [u8], mut r: bind.Reader) -> u32 fails { Malformed } { get_pack<u32>(bytes, mut r)? }
+}
+impl Wire for u64 {
+    fn encode(x: u64, mut out: buf<u8>) { put_pack(x, mut out) }
+    fn decode(bytes: [u8], mut r: bind.Reader) -> u64 fails { Malformed } { get_pack<u64>(bytes, mut r)? }
+}
+impl Wire for i16 {
+    fn encode(x: i16, mut out: buf<u8>) { put_pack(x, mut out) }
+    fn decode(bytes: [u8], mut r: bind.Reader) -> i16 fails { Malformed } { get_pack<i16>(bytes, mut r)? }
+}
+impl Wire for i32 {
+    fn encode(x: i32, mut out: buf<u8>) { put_pack(x, mut out) }
+    fn decode(bytes: [u8], mut r: bind.Reader) -> i32 fails { Malformed } { get_pack<i32>(bytes, mut r)? }
+}
+impl Wire for i64 {
+    fn encode(x: i64, mut out: buf<u8>) { put_pack(x, mut out) }
+    fn decode(bytes: [u8], mut r: bind.Reader) -> i64 fails { Malformed } { get_pack<i64>(bytes, mut r)? }
+}
+impl Wire for bool {
+    fn encode(x: bool, mut out: buf<u8>) { put_pack(x, mut out) }
+    fn decode(bytes: [u8], mut r: bind.Reader) -> bool fails { Malformed } { get_pack<bool>(bytes, mut r)? }
+}
+impl Wire for f32 {
+    fn encode(x: f32, mut out: buf<u8>) { put_pack(x, mut out) }
+    fn decode(bytes: [u8], mut r: bind.Reader) -> f32 fails { Malformed } { get_pack<f32>(bytes, mut r)? }
+}
+impl Wire for str {
+    fn encode(x: str, mut out: buf<u8>) { put_pack(x, mut out) }
+    fn decode(bytes: [u8], mut r: bind.Reader) -> str fails { Malformed } { get_pack<str>(bytes, mut r)? }
+}
+impl Wire for Vec<u8> {
+    fn encode(x: Vec<u8>, mut out: buf<u8>) { put_pack(x, mut out) }
+    fn decode(bytes: [u8], mut r: bind.Reader) -> Vec<u8> fails { Malformed } { get_pack<Vec<u8>>(bytes, mut r)? }
+}
+
+// Below are the pieces that derive_wire assembles.
+pub fn lent(ok: bool) -> Option<bool> { .Some(ok) }
+pub fn reserve(begin: |u64| -> bool, bytes: u64) -> bool { begin(bytes) }
+pub fn fits(size: u64, bytes: u64) -> bool { size == bytes }
+pub fn lend_u8(xs: [u8], put: |[u8]| -> bool) -> bool { put(xs) }
+pub fn lend_one_u8(x: u8, put: |[u8]| -> bool) -> bool { put([x]) }
+pub fn fill_u8(mut xs: [u8], get: |mut [u8]| -> bool) -> bool { get(mut xs) }
+pub fn fill_one_u8(mut x: u8, get: |mut [u8]| -> bool) -> bool {
+    let one: [u8; 1] = [0u8]
+    if !get(mut one) { return false }
+    x = one[0]
+    true
+}
+pub fn lend_i16(xs: [i16], put: |[i16]| -> bool) -> bool { put(xs) }
+pub fn lend_one_i16(x: i16, put: |[i16]| -> bool) -> bool { put([x]) }
+pub fn fill_i16(mut xs: [i16], get: |mut [i16]| -> bool) -> bool { get(mut xs) }
+pub fn fill_one_i16(mut x: i16, get: |mut [i16]| -> bool) -> bool {
+    let one: [i16; 1] = [0i16]
+    if !get(mut one) { return false }
+    x = one[0]
+    true
+}
+pub fn lend_u16(xs: [u16], put: |[u16]| -> bool) -> bool { put(xs) }
+pub fn lend_one_u16(x: u16, put: |[u16]| -> bool) -> bool { put([x]) }
+pub fn fill_u16(mut xs: [u16], get: |mut [u16]| -> bool) -> bool { get(mut xs) }
+pub fn fill_one_u16(mut x: u16, get: |mut [u16]| -> bool) -> bool {
+    let one: [u16; 1] = [0u16]
+    if !get(mut one) { return false }
+    x = one[0]
+    true
+}
+pub fn lend_i32(xs: [i32], put: |[i32]| -> bool) -> bool { put(xs) }
+pub fn lend_one_i32(x: i32, put: |[i32]| -> bool) -> bool { put([x]) }
+pub fn fill_i32(mut xs: [i32], get: |mut [i32]| -> bool) -> bool { get(mut xs) }
+pub fn fill_one_i32(mut x: i32, get: |mut [i32]| -> bool) -> bool {
+    let one: [i32; 1] = [0i32]
+    if !get(mut one) { return false }
+    x = one[0]
+    true
+}
+pub fn lend_u32(xs: [u32], put: |[u32]| -> bool) -> bool { put(xs) }
+pub fn lend_one_u32(x: u32, put: |[u32]| -> bool) -> bool { put([x]) }
+pub fn fill_u32(mut xs: [u32], get: |mut [u32]| -> bool) -> bool { get(mut xs) }
+pub fn fill_one_u32(mut x: u32, get: |mut [u32]| -> bool) -> bool {
+    let one: [u32; 1] = [0u32]
+    if !get(mut one) { return false }
+    x = one[0]
+    true
+}
+pub fn lend_one_u64(x: u64, put: |[u32]| -> bool) -> bool { put([x.to_u32(), (x >> 32).to_u32()]) }
+pub fn fill_one_u64(mut x: u64, get: |mut [u32]| -> bool) -> bool {
+    let two: [u32; 2] = [0u32; 2]
+    if !get(mut two) { return false }
+    x = two[0].to_u64() | (two[1].to_u64() << 32)
+    true
+}
+pub fn lend_one_i64(x: i64, put: |[u32]| -> bool) -> bool { lend_one_u64(x.to_u64(), put) }
+pub fn fill_one_i64(mut x: i64, get: |mut [u32]| -> bool) -> bool {
+    let bits = 0u64
+    if !fill_one_u64(mut bits, get) { return false }
+    x = bits.to_i64()
+    true
+}
+pub fn lend_one_bool(x: bool, put: |[u8]| -> bool) -> bool { put([if x { 1u8 } else { 0u8 }]) }
+pub fn fill_one_bool(mut x: bool, get: |mut [u8]| -> bool) -> bool {
+    let one: [u8; 1] = [0u8]
+    if !get(mut one) || one[0] > 1u8 { return false }
+    x = one[0] == 1u8
+    true
+}
+
+priv fn from_bytes<T: Wire>(data: Vec<u8>) -> T fails { Malformed } {
+    let bytes = data.view_of()
+    let r = try { bind.reader(bytes)? } catch { bind.TooLarge { .. } => fail Malformed { at: 0 } }
+    // bind stops at 200 open records. ARM7 has 8 KiB of stack: leave 32.
+    r.depth = 168
+    let value: T = get_wire<T>(bytes, mut r)?
+    bind.finished(bytes, r)?
+    value
+}
+pub fn put_pack<T: bind.Pack>(x: T, mut out: buf<u8>) { bind.Pack.pack(x, mut out) }
+pub fn get_pack<T: bind.Pack>(bytes: [u8], mut r: bind.Reader) -> T fails { Malformed } { bind.Pack.unpack(bytes, mut r)? }
+pub fn put_wire<T: Wire>(x: T, mut out: buf<u8>) { Wire.encode(x, mut out) }
+pub fn get_wire<T: Wire>(bytes: [u8], mut r: bind.Reader) -> T fails { Malformed } {
+    // The same counters as bind.Pack: nesting through either one adds up.
+    bind.enter_record(mut r, 1)?
+    defer bind.leave(mut r)
+    Wire.decode(bytes, mut r)?
+}
+pub fn put_array(x: [u8], mut out: buf<u8>) {
+    let used = out.len()
+    out.reserve(x.len)
+    out.copy_from_slice(used, x, 0, x.len)
+}
+pub fn get_array(bytes: [u8], mut r: bind.Reader, mut x: [u8]) fails { Malformed } {
+    if r.at > bytes.len || x.len > bytes.len - r.at { fail Malformed { at: r.at } }
+    let _ = std.slice.copy_bytes(mut x, bytes[r.at..r.at + x.len])
+    r.at += x.len
+}
+/// Integers at their full width, little-endian.
+pub trait Lane { fn bits(x: Self) -> u64; fn of(bits: u64) -> Self }
+impl Lane for u8 { fn bits(x: u8) -> u64 { x.to_u64() } fn of(bits: u64) -> u8 { bits.to_u8() } }
+impl Lane for u16 { fn bits(x: u16) -> u64 { x.to_u64() } fn of(bits: u64) -> u16 { bits.to_u16() } }
+impl Lane for u32 { fn bits(x: u32) -> u64 { x.to_u64() } fn of(bits: u64) -> u32 { bits.to_u32() } }
+impl Lane for u64 { fn bits(x: u64) -> u64 { x } fn of(bits: u64) -> u64 { bits } }
+impl Lane for i16 { fn bits(x: i16) -> u64 { x.to_u64() } fn of(bits: u64) -> i16 { bits.to_i16() } }
+impl Lane for i32 { fn bits(x: i32) -> u64 { x.to_u64() } fn of(bits: u64) -> i32 { bits.to_i32() } }
+impl Lane for i64 { fn bits(x: i64) -> u64 { x.to_u64() } fn of(bits: u64) -> i64 { bits.to_i64() } }
+pub fn put_lane<T: Lane>(x: T, mut out: buf<u8>) { std.buf.push_le(mut out, Lane.bits(x), std.mem.size_of<T>()) }
+pub fn put_lanes<T: Lane>(xs: [T], mut out: buf<u8>) {
+    out.reserve(xs.len * std.mem.size_of<T>())
+    for i in 0..xs.len { std.buf.push_le(mut out, Lane.bits(xs[i]), std.mem.size_of<T>()) }
+}
+pub fn get_lane<T: Lane>(bytes: [u8], mut r: bind.Reader) -> T fails { Malformed } {
+    let width = std.mem.size_of<T>()
+    if r.at > bytes.len || width > bytes.len - r.at { fail Malformed { at: r.at } }
+    let bits = 0u64
+    for k in 0..width { bits = bits | (bytes[r.at + k].to_u64() << (k * 8)) }
+    r.at += width
+    Lane.of(bits)
+}
+// The array starts as N copies of the item already read. Read the others over them.
+pub fn get_lanes<T: Lane>(bytes: [u8], mut r: bind.Reader, mut xs: [T]) fails { Malformed } {
+    for i in 1..xs.len { xs[i] = get_lane<T>(bytes, mut r)? }
+}
+pub fn put_packs<T: bind.Pack>(xs: [T], mut out: buf<u8>) { for i in 0..xs.len { bind.Pack.pack(xs[i], mut out) } }
+pub fn get_packs<T: bind.Pack>(bytes: [u8], mut r: bind.Reader, mut xs: [T]) fails { Malformed } {
+    for i in 1..xs.len { xs[i] = get_pack<T>(bytes, mut r)? }
+}
+pub fn put_wires<T: Wire>(xs: [T], mut out: buf<u8>) { for i in 0..xs.len { Wire.encode(xs[i], mut out) } }
+pub fn put_tag(tag: u64, mut out: buf<u8>) { bind.Pack.pack(tag, mut out) }
+pub fn get_tag(bytes: [u8], mut r: bind.Reader) -> u64 fails { Malformed } { bind.Pack.unpack(bytes, mut r)? }
+pub fn bad_tag<T>(r: bind.Reader) -> T fails { Malformed } { fail Malformed { at: r.at } }
+pub fn derive_wire(s: std.meta.Schema) -> std.meta.DerivePlan {
+    try { wire_impl(s)? } catch { std.meta.Refused { field, reason } => std.meta.DerivePlan.Refuse { field, reason } }
+}
+
+/// How one field crosses: its bytes, its own Wire, or bind.Pack.
+@derive(Copy) priv enum Route { Bytes { len: u32 }, Lanes { len: u32 }, Packs { len: u32 }, Each { len: u32, own: bool }, Lane, Own, Packed }
+priv fn route(s: std.meta.Schema, f: std.meta.Field) -> Route fails { std.meta.Refused } {
+    let .Array { len, elem } = std.meta.ty_node(s, f.ty) else { return route_one(s, f.ty) }
+    if len == 0u32 { fail std.meta.Refused { field: f.name.clone(), reason: "an empty array carries nothing" } }
+    match std.meta.ty_node(s, elem) {
+        .Scalar { kind: .U8 } => .Bytes { len },
+        .Scalar { kind: .U16 | .U32 | .U64 | .I16 | .I32 | .I64 } => .Lanes { len },
+        .Array { .. } => fail std.meta.Refused { field: f.name.clone(), reason: "put the inner array in a struct that derives nds_ipc.Wire" },
+        .Scalar { .. } | .Bool => .Packs { len },
+        _ => {
+            if len > 256u32 { fail std.meta.Refused { field: f.name.clone(), reason: "more than 256 items that are not numbers: use a Vec" } }
+            .Each { len, own: route_one(s, elem) is .Own }
+        },
+    }
+}
+/// In a struct of fixed size, integers keep their width. Elsewhere Pack shortens them.
+priv fn field_route(s: std.meta.Schema, f: std.meta.Field, flat: bool) -> Route fails { std.meta.Refused } {
+    if flat && std.meta.ty_node(s, f.ty) is .Scalar { .. } { return .Lane }
+    route(s, f)?
+}
+priv fn route_one(s: std.meta.Schema, t: std.meta.Ty) -> Route {
+    let .Named { def, args } = std.meta.ty_node(s, t) else { return .Packed }
+    let info = std.meta.def_info(s, def)
+    let builtin = args.len() != 0 || info.generic_path != "" || info.path.starts_with("std.")
+    if !builtin && !(info.shape is .Refined) { .Own } else { .Packed }
+}
+
+/// A field of fixed size: its helpers' suffix, which accessor carries it, its bytes.
+priv struct Fixed { suffix: str, accessor: u32, bytes: u64 }
+priv fn fixed(s: std.meta.Schema, t: std.meta.Ty, in_array: bool) -> Option<Fixed> {
+    let one = if in_array { "" } else { "one_" }
+    match std.meta.ty_node(s, t) {
+        .Scalar { kind: .U8 } => .Some(Fixed { suffix: "${one}u8", accessor: 0u32, bytes: 1 }),
+        .Scalar { kind: .I16 } => .Some(Fixed { suffix: "${one}i16", accessor: 1u32, bytes: 2 }),
+        .Scalar { kind: .U16 } => .Some(Fixed { suffix: "${one}u16", accessor: 2u32, bytes: 2 }),
+        .Scalar { kind: .I32 } => .Some(Fixed { suffix: "${one}i32", accessor: 3u32, bytes: 4 }),
+        .Scalar { kind: .U32 } => .Some(Fixed { suffix: "${one}u32", accessor: 4u32, bytes: 4 }),
+        .Scalar { kind: .U64 } => if in_array { .None } else { .Some(Fixed { suffix: "one_u64", accessor: 4u32, bytes: 8 }) },
+        .Scalar { kind: .I64 } => if in_array { .None } else { .Some(Fixed { suffix: "one_i64", accessor: 4u32, bytes: 8 }) },
+        .Bool => if in_array { .None } else { .Some(Fixed { suffix: "one_bool", accessor: 0u32, bytes: 1 }) },
+        .Array { len, elem } => {
+            if in_array || len == 0u32 { return .None }
+            let .Some(item) = fixed(s, elem, true) else { return .None }
+            .Some(Fixed { bytes: item.bytes * len.to_u64(), suffix: item.suffix, accessor: item.accessor })
+        },
+        _ => .None,
+    }
+}
+/// Every field's layout, or None if any of them varies in size.
+priv fn all_fixed(s: std.meta.Schema, fields: Vec<std.meta.Field>) -> Option<Vec<Fixed>> {
+    let out: Vec<Fixed> = []
+    for f in fields {
+        let .Some(x) = fixed(s, f.ty, false) else { return .None }
+        out.push(x)
+    }
+    if out.len() == 0 { .None } else { .Some(out) }
+}
+
+priv fn write_all(mut b: std.meta.Builder, s: std.meta.Schema, ops: Vec<std.meta.Operand>, fields: Vec<std.meta.Field>, tag: Option<u64>, flat: bool) -> std.meta.Expr fails { std.meta.Refused } {
+    let stmts: Vec<std.meta.Expr> = []
+    let out = std.meta.param(mut b, 1u32)
+    if tag is .Some(n) {
+        let f = std.meta.declared_use(s, "nds_ipc.put_tag")?
+        stmts.push(quote { $(f)($n, mut $out) })
+    }
+    for i in 0..fields.len() {
+        let helper = match field_route(s, fields[i], flat)? { .Bytes { .. } => "nds_ipc.put_array", .Lanes { .. } => "nds_ipc.put_lanes", .Each { own, .. } => if own { "nds_ipc.put_wires" } else { "nds_ipc.put_packs" }, .Packs { .. } => "nds_ipc.put_packs", .Lane => "nds_ipc.put_lane", .Own => "nds_ipc.put_wire", .Packed => "nds_ipc.put_pack" }
+        let f = std.meta.declared_use(s, helper)?
+        let v = std.meta.read_op(mut b, ops[i])
+        stmts.push(quote { $(f)($v, mut $out) })
+    }
+    quote { ..$stmts; }
+}
+
+priv fn read_all(mut b: std.meta.Builder, s: std.meta.Schema, fields: Vec<std.meta.Field>, variant: Option<str>, flat: bool) -> std.meta.Expr fails { std.meta.Refused } {
+    let steps: Vec<std.meta.Step> = []
+    let inits: Vec<std.meta.FieldInit> = []
+    let bytes = std.meta.param(mut b, 0u32)
+    let r = std.meta.param(mut b, 1u32)
+    for i in 0..fields.len() {
+        let name = std.meta.numbered("value_", i)
+        let local = std.meta.local(mut b, name)
+        match field_route(s, fields[i], flat)? {
+            .Bytes { len } => {
+                let f = std.meta.declared_use(s, "nds_ipc.get_array")?
+                let zero = std.meta.push_expr(mut b, std.meta.ExprNode.Lit { lit: std.meta.Literal.U8 { value: 0u8 } })
+                let room = std.meta.push_expr(mut b, std.meta.ExprNode.ArrayRepeat { len, value: zero })
+                steps.push(std.meta.Step.Let { name: name.clone(), ty: fields[i].ty, value: room })
+                steps.push(std.meta.Step.Do { expr: quote { $(f)($bytes, mut $r, mut $local)? } })
+            },
+            .Lanes { len } => {
+                let one = std.meta.declared_use(s, "nds_ipc.get_lane")?
+                let rest = std.meta.declared_use(s, "nds_ipc.get_lanes")?
+                let first = quote { $(one)($bytes, mut $r)? }
+                let room = std.meta.push_expr(mut b, std.meta.ExprNode.ArrayRepeat { len, value: first })
+                steps.push(std.meta.Step.Let { name: name.clone(), ty: fields[i].ty, value: room })
+                steps.push(std.meta.Step.Do { expr: quote { $(rest)($bytes, mut $r, mut $local)? } })
+            },
+            .Each { len, own } => {
+                // These need not be Copy: write out the reads, in order.
+                let one = std.meta.declared_use(s, if own { "nds_ipc.get_wire" } else { "nds_ipc.get_pack" })?
+                let items: Vec<std.meta.Expr> = []
+                for _ in 0..len { items.push(quote { $(one)($bytes, mut $r)? }) }
+                steps.push(std.meta.Step.Let { name: name.clone(), ty: fields[i].ty, value: quote { [..$items] } })
+            },
+            .Packs { len } => {
+                let one = std.meta.declared_use(s, "nds_ipc.get_pack")?
+                let rest = std.meta.declared_use(s, "nds_ipc.get_packs")?
+                let first = quote { $(one)($bytes, mut $r)? }
+                let room = std.meta.push_expr(mut b, std.meta.ExprNode.ArrayRepeat { len, value: first })
+                steps.push(std.meta.Step.Let { name: name.clone(), ty: fields[i].ty, value: room })
+                steps.push(std.meta.Step.Do { expr: quote { $(rest)($bytes, mut $r, mut $local)? } })
+            },
+            .Lane => {
+                let f = std.meta.declared_use(s, "nds_ipc.get_lane")?
+                steps.push(std.meta.Step.Let { name: name.clone(), ty: fields[i].ty, value: quote { $(f)($bytes, mut $r)? } })
+            },
+            .Own => {
+                let f = std.meta.declared_use(s, "nds_ipc.get_wire")?
+                steps.push(std.meta.Step.Let { name: name.clone(), ty: fields[i].ty, value: quote { $(f)($bytes, mut $r)? } })
+            },
+            .Packed => {
+                let f = std.meta.declared_use(s, "nds_ipc.get_pack")?
+                steps.push(std.meta.Step.Let { name: name.clone(), ty: fields[i].ty, value: quote { $(f)($bytes, mut $r)? } })
+            },
+        }
+        inits.push(std.meta.FieldInit { name: fields[i].name.clone(), value: local })
+    }
+    let target = s.target
+    let built = match variant {
+        .None => quote { $target { ..$inits } },
+        .Some(v) => if std.meta.is_positional(fields.view_of()) { std.meta.positional_variant(mut b, target, v, inits) } else { quote { $target.$v { ..$inits } } },
+    }
+    std.meta.seq(mut b, steps, built)
+}
+
+priv fn wire_impl(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
+    std.meta.check_target_non_linear(s)?
+    let b = std.meta.builder(s)
+    let mode = std.meta.OverflowMode.Default
+    let p0 = std.meta.param(mut b, 0u32)
+    let p1 = std.meta.param(mut b, 1u32)
+    let fns: Vec<std.meta.ImplFn> = []
+    match std.meta.def_info(s, s.target).shape {
+        .Struct { fields, .. } => {
+            let layout = all_fixed(s, fields)
+            let flat = layout is .Some(_)
+            fns.push(std.meta.ImplFn { name: "encode", overflow: mode, body: write_all(mut b, s, std.meta.struct_ops(0u32, fields), fields, .None, flat)? })
+            fns.push(std.meta.ImplFn { name: "decode", overflow: mode, body: read_all(mut b, s, fields, .None, flat)? })
+            if layout is .Some(parts) {
+                let total = 0u64
+                for p in parts { total += p.bytes }
+                let begin = std.meta.declared_use(s, "nds_ipc.reserve")?
+                let fits = std.meta.declared_use(s, "nds_ipc.fits")?
+                let lent = std.meta.declared_use(s, "nds_ipc.lent")?
+                let lend = quote { $(begin)($p1, $total) }
+                let fill = quote { $(fits)($p1, $total) }
+                for i in 0..fields.len() {
+                    let part = parts[i]
+                    let suffix = part.suffix
+                    let put_one = std.meta.declared_use(s, "nds_ipc.lend_$suffix")?
+                    let get_one = std.meta.declared_use(s, "nds_ipc.fill_$suffix")?
+                    let name = fields[i].name.clone()
+                    let access = std.meta.param(mut b, 2u32 + part.accessor)
+                    lend = quote { $lend && $(put_one)($p0.$name, $access) }
+                    fill = quote { $fill && $(get_one)(mut $p0.$name, $access) }
+                }
+                fns.push(std.meta.ImplFn { name: "lend", overflow: mode, body: quote { $(lent)($lend) } })
+                fns.push(std.meta.ImplFn { name: "fill", overflow: mode, body: quote { $(lent)($fill) } })
+            }
+        },
+        .Enum { variants, .. } => {
+            let arms: Vec<std.meta.MatchArm> = []
+            let tag_fn = std.meta.declared_use(s, "nds_ipc.get_tag")?
+            let bad = std.meta.declared_use(s, "nds_ipc.bad_tag")?
+            let dec = quote { $(bad)($p1)? }
+            for j in 0..variants.len() {
+                let i = variants.len() - 1 - j
+                let v = variants[i]
+                let pat = std.meta.variant_bind_pat(mut b, s.target, v.name, "f_", v.fields)
+                let body = write_all(mut b, s, std.meta.local_ops("f_", v.fields), v.fields, .Some(i), false)?
+                arms.push(std.meta.arm(mut b, pat, body))
+                let tag = std.meta.local(mut b, "tag")
+                let record = read_all(mut b, s, v.fields, .Some(v.name.clone()), false)?
+                dec = quote { if $tag == $i { $record } else { $dec } }
+            }
+            let u = std.meta.u64_ty(mut b)
+            let steps: Vec<std.meta.Step> = [std.meta.Step.Let { name: "tag", ty: u, value: quote { $(tag_fn)($p0, mut $p1)? } }]
+            fns.push(std.meta.ImplFn { name: "encode", overflow: mode, body: quote { match $p0 { ..$arms } } })
+            fns.push(std.meta.ImplFn { name: "decode", overflow: mode, body: std.meta.seq(mut b, steps, dec) })
+        },
+        _ => fail std.meta.Refused { field: "", reason: "nds_ipc.Wire expects a struct or enum" },
+    }
+    std.meta.emit(b, fns)
+}
+

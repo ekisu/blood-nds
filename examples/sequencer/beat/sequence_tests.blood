@@ -2,15 +2,12 @@ namespace beat
 
 test "the ARM7 sequencer runs on a host without the display or a console" {
     provide { nds7.Fake, nds_ipc.Fake } {
-        nds_ipc.FakeControl.swap()
+        let display = score.link().arm9()
         assert sequence(4u32) == 0u8
-        nds_ipc.FakeControl.swap()
-        for i in 1..5u32 { assert nds_ipc.receive<u32>()? == .Some(i) }
+        for i in 1..5u32 { assert display.receive()? == .Some(i) }
         nds7.FakeControl.request_stop()
-        nds_ipc.FakeControl.swap()
         assert sequence(4u32) == 0u8
-        nds_ipc.FakeControl.swap()
-        assert nds_ipc.receive<u32>()? is .None
+        assert display.receive()? is .None
         assert nds7.Timer.start(20u32)
     }
 }

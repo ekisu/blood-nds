@@ -1,0 +1,18 @@
+/// Add one to every sample. 177 records of 352 bytes wrap the ring at every
+/// line, so each field and the array itself get split across its end.
+namespace sender
+
+pub fn main() -> u8 {
+    provide { nds7.Console, nds_ipc.Arm7.Console } {
+        let io = wire.blocks().arm7()
+        let b = wire.Block { id: 0u32, last: false, pcm: [0i16; 160] }
+        while nds7.System.running() {
+            let .Ok(got) = try io.receive_into(mut b) else { return 1u8 }
+            if !got { io.wait(); continue }
+            for i in 0..160u64 { b.pcm[i] += 1i16 }
+            if !io.send(b) { return 2u8 }
+            if b.last { return 0u8 }
+        }
+    }
+    3u8
+}

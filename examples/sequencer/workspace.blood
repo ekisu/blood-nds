@@ -1,4 +1,4 @@
 Workspace {
-    members: ["display", "beat", ".nds/nds", ".nds/nds7", ".nds/nds_ipc", ".nds/assets"]
+    members: ["display", "beat", "score", ".nds/nds", ".nds/nds7", ".nds/nds_ipc", ".nds/assets"]
     toolchain: "0.0.28"
 }

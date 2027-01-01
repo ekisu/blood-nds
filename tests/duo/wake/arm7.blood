@@ -5,19 +5,21 @@ priv extern service Probe {
 }
 
 pub fn main() -> u8 {
-    provide { nds7.Console, nds_ipc.Console, Probe } {
+    provide { nds7.Console, nds_ipc.Arm7.Console, Probe } {
+        let bytes = wire.bytes().arm7()
+        let words = wire.words().arm7()
         nds7.System.ready()
         for used in [4u32, 3u32] {
             for i in 0..used {
                 // No reader progress until ARM9 has tried the pending send.
                 while Probe.permitted() == 0u32 {
                     if !nds7.System.running() { return 1u8 }
-                    nds_ipc.wait()
+                    words.wait()
                 }
-                let .Ok(.Some(n)) = try nds_ipc.receive<u32>() else { return 2u8 }
+                let .Ok(.Some(n)) = try words.receive() else { return 2u8 }
                 if n != i { return 3u8 }
             }
-            let .Ok(.Some(data)) = try nds_ipc.receive<Vec<u8>>() else { return 4u8 }
+            let .Ok(.Some(data)) = try bytes.receive() else { return 4u8 }
             let size = if used == 4u32 { 28u64 } else { 60u64 }
             if data != Vec.filled<u8>(size, 123u8) { return 5u8 }
         }

@@ -1,0 +1,119 @@
+namespace nds_ipc
+
+@derive(Eq, Wire) struct Pcm { data: [i16; 160] }
+@derive(Eq, Wire) struct Block { id: u32, last: bool, time: u64, gap: i64, gain: i16, step: u16, pan: i32, tag: u8, pcm: [i16; 5], raw: [u8; 3], wide: [u32; 2] }
+@derive(Eq, Wire) enum Order { Start { beats: u32, name: str }, Play { block: Block, gain: Option<u8> }, Key([u8; 4]), Stop }
+@derive(Eq, Wire) struct Point { x: i16, tag: [u8; 3] }
+@derive(Eq, Wire) struct Many { wide: [u64; 2], neg: [i32; 3], f: [f32; 2], on: [bool; 4], names: [str; 3], lists: [Vec<u16>; 2], points: [Point; 2], maybe: [Option<u8>; 2], orders: [Order; 2] }
+// The same definition for both, to compare the bytes.
+@derive(Eq, bind.Pack, Wire) enum Same { A { n: u64, s: str, v: Vec<u32> }, B(i32), C }
+@derive(Eq, Wire) enum Chain { End, Next { rest: Chain } }
+
+@derive(Eq) struct Odd { a: u8, b: u8 }
+impl Wire for Odd {
+    fn encode(x: Odd, mut out: buf<u8>) { Wire.encode(x.b, mut out); Wire.encode(x.a, mut out) }
+    fn decode(bytes: [u8], mut r: bind.Reader) -> Odd fails { Malformed } {
+        let b: u8 = Wire.decode(bytes, mut r)?
+        let a: u8 = Wire.decode(bytes, mut r)?
+        Odd { a, b }
+    }
+}
+
+fn bytes<T: Wire>(x: T) -> Vec<u8> {
+    let data: Vec<u8> = []
+    Wire.encode(x, mut data.items)
+    data
+}
+
+fn block() -> Block {
+    Block {
+        id: 300u32, last: true, time: 0xfedcba9876543210u64, gap: -5i64, gain: -300i16, step: 65535u16, pan: -70000i32,
+        tag: 9u8, pcm: [-1i16, 2i16, -32768i16, 32767i16, 0i16], raw: [1u8, 2u8, 3u8], wide: [0xffffffffu32, 7u32],
+    }
+}
+
+fn many() -> Many {
+    Many {
+        wide: [0xffffffffffffffffu64, 1u64], neg: [-1i32, 0i32, 2147483647i32], f: [1.5f32, -0.25f32],
+        on: [true, false, true, true], names: ["a", "", "a name too long to be kept inline"], lists: [[1u16, 900u16], []],
+        points: [Point { x: -5i16, tag: [1u8, 2u8, 3u8] }, Point { x: 7i16, tag: [0u8; 3] }],
+        maybe: [.None, .Some(3u8)], orders: [Order.Stop, Order.Key([9u8; 4])],
+    }
+}
+
+test "arrays, nesting and everything Pack takes survive a round trip" {
+    for o in [Order.Start { beats: 5u32, name: "é" }, Order.Play { block: block(), gain: .Some(3u8) }, Order.Key([1u8, 2u8, 3u8, 4u8]), Order.Stop] {
+        let d = bytes(o)
+        assert from_bytes<Order>(d.clone())? == o
+        d.push(0u8)
+        assert (try from_bytes<Order>(d)) is .Err(_)
+    }
+    assert (try from_bytes<Order>([9u8])) is .Err(_)
+    let d = bytes(many())
+    assert from_bytes<Many>(d.clone())? == many()
+    for n in 0..d.len() { assert (try from_bytes<Many>(d.view_of()[0..n].to_vec())) is .Err(_) }
+    assert bytes(Odd { a: 7u8, b: 9u8 }) == [9u8, 7u8]
+    assert from_bytes<Odd>([9u8, 7u8])? == Odd { a: 7u8, b: 9u8 }
+}
+
+test "without fixed fields the bytes are those of bind.Pack" {
+    for x in [Same.A { n: 0xffffffffffu64, s: "abc", v: [1u32, 900u32] }, Same.B(-7i32), Same.C] {
+        let p: Vec<u8> = []
+        bind.Pack.pack(x, mut p.items)
+        assert bytes(x) == p
+    }
+}
+
+test "a struct of fixed size has one layout through both paths" {
+    provide { Fake } {
+        let nine = link<Block, Pcm>().arm9()
+        let seven = link<Block, Pcm>().arm7()
+        // id, last, time, gap, gain, step, pan, tag, then the three arrays.
+        let size = 4 + 1 + 8 + 8 + 2 + 2 + 4 + 1 + 10 + 3 + 8
+        assert bytes(block()).len() == size
+        // Field by field into the ring, then decoded as a whole.
+        assert nine.send(block()) && seven.receive()? == .Some(block())
+        // Encoded as a whole, then read in place.
+        let d = bytes(block())
+        let into = Block { id: 0u32, last: false, time: 0u64, gap: 0i64, gain: 0i16, step: 0u16, pan: 0i32, tag: 0u8, pcm: [0i16; 5], raw: [0u8; 3], wide: [0u32; 2] }
+        assert !seven.receive_into(mut into)?
+        assert raw(d) && seven.receive_into(mut into)? && into == block()
+        // A bool other than 0 or 1, a short record and a long one.
+        d[4] = 2u8
+        assert raw(d) && (try seven.receive_into(mut into)) is .Err(_)
+        assert raw(d) && (try seven.receive()) is .Err(_)
+        d[4] = 1u8
+        assert raw(d.view_of()[0..size - 1]) && (try seven.receive_into(mut into)) is .Err(_)
+        d.push(0u8)
+        assert raw(d) && (try seven.receive_into(mut into)) is .Err(_)
+        assert seven.receive()? is .None
+
+        let pcm = Pcm { data: [-3i16; 160] }
+        pcm.data[159] = 901i16
+        let heard = Pcm { data: [0i16; 160] }
+        assert bytes(pcm).len() == 320
+        assert seven.send(pcm) && nine.receive_into(mut heard)? && heard == pcm
+    }
+}
+
+test "receive_into also takes messages that vary in size" {
+    provide { Fake } {
+        let order = Order.Stop
+        assert link<Order, ()>().arm9().send(Order.Start { beats: 2u32, name: "x" })
+        assert link<Order, ()>().arm7().receive_into(mut order)?
+        assert order == Order.Start { beats: 2u32, name: "x" }
+        assert !link<Order, ()>().arm7().receive_into(mut order)?
+    }
+}
+
+fn links(n: u64) -> Vec<u8> {
+    let d = Vec.filled<u8>(n, 1u8)
+    d.push(0u8)
+    d
+}
+
+test "recursion stops at 32 records" {
+    assert bytes(from_bytes<Chain>(links(31))?) == links(31)
+    assert (try from_bytes<Chain>(links(32))) is .Err(_)
+    assert (try from_bytes<Chain>(links(2000))) is .Err(_)
+}

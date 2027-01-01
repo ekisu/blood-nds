@@ -1,15 +1,24 @@
-/// One protocol per direction. Pack encodes the chosen variant, not the
-/// name of the type, so both entries import these exact definitions.
+/// Both programs import these links. A link carries no data of its own, so
+/// several can describe the same pair of rings.
 namespace wire
 
-@derive(bind.Pack)
+@derive(nds_ipc.Wire)
 pub enum Request {
     Check { id: u32, data: Vec<u8> },
     Stop,
 }
 
-@derive(bind.Pack)
+@derive(nds_ipc.Wire)
 pub enum Reply {
     Checked { id: u32, data: Vec<u8> },
     Stopped,
 }
+
+@derive(Eq, nds_ipc.Wire)
+pub struct Block { pub id: u32, pub last: bool, pub pcm: [i16; 160] }
+
+pub fn work() -> nds_ipc.Link<Request, Reply> { nds_ipc.link<Request, Reply>() }
+pub fn blocks() -> nds_ipc.Link<Block, Block> { nds_ipc.link<Block, Block>() }
+pub fn words() -> nds_ipc.Link<u32, u32> { nds_ipc.link<u32, u32>() }
+pub fn bytes() -> nds_ipc.Link<Vec<u8>, Vec<u8>> { nds_ipc.link<Vec<u8>, Vec<u8>>() }
+pub fn longs() -> nds_ipc.Link<u64, u64> { nds_ipc.link<u64, u64>() }
