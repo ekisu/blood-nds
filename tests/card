@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+# tests/card: how the DSi's Wi-Fi card starts when it refuses, stops answering or loses an interrupt. The code is
+# DSWifi's with nix/dswifi.patch, on a computer. The card and the time are made up, in tests/card-sim.c, so this
+# says nothing of what a real card does nor of how long it takes.
+#   tests/card [DIR]    DIR has a DSWifi to try instead, already patched
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+wifi=$tmp/wifi
+mkdir -p "$wifi" "$tmp"/stub/nds/{arm7,arm9}
+if [ -n "${1:-}" ]; then
+    cp -r "$1"/{source,include} "$wifi/"
+else
+    cp -r "$BLOOD_NDS_LWIP"/../{source,include} "$wifi/"
+    chmod -R u+w "$wifi"
+    # The part of the patch for lwIP, a submodule, is for tests/tcp.
+    awk '/^diff /{ours = $0 !~ / a\/lwip\//} ours' "$root/nix/dswifi.patch" > "$tmp/wifi.patch"
+    patch -s -d "$wifi" -p1 < "$tmp/wifi.patch"
+fi
+
+# As much of libnds as these files need
+cat > "$tmp/stub/nds.h" <<'END'
+#pragma once
+#include <assert.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+typedef uint8_t u8; typedef uint16_t u16; typedef uint32_t u32; typedef uint64_t u64;
+typedef int8_t s8; typedef int16_t s16; typedef int32_t s32; typedef int64_t s64;
+typedef volatile u32 vu32; typedef volatile u16 vu16; typedef volatile u8 vu8;
+#define BIT(n) (1u << (n))
+#define ALIGN(n) __attribute__((aligned(n)))
+#define CACHE_LINE_SIZE 32
+#define TWL_CODE
+#define TWL_BSS
+#define TWL_DATA
+#define REG_VCOUNT 0
+#define GPIO_WIFI_MODE_TWL 0
+#define SCFG_WL_OFFB 1
+#define I2C_PM 0
+#define TMIO2_REGS_BASE sim_registers
+extern u32 sim_registers[256];
+extern u32 REG_SCFG_WL, REG_IME;
+void irqSetAUX(u32 mask, void (*handler)(void));
+void irqEnableAUX(u32 mask);
+void irqDisableAUX(u32 mask);
+static inline void gpioSetWifiMode(int x) { (void)x; }
+static inline void swiDelay(u32 x) { (void)x; }
+static inline void rtcTransaction(u8 *a, int b, u8 *c, int d) { (void)a; (void)b; (void)c; (void)d; }
+static inline void i2cWriteRegister(int a, int b, int c) { (void)a; (void)b; (void)c; }
+static inline int enterCriticalSection(void) { return 0; }
+static inline void leaveCriticalSection(int x) { (void)x; }
+static inline void libndsCrash(const char *s) { puts(s); __builtin_trap(); }
+END
+: > "$tmp/stub/nds/arm9/cp15_asm.h"
+for name in ndstypes interrupts arm7/clock arm7/serial; do echo '#include <nds.h>' > "$tmp/stub/nds/$name.h"; done
+
+compile() { # OUTPUT FLAGS AND FILES...
+    ${CC:-cc} -std=gnu2x -O1 -w -DARM7 -I"$tmp/stub" -I"$wifi/source" -I"$wifi/include" "${@:2}" -o "$1"
+}
+twl=$wifi/source/arm7/twl
+compile "$tmp/card" "$root/tests/card-sim.c" "$twl"/{card,update,setup}.twl.c
+compile "$tmp/bus" -DBUS "$root/tests/card-sim.c" "$twl/sdio.twl.c"
+failed=0
+"$tmp/card" || failed=1
+# A command that never ends cannot be stopped from inside
+for scene in busy silent endless; do
+    timeout -k 1 20 "$tmp/bus" "$scene" || { echo "FAILED the bus: $scene"; failed=1; }
+done
+exit $failed

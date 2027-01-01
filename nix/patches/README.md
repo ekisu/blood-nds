@@ -42,6 +42,7 @@ and its bundled lwIP. Review each group separately when updating:
 | ARM7 `wfc.c` | Load a saved sixth connection even when its slot index is zero. Ignore empty entries. | `tests/saved` |
 | ARM9 `access_point.c` | Look longer for a stronger access point, retry a quick refusal and back off after repeated drops. Avoid getting stuck on a single bad access point. | `tests/loose`, `tests/join` |
 | ARM7 `wmi.twl.c`, `wpa.twl.c`, [wpa_keys.h](../../sdk/runtime/arm7/wpa_keys.h) | Check WPA2 message lengths, replay counters and message integrity codes before accepting keys. Avoid reinstalling the same key. | `tests/mic`, `tests/keys`, then association and rekey on a DSi |
+| ARM7 `card.twl.c`, `sdio.twl.c`, `update.twl.c` | Bound every wait while the card starts. Start it again when it refuses, at growing intervals, or when it says nothing for 10 s. Stop when the ARM9 turns Wi-Fi off. See [below](#a-card-that-does-not-start). | `tests/card`, then repeated cold and warm starts on a DSi |
 | ARM7 card and queues, `wifi_shared.h`, ARM9 `lwip/` | Buffer bursts, move packets with fewer copies and speed up checksums. The extra memory is budgeted for DSi builds. | Check simultaneous send and receive on a DSi; watch drops, memory use and throughput. |
 | lwIP `tcp.c`, `lwipopts.h`, `sys.c` | Adjust socket and queue limits, the TCP timer and retransmission delays so a short radio outage need not stall a game for seconds. | `tests/tcp all` compares the two clocks under simulated loss and delay. |
 
@@ -57,6 +58,36 @@ default is 2,048. `dswifi.nix` checks the distance between `__sp_irq_user`
 and `__sp_svc` in the linked ELF. This verifies the reservation. Measure
 peak use on hardware before reducing it. The BIOS System stack is a
 [separate investigation](https://github.com/ekisu/blood-nds/issues/14).
+
+### A card that does not start
+
+Upstream waits for the card in loops without an end and starts it only once.
+A card that stopped answering froze the ARM7, and with it input and sound.
+One that refused, or started and then said nothing, left the Wi-Fi off with
+no way for the program to try again.
+
+`Wifi_TWL_Update` starts the card with interrupts off, so each wait has a
+limit:
+
+- `wifi_sdio_waits` allows three commands without an answer in one start.
+  After them every command fails at once. Outside a start the count is off,
+  but a single command still has its own limit.
+- The loops for voltage, function enable, mailbox words and firmware count
+  their tries. The limits are counts, not times: measure them on hardware
+  before lowering them.
+- A start that failed is repeated after 0.5 s, then 1, 2, 4, 8 and every
+  16 s, because each one can hold the ARM7 for some seconds. A card that
+  started but is not ready is asked directly after 2 s and started again
+  after 10 s.
+- A start clears the lookahead of the previous one, which would describe a
+  packet that no longer exists.
+
+One interrupt reads at most 64 packets. The next frame reads what is left, in
+any mode, since the card may not interrupt again for it. A card that goes silent
+after it was ready is not started again.
+
+[tests/card](../../tests/card) runs this code with a made-up card. Real
+timings and the reason a card goes silent need a DSi.
 
 ## Other changes in the build
 
