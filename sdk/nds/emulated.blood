@@ -13,7 +13,8 @@ pub service nds.Console.EmulatedControl {
     /// Keep these keys and the stylus down from the next frame on, until the next `hold`.
     /// `pressed` is ignored: the console works it out.
     fn hold(input: Input);
-    /// Show what was drawn and read one point of the screen.
+    /// Show what was drawn and read one point of the screen. Reading other points right after it takes
+    /// no more frames; reading the same one again does, so a loop can wait for a color.
     fn pixel(screen: Screen, x: u32, y: u32) -> Color;
 }
 

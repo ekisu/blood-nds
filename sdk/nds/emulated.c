@@ -46,7 +46,11 @@ static void send_calls(void) {
         if (waited > 3600) give_up("the console has been busy with one call for a minute");
     }
 }
+// Counts the calls. Until the next one the screens stand still, so reading another point needs no frames.
+static uint64_t turn, picture; // picture: the turn whose screens are settled, 0 is none
+static bool seen[2][192][256]; // the points read from it: the same one again waits for a new picture
 static void begin(uint32_t call) {
+    turn++;
     if (words > CALL_WORDS / 2) send_calls();
     queue[words++] = call;
 }
@@ -79,6 +83,26 @@ static uint64_t finish_filled(void *list, size_t count, size_t each) {
 static uint32_t room_for(size_t count, size_t each) { return count * each > sizeof calls->out ? sizeof calls->out / each : count; }
 
 #include "calls.inc" // generated from nds.Shim by tools/build/calls.blood
+
+uint32_t nds_emu_pixel(uint32_t screen, uint32_t x, uint32_t y) {
+    bool inside = screen < 2 && x < 256 && y < 192;
+    lock_console();
+    bool still = inside && picture && picture == turn && !seen[screen][y][x];
+    uint32_t color = still ? color_at(screen, x, y) : 0;
+    if (still) seen[screen][y][x] = true;
+    uint64_t before = turn;
+    unlock_console();
+    if (still) return color;
+    color = send_nds_emu_pixel(screen, x, y);
+    lock_console();
+    if (inside && turn == before + 1) { // no other thread has called since
+        picture = turn;
+        memset(seen, 0, sizeof seen);
+        seen[screen][y][x] = true;
+    }
+    unlock_console();
+    return color;
+}
 
 // They came back with the last frame.
 uint32_t nds_pressed(void) {
@@ -123,7 +147,7 @@ uint32_t nds_emu_on(void) {
     if (!(folder = mkdtemp(temporary))) give_up("no temporary folder");
     const char *problem = console_on(path, rom_path);
     if (problem) { box = NULL; remove_folder(folder); give_up(problem); }
-    words = 0;
+    words = picture = 0;
     for (int i = 0; i < 600 && !box->calls; i++) run_frame();
     if (!box->calls) give_up("the console ROM did not start");
     calls = (CallBox *)(memory + (box->calls & 0x3FFFFF));

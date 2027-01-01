@@ -24,6 +24,7 @@ my $tool = abs_path($ARGV[0] // dirname(abs_path($0)) . '/../build/blood-nds');
 my $tmp = tempdir(CLEANUP => 1);
 $ENV{XDG_STATE_HOME} = "$tmp/state";
 $ENV{BLOOD_CACHE_DIR} = "$tmp/cache";
+$ENV{BLOOD_NDS_LAB_NO_RESTART} = 1;
 my $memory = "$tmp/state/blood-nds/lab";
 sub put { my ($path, $text) = @_; open my $f, '>', $path or die "$path: $!"; print $f $text; close $f }
 sub get { my ($path) = @_; open my $f, '<', $path or return ''; local $/; <$f> // '' }

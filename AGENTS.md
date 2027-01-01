@@ -38,7 +38,7 @@ blood test --offline
 blood build blood_nds.main --offline --release -o build/blood-nds
 (cd sdk/nds && blood test)
 (cd examples/breakout && ../../build/blood-nds check)
-tests/run
+tests/run quick # while working; tests/run for every part, tests/run list for their names
 ```
 
-`tests/run` exercises the checkout. `nix build` also checks that the installed CLI can create and sync a game. Distinguish host, emulator and real hardware results when reporting tests.
+`tests/run` exercises the checkout. Parts run at the same time, so two must not build in the same folder, and `.github/workflows/tests.yml` names each of them. `nix build` also checks that the installed CLI can create and sync a game. Distinguish host, emulator and real hardware results when reporting tests.

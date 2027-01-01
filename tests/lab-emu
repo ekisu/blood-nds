@@ -27,6 +27,8 @@ ioctl($raw, 0x8914, $up) or die "lo: $!\n"; # SIOCSIFFLAGS, up and running
 
 $| = 1;
 $SIG{PIPE} = 'IGNORE';
+# The network does not run faster with the console, which must still wait long enough for this computer.
+$ENV{NDS_EMU_PACE} //= 4;
 my $mb = $ARGV[0] // 3;
 my $root = abs_path(dirname(abs_path($0)) . '/..');
 my $tmp = tempdir(CLEANUP => 1);
