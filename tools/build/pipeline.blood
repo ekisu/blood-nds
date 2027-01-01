@@ -26,12 +26,6 @@ pub fn build(home: str, project: Project, mode: Mode) -> str
     sync(home, project)?
     let tls = tls_bundle(home, project)?
     if c.dsi && c.arm7 is .Stock { need_wifi("dsi = true")? }
-    if c.dsi && c.arm7 is .External { .. } {
-        let wifi = wifi_path(true)
-        if wifi == "" || !nds_host.is_file("$wifi/lib/libdswifi9.a") || !nds_host.is_file("$wifi/include/dswifi9.h") {
-            fail nds_host.error("arm7_elf needs matching DSWifi headers and libdswifi9.a in BLOOD_NDS_WIFI")
-        }
-    }
     if c.arm7 is .Blood { entry, .. } {
         need_wifi_pair(c.dsi)?
         nds_host.say("blood  $entry (ARM7)")?

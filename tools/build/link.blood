@@ -62,16 +62,7 @@ fn link_plan(home: str, dir: str, target: Target) -> Link
     // The DSi ARM7 and its larger Wi-Fi library must always come from the same build.
     let wifi = wifi_path(dsi)
     let arm7_image = if dsi { "$wifi/arm7.elf" } else { "$sdk/sys/arm7/main_core/arm7_dswifi_maxmod.elf" }
-    if target is .Game { arm7, .. } {
-        match arm7 {
-            .Stock => {},
-            .Blood { .. } => arm7_image = "arm7/arm7.elf",
-            .External { path } => {
-                arm7_image = "../$path"
-                if !nds_host.is_file("$dir/$arm7_image") { fail nds_host.error("missing arm7_elf: $path") }
-            },
-        }
-    }
+    if target is .Game { arm7: .Blood { .. }, .. } { arm7_image = "arm7/arm7.elf" }
     let platform = if dsi { "dsi_arm9" } else { "ds_arm9" }
     let specs = "$sdk/sys/crts/$platform.specs"
     let inputs = sources(home, dir, target)?

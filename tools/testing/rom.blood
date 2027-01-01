@@ -78,10 +78,6 @@ pub fn rom(home: str, p: nds_build.Project, only: Option<str>)
     }
     let game = p.clone()
     game.root = dir.clone()
-    if p.config.arm7 is .External { path } {
-        // The packaged ELF is an input in the original game, outside build/rom[-k].
-        game.config.arm7 = .External { path: "../../$path" }
-    }
     let image = nds_build.build(home, game, .Tests)?
     let results = run_tests(root, Run { emu, rom: "$out/$image", out, tests }, kept)?
     if before is .Some(record) { record_passes(home, p, dir, record, plans, results.passed)? }

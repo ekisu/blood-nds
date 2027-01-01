@@ -234,16 +234,3 @@ DSi builds need **both** archives from the same DSWifi build. The kit supplies
 them under `BLOOD_NDS_WIFI/lib/`. Projects with their own DSWifi must provide
 matching headers, `libdswifi7.a` without `main`, and `libdswifi9.a`. The usual
 prelinked `arm7.elf` remains the choice for games without an ARM7 entry.
-
-An advanced port can replace that prelinked image entirely:
-
-```toml
-entry = "game.main"
-arm7_elf = "port/core.elf"
-arm7_mode = "compatible"
-```
-
-This is an explicit promise to implement the stock services, including the
-matching DSWifi ABI. The kit cannot verify handlers in an external ELF.
-It supplies neither the Blood ARM7 startup nor the transport in this mode.
-Use `arm7_entry` with custom startup to retain those facilities.

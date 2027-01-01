@@ -83,7 +83,6 @@ fn common(home: str, p: nds_build.Project, target: Target) -> str
         let wifi = if p.config.dsi { nds_host.env("BLOOD_NDS_WIFI") } else { "${nds_host.env("BLOCKSDS")}/libs/dswifi" }
         files(mut hash, wifi, ["lib/libdswifi7.a", "lib/libdswifi9.a", "include"])?
     }
-    if p.config.arm7 is .External { path } { files(mut hash, root, [path.clone()])? }
     let emulator = if std.os.windows() { "bin/nds-emu.exe" } else { "bin/nds-emu" }
     files(mut hash, nds_host.env("BLOOD_NDS_EMU"), [emulator, "lib/melondsds_libretro.so"])?
     let compiler = std.sys.which("blood", .BinaryOnly) ?? fail nds_host.error("cannot find blood")

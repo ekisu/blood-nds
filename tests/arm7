@@ -173,15 +173,3 @@ grep -Fxq 'ARM7 ended' build/emu/out.log
 sed -i '/System.ready()/d' rec/main.blood
 if "$tool" emu run 8; then echo "accepted a missing ready" >&2; exit 1; fi
 grep -Fxq 'ARM7 ended' build/emu/out.log
-
-# Choosing the very same SDK-provided ARM7 explicitly must leave the ROM alone.
-mkdir "$tmp/stock"
-cd "$tmp/stock"
-cp -R "$root/examples/stopwatch/." .
-"$tool" clean
-"$tool" build
-cp build/stopwatch.nds original.nds
-cp "$BLOCKSDS/sys/arm7/main_core/arm7_dswifi_maxmod.elf" port.elf
-printf "\narm7_elf = 'port.elf'\narm7_mode = 'compatible'\n" >> nds.toml
-"$tool" build
-cmp original.nds build/stopwatch.nds

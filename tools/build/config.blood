@@ -1,12 +1,10 @@
 /// A game's nds.toml, independent of the machine that will build it.
 namespace nds_build
 
-/// A Blood entry shares the kit's startup. A replacement ELF must already
-/// implement the services of the corresponding BlocksDS core.
+/// Opt in to an independent Blood entry or use the prebuilt core.
 pub enum Arm7 {
     Stock,
     Blood { entry: str, custom: bool, wraps: Vec<str> },
-    External { path: str },
 }
 
 priv fn symbol(name: str) -> bool {
@@ -22,18 +20,9 @@ priv fn arm7_config(doc: toml.Value) -> Arm7 fails { nds_host.Error } {
     let mode = text(doc, "arm7_mode", "managed")?
     if doc.get("arm7_entry") is .None {
         if doc.get("arm7_wrap") is .Some(_) { fail nds_host.error("nds.toml: arm7_wrap needs arm7_entry") }
-        if doc.get("arm7_elf") is .Some(_) {
-            let path = text(doc, "arm7_elf", "")?
-            if mode != "compatible" || !path.ends_with(".elf") || path.starts_with("/") || path.contains("..")
-                || path.contains("\\") || path.contains(":") {
-                fail nds_host.error("nds.toml: arm7_elf needs a project-relative .elf and arm7_mode = \"compatible\" (all stock services)")
-            }
-            return .External { path }
-        }
-        if doc.get("arm7_mode") is .Some(_) { fail nds_host.error("nds.toml: arm7_mode needs arm7_entry or arm7_elf") }
+        if doc.get("arm7_mode") is .Some(_) { fail nds_host.error("nds.toml: arm7_mode needs arm7_entry") }
         return .Stock
     }
-    if doc.get("arm7_elf") is .Some(_) { fail nds_host.error("nds.toml: choose arm7_entry or arm7_elf") }
     if mode != "managed" && mode != "custom" {
         fail nds_host.error("nds.toml: arm7_mode is \"managed\" or \"custom\" with arm7_entry")
     }
