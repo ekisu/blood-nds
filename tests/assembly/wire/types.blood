@@ -1,0 +1,4 @@
+/// What the ARM7 sends: two numbers from its assembly.
+namespace wire
+
+pub fn words() -> nds_ipc.Link<(), u32> { nds_ipc.link<(), u32>() }

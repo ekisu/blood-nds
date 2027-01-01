@@ -1,5 +1,10 @@
-/// Share compiled C across games. Warnings and files with .incbin are never cached.
+/// Share compiled C across games. Warnings, assembly and C that brings in other files
+/// with .include or .incbin are never cached.
 namespace nds_build
+
+/// The sources of c/ and c7/. The preprocessor reads .S first, and .s goes straight to the assembler.
+fn is_native(name: str) -> bool { !name.starts_with(".") && (name.ends_with(".c") || is_assembly(name)) }
+fn is_assembly(name: str) -> bool { name.ends_with(".s") || name.ends_with(".S") }
 
 struct Unit {
     source: str,
@@ -11,6 +16,8 @@ priv fn gcc(plan: Link, unit: Unit, preprocess: bool) -> std.sys.Command {
     let cmd = nds_host.command(plan.dir, "${plan.prefix}gcc", plan.flags)
     cmd.stdout = .Null
     cmd.stderr = .Capture
+    // .include and .incbin search here, unlike #include, which starts beside the source.
+    if is_assembly(unit.source) && (try unit.source.rsplit_once("/")) is .Ok(path) { cmd.args.push("-I${path.before}") }
     if preprocess { cmd.args.append_cloned(["-E", "-P", unit.source.clone(), "-o", "${unit.object}.i"]) }
     else { cmd.args.append_cloned(["-c", unit.source.clone(), "-o", unit.object.clone()]) }
     cmd
@@ -30,8 +37,22 @@ priv fn compile_all(plan: Link, units: Vec<Unit>, preprocess: bool) -> Vec<std.s
     outputs
 }
 
+/// The assembler reads these files after the preprocessor is done, and takes their names in any case.
+priv fn reads_files(source: [u8]) -> bool {
+    for name in ["incbin", ".include"] {
+        let want: [u8] = name
+        if source.len < want.len { continue }
+        for at in 0..source.len - want.len + 1 {
+            let same = 0u64
+            while same < want.len && std.text.ascii_lower(source[at + same]) == want[same] { same += 1 }
+            if same == want.len { return true }
+        }
+    }
+    false
+}
+
 fn object_key(compiler: str, flags: Vec<str>, source: [u8]) -> str {
-    if std.bytes.find(source, 0, source.len, b"incbin") < source.len { return "" }
+    if reads_files(source) { return "" }
     let hash = std.crypto.Sha256.new()
     hash.update(compiler)
     for arg in flags { hash.update(b"\0"); hash.update(arg) }
@@ -52,9 +73,15 @@ priv fn missing(plan: Link, dir: str, units: Vec<Unit>) -> Vec<Unit>
     needs { std.sys.Process, std.sys.Stdio, std.sys.Fs } fails { nds_host.Error, std.sys.IoError } {
     let version = nds_host.capture(nds_host.command(plan.dir, "${plan.prefix}gcc", ["--version"]))?
     let compiler = "$version${nds_host.read_text(plan.specs)?}"
-    let _ = compile_all(plan, units, true)?
+    // A macro can spell .incbin in pieces, so there is no telling what assembly reads. It is quick to assemble.
     let todo: Vec<Unit> = []
+    let known: Vec<Unit> = []
     for unit in units {
+        let same = Unit { source: unit.source.clone(), object: unit.object.clone(), cached: "" }
+        if is_assembly(unit.source) { todo.push(move same) } else { known.push(move same) }
+    }
+    let _ = compile_all(plan, known, true)?
+    for unit in known {
         let output = "${plan.dir}/${unit.object}"
         let source = std.sys.Fs.read("$output.i")?
         std.sys.Fs.remove("$output.i")?
@@ -75,7 +102,7 @@ fn objects(plan: Link) -> Vec<str>
     let inputs: Vec<str> = []
     let units: Vec<Unit> = []
     for file in plan.inputs {
-        if !file.ends_with(".c") { inputs.push(file.clone()); continue }
+        if !file.ends_with(".c") && !is_assembly(file) { inputs.push(file.clone()); continue }
         let object = "objects/${units.len() + 1}.o"
         inputs.push(object.clone())
         units.push(Unit { source: file.clone(), object, cached: "" })

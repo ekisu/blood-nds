@@ -1,0 +1,23 @@
+/// Numbers that come from assembly in c/ and c7/. tests/native changes them and looks at the log.
+namespace game
+
+pub extern service Native {
+    fn plain() -> u32 = "plain";
+    fn shared() -> u32 = "shared";
+    fn table() -> u32 = "table";
+    fn bytes() -> u32 = "bytes";
+    fn inlined() -> u32 = "inlined";
+}
+
+pub fn main() -> u8 {
+    provide { nds.Console, nds_ipc.Arm9.Console, Native } {
+        let io = wire.words().arm9()
+        let other: Vec<u32> = []
+        while other.len() < 2 {
+            let .Ok(next) = try io.receive() else { return 1u8 }
+            if next is .Some(n) { other.push(n) } else { io.wait() }
+        }
+        nds.Log.line("assembly: ${Native.plain()} ${Native.shared()} ${Native.table()} ${Native.bytes()} ${Native.inlined()}, ARM7 ${other[0]} ${other[1]}")
+    }
+    0u8
+}

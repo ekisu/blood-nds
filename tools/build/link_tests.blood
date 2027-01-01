@@ -13,6 +13,9 @@ test "a DSi pairs its rebuilt Wi-Fi library with the matching ARM7" {
     provide { std.sys.MemFs, std.sys.Env.Test } {
         std.sys.Env.Test.set("BLOCKSDS", "/sdk")
         std.sys.Env.Test.set("BLOOD_NDS_WIFI", "/wifi")
+        // The game's own c/, with what is not a source
+        std.sys.Fs.make_dir_all("/c/folder.S")?
+        for name in ["one.c", "two.s", "three.S", "table.inc", ".four.S"] { std.sys.Fs.write_atomic("/c/$name", "")? }
         std.sys.Fs.make_dir_all("/out/gen")?
         std.sys.Fs.write_atomic("/out/gen/config.h", "#define NDS_PLAY\n")?
         std.sys.Fs.write_atomic("/out/gen/banner.txt", "Title;Author")?
@@ -20,6 +23,10 @@ test "a DSi pairs its rebuilt Wi-Fi library with the matching ARM7" {
         assert dsi.specs.ends_with("dsi_arm9.specs")
         assert dsi.libraries[1] == "-L/wifi/lib" && dsi.pack.args[5] == "/wifi/arm7.elf"
         assert dsi.inputs[10] == "/kit/sdk/runtime/arm9/play.c" && dsi.pack.args[8] == "Title;Author"
+        let own: Vec<str> = []
+        for file in dsi.inputs { if file.starts_with("../c/") { own.push(file.clone()) } }
+        own.sort()
+        assert own == ["../c/one.c", "../c/three.S", "../c/two.s"]
         let ds = link_plan("/kit", "/out", .Console { tls: "" })?
         assert ds.libraries[1] == "-L/sdk/libs/dswifi/lib"
         assert ds.pack.args[5] == "/sdk/sys/arm7/main_core/arm7_dswifi_maxmod.elf"
@@ -94,4 +101,16 @@ test "check the intervals in the final ARM7 image including the DSi IRQ stack" {
     assert (try check_arm7(ds.replace("1808", "1176"), false, false)) is .Err(_)
     check_arm7(ds.replace("1808", "1176"), false, true)?
     check_arm7(ds.replace("12048", "18192"), true, false)?
+}
+
+test "C that the assembler completes from other files is not kept" {
+    for source in ["asm(\".include \\\"t.s\\\"\")", "asm(\".INCLUDE \\\"t.s\\\"\")", "asm(\".IncBin \\\"t\\\"\")"] {
+        assert object_key("cc", [], source) == ""
+    }
+    for source in ["", "included", "x.inc", "incbi"] { assert object_key("cc", [], source).len == 64 }
+}
+
+test "sources are C and assembly" {
+    for name in ["a.c", "a.s", "a.S", "a.b.S"] { assert is_native(name) }
+    for name in [".a.S", "a.h", "a.inc", "a.o", "a.cs", "as", "S"] { assert !is_native(name) }
 }

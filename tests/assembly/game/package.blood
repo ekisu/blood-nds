@@ -1,0 +1,12 @@
+Package {
+    name: "game"
+    entry: "game.main"
+    caps: []
+    ffi: Ffi { symbols: ["plain", "shared", "table", "bytes", "inlined"] }
+    deps: [
+        Dep { name: "wire", caps: [], allow_ffi: true }
+        Dep { name: "nds", caps: [], allow_ffi: true }
+        Dep { name: "nds_ipc", caps: [], allow_ffi: true }
+        Dep { name: "assets", caps: [], allow_ffi: true }
+    ]
+}

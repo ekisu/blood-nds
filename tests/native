@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# Assembly in c/ and c7/: both kinds, what they include, and that a build, a test and the object cache see every change.
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+tool=$root/build/blood-nds
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+export XDG_CACHE_HOME=$tmp/cache
+cp -R "$root/tests/assembly" "$tmp/game"; cd "$tmp/game"
+rm -rf build .nds
+
+# WHAT THE ARM9 FILES GIVE, AND THE ARM7 ONES
+says() {
+  "$tool" emu run 8 > said 2>&1 || { cat said >&2; exit 1; }
+  grep -Fxq "assembly: $1, ARM7 $2" build/emu/out.log || { echo "expected $1 and $2" >&2; cat build/emu/out.log >&2; exit 1; }
+}
+says "11 22 33 44 55" "66 77"
+# The ARM code that fast.blood knows by name moves to fast memory, also from assembly.
+"$WONDERFUL_TOOLCHAIN/toolchain/gcc-arm-none-eabi/bin/arm-none-eabi-nm" build/game.elf | grep -Eiq '^01ff[0-9a-f]{4} T table$' ||
+  { echo "assembly was not moved to fast memory" >&2; exit 1; }
+# Each file that another one brings in, with everything else the same.
+sed -i 's/22/23/' c/shared.h; says "11 23 33 44 55" "66 77"     # .S, #include
+sed -i 's/33/34/' c/table.inc; says "11 23 34 44 55" "66 77"    # .S, a .include made by a macro
+printf '\055' > c/value.bin; says "11 23 34 45 55" "66 77"      # .s, .incbin
+sed -i 's/55/56/' c/inline.inc; says "11 23 34 45 56" "66 77"   # C with .INCLUDE
+sed -i 's/77/78/' c7/table.inc; says "11 23 34 45 56" "66 78"   # ARM7
+sed -i 's/#11/#12/' c/plain.s; says "12 23 34 45 56" "66 78"
+# Back to what an earlier build had.
+sed -i 's/56/55/' c/inline.inc; says "12 23 34 45 55" "66 78"
+
+# The results of tests in a ROM stay while nothing changes, and not when an included file does.
+printf 'namespace game\ntest "a sum" { assert 1u32 + 1u32 == 2u32 }\n' > game/rom_tests.blood
+"$tool" test --rom
+"$tool" test --rom | grep -q 'in a ROM: all before'
+sed -i 's/34/35/' c/table.inc
+"$tool" test --rom > said 2>&1 || { cat said >&2; exit 1; }
+if grep -q before said; then echo "kept a result of other assembly" >&2; cat said >&2; exit 1; fi
+sed -i 's/35/34/' c/table.inc
+# A mistake is shown with its file and stops the build.
+echo ' not_an_instruction r0' > c/wrong.s
+if "$tool" build > said 2>&1; then echo "accepted wrong assembly" >&2; exit 1; fi
+grep -q 'c/wrong.s:1:.*not_an_instruction' said || { cat said >&2; exit 1; }
+rm c/wrong.s
+
+# The same on a DSi, where the ARM7 and the C library are others.
+echo 'dsi = true' >> nds.toml
+says "12 23 34 45 55" "66 78"
+echo "ok     assembly in c/ and c7/"

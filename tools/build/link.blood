@@ -41,7 +41,7 @@ priv fn sources(home: str, dir: str, target: Target) -> Vec<str>
     if nds_host.is_dir("$dir/../c") {
         for entry in std.sys.Fs.list("$dir/../c")? {
             let file = "../c/${entry.name}"
-            if entry.name.ends_with(".c") && !entry.name.starts_with(".") && nds_host.is_file("$dir/$file") {
+            if is_native(entry.name) && nds_host.is_file("$dir/$file") {
                 files.push(file)
             }
         }
