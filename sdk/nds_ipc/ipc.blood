@@ -27,8 +27,9 @@ pub fn write(data: [u8]) -> bool needs { Port } { Port.send_block(data) != 0u32 
 /// Zero means empty or too little room; a short read never consumes a block.
 pub fn read(mut into: [u8]) -> u32 needs { Port } { Port.read(mut into) }
 
-/// On ARM9, inspect the ARM7 application's result. Drain any queued data
-/// before leaving. The ARM7 services still run after the application ends.
+/// On ARM9, check the result first, then drain the queues. A queue that was
+/// empty before the result became visible may now contain one last item.
+/// The ARM7 services still run after the application ends.
 pub fn result() -> Option<u8> needs { Port } {
     let value = Port.result()
     if value == 0u32 { return .None }

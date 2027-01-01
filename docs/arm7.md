@@ -154,6 +154,9 @@ queue, checks a short read and drains the data after the ARM7 entry returns.
 * `nds_ipc.Port.wait()` yields until a FIFO interrupt or VBlank. Check the
   queue or result again on wake. Apply a deadline to your own requests; the
   runtime cannot tell how long a job should take.
+* On ARM9, read `nds_ipc.result()` **before** checking the queues. Once it
+  returns `.Some(code)`, drain any remaining words and blocks. An empty queue
+  observed earlier could have received a final item just before ARM7 returned.
 
 ARM9 owns a 2,784-byte allocation in main RAM for the entire run (32 bytes
 for the service-only ARM9). It flushes the area before passing its address via
