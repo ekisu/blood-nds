@@ -413,9 +413,6 @@ pub layer HardwareCamera: Camera needs { Shim } {
     fn close() { Shim.camera_close() }
 }
 
-priv fn dotted(a: u32) -> str {
-    if a == 0u32 { "" } else { "${a >> 24u32}.${(a >> 16u32) & 255u32}.${(a >> 8u32) & 255u32}.${a & 255u32}" }
-}
 priv fn network_problem() -> str needs { Shim } {
     let room: [u8; 96] = [0u8; 96]
     let n = Shim.net_problem(mut room).to_u64()
@@ -429,18 +426,12 @@ priv fn wifi_ipv4(pair: u64) -> Option<WifiIpv4> {
     .Some(WifiIpv4 { address, mask })
 }
 
-priv fn wifi_address(config: Option<WifiIpv4>) -> str {
-    let .Some(v4) = config else { return "" }
-    dotted(v4.address.addr)
-}
-
 pub layer HardwareWifi: Wifi needs { Shim } {
     fn connect(seconds: u32) -> bool { Shim.net_connect(seconds) != 0u32 }
     fn join(seconds: u32) { Shim.net_join(seconds) }
     fn joining() -> bool { Shim.net_joining() != 0u32 }
     fn online() -> bool { Shim.net_online() != 0u32 }
     fn leave() { Shim.net_leave() }
-    fn address() -> str { wifi_address(wifi_ipv4(Shim.net_ipv4())) }
     fn ipv4() -> Option<WifiIpv4> { wifi_ipv4(Shim.net_ipv4()) }
 }
 
