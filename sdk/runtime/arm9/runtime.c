@@ -96,9 +96,27 @@ void nds_log(const u8 *text, u32 len) {
 }
 
 #ifdef NDS_LAB
+#define LAB_APP "sdmc:/lab/lab.nds"
 static void lab_leave(void) {
-    unlaunch_boot("sdmc:/lab/lab.nds");
+    unlaunch_boot(LAB_APP);
     while (1) swiWaitForVBlank();
+}
+
+// The processor refused an instruction or an address. libnds would show its registers and wait with interrupts
+// off, where lab_vblank cannot help. The program may have spoiled anything, and the card may be in the middle of
+// something, so the request is ready from the start and nothing goes to the log.
+static u8 lab_request[0x400] __attribute__((aligned(32)));
+static void lab_exception(void) {
+#ifdef NDS_EMU
+    nocashMessage("nds> crash: processor exception\n");
+    box->state = EMU_CRASHED;
+#endif
+    unlaunch_write_and_reset(lab_request);
+}
+static void lab_catch_exceptions(void) {
+    if (!isDSiMode()) return; // keeps the screen of libnds
+    unlaunch_request(lab_request, LAB_APP);
+    setExceptionHandler(lab_exception);
 }
 #ifdef NDS_PLAY
 _Noreturn void play_leave(void) { lab_leave(); __builtin_unreachable(); }
@@ -417,6 +435,9 @@ static int run_program(int argc, char **argv) { return blood_main(argc, argv, NU
 int main(int argc, char **argv) {
     bool stack_ours = take_stack(); // before anything uses malloc
     defaultExceptionHandler();
+#ifdef NDS_LAB
+    lab_catch_exceptions();
+#endif
     if (isDSiMode()) setCpuClock(NDS_DSI); // loaders leave it either way
     video_init();
     soundEnable();

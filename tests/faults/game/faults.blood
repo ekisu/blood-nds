@@ -1,0 +1,16 @@
+/// A processor exception, which the ROM of a lab must not wait in: A makes one kind and B the other.
+namespace faults
+
+pub extern service Faults { fn make(kind: u32) = "faults_make"; }
+
+pub fn main() -> u8 {
+    provide { nds.Console, Faults } {
+        nds.Log.line("ready")
+        while true {
+            let input = nds.Frame.next()
+            if input.presses(.A) { Faults.make(0u32) }
+            if input.presses(.B) { Faults.make(1u32) }
+        }
+    }
+    0u8
+}

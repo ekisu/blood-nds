@@ -1,0 +1,5 @@
+name = "faults"
+title = "Blood faults"
+entry = "faults.main"
+heap_kb = 1024
+dsi = true

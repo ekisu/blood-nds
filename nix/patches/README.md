@@ -62,8 +62,11 @@ peak use on hardware before reducing it. The BIOS System stack is a
 
 - [melondsds.patch](../melondsds.patch) lets melonDS DS start DSi homebrew
   with built-in BIOS images, generated firmware and no NAND dump. It leaves
-  titles requiring NAND installation on the original path. Check `tests/lab-emu`
-  with built-in system files when updating the libretro core.
+  titles requiring NAND installation on the original path. It also makes the
+  ARM9 open BIOS call the debug exception vector, as the console's does and
+  libnds expects. Check `tests/lab-emu` and `tests/faults` with built-in
+  system files when updating the libretro core. The JIT ignores memory
+  protection; `NDS_EMU_JIT=0` selects the interpreter, which checks it.
 - [wifi.h](../../sdk/runtime/arm9/wifi.h) wraps `wifi_lwip_init` and
   `sys_mark_tcpip_thread` so the TCP/IP thread waits for network setup.
   Revisit when upstream changes initialization order or locking.

@@ -3,7 +3,7 @@ use them for homebrew when its system files are the built-in ones.
 
 --- a/src/libretro/config/console.cpp	2026-12-25 00:53:34.485887199 -0300
 +++ b/src/libretro/config/console.cpp	2026-12-25 00:53:34.523889736 -0300
-@@ -487,6 +487,25 @@
+@@ -487,6 +487,38 @@
      using namespace MelonDsDs::config::system;
      using namespace MelonDsDs::config::firmware;
  
@@ -18,6 +18,19 @@ use them for homebrew when its system files are the built-in ones.
 +            dsiargs.args.ARM7BIOS = make_unique<melonDS::ARM7BIOSImage>(melonDS::FreeBIOSGetNtrArm7());
 +            dsiargs.args.ARM9iBIOS = make_unique<melonDS::DSiBIOSImage>(melonDS::FreeBIOSGetTwlArm9());
 +            dsiargs.args.ARM7iBIOS = make_unique<melonDS::DSiBIOSImage>(melonDS::FreeBIOSGetTwlArm7());
++            // The open BIOS stops at an exception. The console's calls the debug vector that libnds sets: save r12,
++            // lr, SPSR and the CP15 control below 0x02FFFD9C, turn the protection unit off and call what is there.
++            // From the layout that libnds reads (enterException), not compared with the console's own code.
++            static constexpr uint32_t debug[] = {
++                0xE59FD028, 0xE92D5000, 0xE14FE000, 0xEE11CF10, 0xE92D5000, 0xE3CCC001, 0xEE01CF10,
++                0xE59FC00C, 0xE59CC000, 0xE35C0000, 0x112FFF3C, 0xEAFFFFFE, 0x02FFFD9C,
++            };
++            melonDS::u8* bios = dsiargs.args.ARM9iBIOS->data();
++            memcpy(bios + 0x20, debug, sizeof(debug)); // the empty place of the logo
++            for (uint32_t at : {0x04u, 0x0Cu, 0x10u}) { // undefined instruction, prefetch and data abort
++                uint32_t jump = 0xEA000000u | (((0x20u - at - 8u) >> 2) & 0xFFFFFFu);
++                memcpy(bios + at, &jump, sizeof(jump));
++            }
 +            dsiargs.args.Firmware = std::move(firmware);
 +            dsiargs.args.DSiSDCard = LoadDSiSDCardImage(config);
 +            dsiargs.ndsCart = std::move(cart);

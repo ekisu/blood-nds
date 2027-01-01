@@ -1,0 +1,10 @@
+Package {
+    name: "faults"
+    entry: "faults.main"
+    caps: []
+    ffi: Ffi { symbols: ["faults_make"] }
+    deps: [
+        Dep { name: "nds", caps: [], allow_ffi: true }
+        Dep { name: "assets", caps: [], allow_ffi: true }
+    ]
+}
