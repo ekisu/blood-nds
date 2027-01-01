@@ -1,0 +1,10 @@
+Package {
+    name: "burst"
+    entry: "burst.main"
+    caps: [.Net]
+    ffi: Ffi { symbols: ["burst_in_use", "burst_rest"] }
+    deps: [
+        Dep { name: "nds", caps: [], allow_ffi: true }
+        Dep { name: "assets", caps: [], allow_ffi: true }
+    ]
+}

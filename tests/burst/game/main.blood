@@ -1,0 +1,69 @@
+/// Bursts of datagrams that a busy game leaves in the socket for a while. tests/udp answers them from the computer.
+/// The log has a line for each burst; the script says which are right.
+namespace burst
+
+pub extern service Native {
+    /// What malloc has given out, lwIP's packets included.
+    fn in_use() -> u32 = "burst_in_use";
+    /// Runs the other threads, as a game does between frames, and reads nothing.
+    fn rest(frames: u32) = "burst_rest";
+}
+
+struct Held { open: u32, full: u32, drained: u32, got: u32, wrong: u32 }
+
+/// Ask for a burst, leave it waiting, then read it or close with everything still there.
+priv fn hold(count: u32, size: u32, read: bool) -> Held needs { std.sys.Net, Native } fails { std.sys.IoError } {
+    let fd = std.sys.bind_udp(.V4 { ip: std.sys.Ipv4Addr { addr: 0u32 }, port: 0u16 })?
+    defer std.sys.Net.close_quiet(move fd)
+    let open = Native.in_use()
+    // The computer, which answers. On the emulator nobody can call the console first.
+    let host: std.sys.SocketAddr = .V4 { ip: std.sys.Ipv4Addr { addr: 0x0A400001u32 }, port: 5052u16 }
+    let ask = "$count $size"
+    let _ = std.sys.Net.send_to(fd, host, std.bytes.of_str(ask))?
+    Native.rest(240u32)
+    let full = Native.in_use()
+    let got = 0u32
+    let wrong = 0u32
+    let packet = std.bytes.Bytes.with_capacity(1500u64)
+    std.sys.Net.set_nonblocking(fd, true)?
+    while read {
+        packet.clear()
+        let info = std.sys.Net.recv_from(fd, mut packet, 1472u64) catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => break,
+            e => fail e,
+        }
+        // Each starts with its place in the burst. The first ones stay, in order.
+        if info.len != size.to_u64() || std.bytes.load_u32_be(packet.view_of(), 0u64) != got { wrong += 1u32 }
+        got += 1u32
+    }
+    Held { open: open, full: full, drained: Native.in_use(), got: got, wrong: wrong }
+}
+
+priv fn burst(count: u32, size: u32, read: bool) needs { std.sys.Net, nds.Log, Native } fails { std.sys.IoError } {
+    let before = Native.in_use()
+    let held = hold(count, size, read)?
+    Native.rest(5u32)
+    let left = Native.in_use().to_i64() - before.to_i64()
+    let kept = held.full - held.open
+    if read {
+        let drained = held.drained.to_i64() - held.open.to_i64()
+        nds.Log.line("burst $count of $size: got ${held.got} wrong ${held.wrong} socket ${held.open - before} held $kept drained $drained left $left")
+    } else { nds.Log.line("closed unread: held $kept left $left") }
+}
+pub fn main() -> u8 {
+    provide { nds.Console, nds.Sockets, Native } {
+        if !nds.Wifi.connect(60u32) { nds.Log.line("no Wi-Fi"); return 1u8 }
+        Native.rest(60u32)
+        let done = try {
+            burst(1u32, 1200u32, true)? // what the first packet brings with it, such as the router's address
+            burst(9u32, 1200u32, true)?
+            burst(40u32, 64u32, true)?
+            burst(40u32, 1200u32, true)?
+            burst(80u32, 1200u32, true)?
+            burst(40u32, 1200u32, false)?
+            true
+        } catch { std.sys.IoError { kind, .. } => { nds.Log.line("failed: $kind"); false } }
+        nds.Wifi.leave()
+        if done { 0u8 } else { 1u8 }
+    }
+}
