@@ -26,3 +26,27 @@ test "invalid settings fail before starting a build" {
 test "a flake reference is literal" {
     assert flake_url("path:/a&b?$${name}\"") == "path:/a&b?\\$${name}\\\""
 }
+
+test "the implicit ARM9 belongs to existing games; an ARM7 can be the only application" {
+    assert parse_config("", "old")?.arm7 is .Stock
+    let rec = parse_config("arm7_entry = 'rec.main'", "rec")?
+    assert rec.entry == ""
+    let .Blood { entry, custom, wraps } = rec.arm7 else { assert false; return }
+    assert entry == "rec.main" && !custom && wraps.is_empty()
+    let both = parse_config("entry='view.main'\narm7_entry='beat.main'\narm7_mode='custom'\narm7_wrap=['irqSetAUX']", "song")?
+    assert both.entry == "view.main"
+    let .Blood { entry: beat, custom: own, wraps: names } = both.arm7 else { assert false; return }
+    assert beat == "beat.main" && own && names == ["irqSetAUX"]
+    let native = parse_config("arm7_elf = 'port/core.elf'\narm7_mode = 'compatible'", "port")?
+    assert native.entry == "game.main" && native.arm7 is .External { .. }
+}
+
+test "reject ambiguous ARM7 configurations and linker options disguised as symbols" {
+    for bad in ["arm7_entry = false", "arm7_entry = ''", "arm7_entry = 'main'", "arm7_entry = 'a..b'", "arm7_mode = 'custom'",
+                "arm7_elf = 'core.elf'", "arm7_elf = '../core.elf'\narm7_mode = 'compatible'",
+                "arm7_entry = 'x.main'\narm7_elf = 'core.elf'", "arm7_entry = 'x.main'\narm7_mode = 'other'",
+                "arm7_wrap = []", "arm7_entry = 'x.main'\narm7_wrap = ['x,--script=wrong']",
+                "arm7_entry = 'x.main'\narm7_wrap = [1]", "arm7_entry = 'x.main'\nui = true"] {
+        assert (try parse_config(bad, "demo")) is .Err(_)
+    }
+}

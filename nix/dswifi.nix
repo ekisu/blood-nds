@@ -38,6 +38,13 @@ stdenvNoCC.mkDerivation {
     compile "$arm9" o9 source/arm9 source/common lwip/source
     compile "$arm7" o7 source/arm7 source/common mbedtls/library
     $bin-ar rcs libdswifi9.a o9/*.o
+    # Applications with their own entry supply main. Keep the prelinked
+    # core exactly as before for the Lab and existing games.
+    objects=()
+    for f in o7/*.o; do
+      if [ "$f" != o7/source_arm7_main.c.o ]; then objects+=("$f"); fi
+    done
+    $bin-ar rcs libdswifi7.a "''${objects[@]}"
     # WPA2 key exchange runs inside the card interrupt. A DSi prototype used
     # 2,064 bytes on the 2,048-byte user handler stack.
     $bin-gcc $arm7 o7/*.o -L$sdk/libs/libnds/lib -L$sdk/libs/maxmod/lib -Wl,--gc-sections \
@@ -63,7 +70,7 @@ stdenvNoCC.mkDerivation {
 
   installPhase = ''
     mkdir -p $out/lib
-    cp libdswifi9.a $out/lib/
+    cp libdswifi7.a libdswifi9.a $out/lib/
     cp arm7.elf $out/
     cp -r include $out/
   '';

@@ -1,11 +1,68 @@
 /// A game's nds.toml, independent of the machine that will build it.
 namespace nds_build
 
+/// A Blood entry shares the kit's startup. A replacement ELF must already
+/// implement the services of the corresponding BlocksDS core.
+pub enum Arm7 {
+    Stock,
+    Blood { entry: str, custom: bool, wraps: Vec<str> },
+    External { path: str },
+}
+
+priv fn symbol(name: str) -> bool {
+    let bytes: [u8] = name
+    if bytes.len == 0 || std.text.is_ascii_digit(bytes[0]) { return false }
+    for b in bytes {
+        if b != '_' && !std.text.is_ascii_alnum(b) { return false }
+    }
+    true
+}
+
+priv fn arm7_config(doc: toml.Value) -> Arm7 fails { nds_host.Error } {
+    let mode = text(doc, "arm7_mode", "managed")?
+    if doc.get("arm7_entry") is .None {
+        if doc.get("arm7_wrap") is .Some(_) { fail nds_host.error("nds.toml: arm7_wrap needs arm7_entry") }
+        if doc.get("arm7_elf") is .Some(_) {
+            let path = text(doc, "arm7_elf", "")?
+            if mode != "compatible" || !path.ends_with(".elf") || path.starts_with("/") || path.contains("..")
+                || path.contains("\\") || path.contains(":") {
+                fail nds_host.error("nds.toml: arm7_elf needs a project-relative .elf and arm7_mode = \"compatible\" (all stock services)")
+            }
+            return .External { path }
+        }
+        if doc.get("arm7_mode") is .Some(_) { fail nds_host.error("nds.toml: arm7_mode needs arm7_entry or arm7_elf") }
+        return .Stock
+    }
+    if doc.get("arm7_elf") is .Some(_) { fail nds_host.error("nds.toml: choose arm7_entry or arm7_elf") }
+    if mode != "managed" && mode != "custom" {
+        fail nds_host.error("nds.toml: arm7_mode is \"managed\" or \"custom\" with arm7_entry")
+    }
+    let entry = text(doc, "arm7_entry", "")?
+    if !entry.contains(".") {
+        fail nds_host.error("nds.toml: arm7_entry is NAMESPACE.FUNCTION")
+    }
+    for part in entry.split(".") {
+        if !symbol(part) { fail nds_host.error("nds.toml: arm7_entry is NAMESPACE.FUNCTION") }
+    }
+    let wraps: Vec<str> = []
+    if doc.get("arm7_wrap") is .Some(_) {
+        let bad = nds_host.error("nds.toml: arm7_wrap is an array of C symbol names")
+        let .Some(list) = doc.get_array("arm7_wrap") else { fail bad }
+        for item in list {
+            let .Str { v } = item else { fail bad }
+            if !symbol(v) { fail bad }
+            wraps.push(v.clone())
+        }
+    }
+    .Blood { entry, custom: mode == "custom", wraps }
+}
+
 pub struct Config {
     pub name: str,
     pub title: str,
     pub author: str,
     pub entry: str,
+    pub arm7: Arm7,
     pub dsi: bool,
     pub https: bool,
     pub ui: bool,
@@ -62,7 +119,9 @@ pub fn parse_config(source: str, folder: str) -> Config fails { nds_host.Error }
     if !valid_name(name) { fail nds_host.error("nds.toml: name takes 1 to 24 of a-z 0-9 _ -") }
     let title = text(doc, "title", name)?
     let author = text(doc, "author", "")?
-    let entry = text(doc, "entry", "game.main")?
+    let arm7 = arm7_config(doc)?
+    let fallback = if arm7 is .Blood { .. } { "" } else { "game.main" }
+    let entry = text(doc, "entry", fallback)?
     let dsi = flag(doc, "dsi")?
     let https = flag(doc, "https")?
     let ui = flag(doc, "ui")?
@@ -81,5 +140,8 @@ pub fn parse_config(source: str, folder: str) -> Config fails { nds_host.Error }
     if crash_log != "" && !valid_log(crash_log) {
         fail nds_host.error("nds.toml: crash_log is a file on the card, in full, as in \"/mygame/crash.txt\"")
     }
-    Config { name, title, author, entry, dsi, https, ui, stack, heap, test_heap, crash_log }
+    if entry == "" && (ui || https || crash_log != "" || stack is .Some(_)) {
+        fail nds_host.error("nds.toml: ui, https, crash_log and stack_kb need an ARM9 entry")
+    }
+    Config { name, title, author, entry, arm7, dsi, https, ui, stack, heap, test_heap, crash_log }
 }

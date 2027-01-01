@@ -71,7 +71,7 @@ priv fn assemble(tmp: str, parts: Vec<str>) needs { std.sys.Process, Splitter } 
     split(tmp, groups)?
 }
 
-priv fn arm(home: str, root: str, parts: Vec<str>, key: str)
+priv fn arm(home: str, dir: str, cpu: Cpu, parts: Vec<str>, key: str)
     needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, Splitter } fails { nds_host.Error, std.sys.IoError } {
     let scratch = std.r#test.TempDir.with_prefix("blood-nds-arm")?
     defer std.r#test.TempDir.close_quiet(move scratch)
@@ -79,42 +79,43 @@ priv fn arm(home: str, root: str, parts: Vec<str>, key: str)
     let template = nds_host.read_text("$home/tools/llvm/utf8.ll")?
     let names: Map<u32, str> = Map.new()
     for name in parts {
-        let path = "$root/build/ir/$name"
+        let path = "$dir/ir/$name"
         let lines = nds_host.read_text(path)?.lines()
         sites(mut names, lines)
-        std.sys.Fs.write_atomic("$tmp/$name", rewrite(path, lines, template)?)?
+        std.sys.Fs.write_atomic("$tmp/$name", rewrite(cpu, path, lines, template)?)?
     }
     assemble(tmp, parts)?
-    let (files, ids) = compile_parts(tmp, key)?
+    let (files, ids) = compile_parts(tmp, key, cpu)?
     let args: Vec<str> = ["-r"]
     args.append_cloned(files)
-    args.append_cloned(["-o", "$root/build/blood.o"])
+    args.append_cloned(["-o", "$dir/blood.o"])
     nds_host.run(nds_host.command(tmp, ld(), args))?
-    nds_host.put("$root/build/gen/functions.h", functions(names, ids))?
+    nds_host.put("$dir/gen/functions.h", functions(names, ids))?
 }
 
-pub fn lower(home: str, root: str) -> str
+pub fn lower(home: str, dir: str, cpu: Cpu) -> str
     needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env, std.sys.Clock, Splitter }
     fails { std.sys.IoError, nds_host.Error } {
     let key = tool_key(home)?
+    if cpu is .Arm7 { key.push("-arm7") }
     let hash = std.crypto.Sha256.new()
     hash.update(key)
-    let parts = shards("$root/build/ir", ".ll")?
+    let parts = shards("$dir/ir", ".ll")?
     if parts.is_empty() { fail nds_host.error("blood emitted no LLVM IR") }
     for name in parts {
         hash.update("$name\0")
-        hash.update(nds_host.digest("$root/build/ir/$name")?)
+        hash.update(nds_host.digest("$dir/ir/$name")?)
     }
     let sum = std.enc.hex_32(hash.finish())
-    let receipt = "$root/build/blood.sum"
+    let receipt = "$dir/blood.sum"
     let stamp = "$sum  -\n"
-    if nds_host.is_file("$root/build/blood.o") && nds_host.is_file("$root/build/gen/functions.h")
+    if nds_host.is_file("$dir/blood.o") && nds_host.is_file("$dir/gen/functions.h")
         && (std.sys.Fs.read_text(receipt) ?? "") == stamp {
         nds_host.say("llvm   unchanged")?
     } else {
-        nds_host.say("llvm   armv5te")?
+        nds_host.say(if cpu is .Arm7 { "llvm   armv4t" } else { "llvm   armv5te" })?
         if std.sys.Fs.exists(receipt)? { std.sys.Fs.remove(receipt)? }
-        arm(home, root, parts, key)?
+        arm(home, dir, cpu, parts, key)?
         std.sys.Fs.write_atomic(receipt, stamp)?
     }
     sum

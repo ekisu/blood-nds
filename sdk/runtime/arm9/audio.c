@@ -14,6 +14,9 @@ static void tone_step(void) {
     tone_id = -1;
 }
 void nds_tone(u32 hz, u32 ms) {
+#ifdef NDS_ARM7
+    if (!nds7_has(NDS7_SOUND)) stop("ARM7 sound disabled", "call nds7.Sound.init() before ready");
+#endif
     tone_frame = tone_step;
     if (tone_id >= 0) soundKill(tone_id);
     // The hardware counts eight steps a wave, and the step rate has 16 bits.
@@ -24,6 +27,9 @@ void nds_tone(u32 hz, u32 ms) {
 // ---- effects and music ----
 
 static void open_audio(void) {
+#ifdef NDS_ARM7
+    if (!nds7_has(NDS7_MUSIC)) stop("ARM7 music disabled", "call nds7.Music.init() before ready");
+#endif
     static bool ready;
     if (ready) return;
     if (nds_soundbank_in_rom && !rom_ready()) stop("cannot read the sounds", "from the game's file");
@@ -162,10 +168,19 @@ static void mic_heard(void *data, int bytes) {
 }
 bool mic_on;
 u32 nds_mic_start(u32 rate) {
+#ifdef NDS_ARM7
+    if (!mic_on && !nds7_claim_mic()) return 0;
+#else
     mic_on = true;
+#endif
     mic_written = mic_taken = mic_peak = 0;
     DC_FlushRange(mic_buffer, sizeof(mic_buffer));
-    return soundMicRecord(mic_buffer, sizeof(mic_buffer), MicFormat_12Bit, rate < 1000 ? 1000 : rate > 16000 ? 16000 : rate, mic_heard) != 0;
+    u32 ok = soundMicRecord(mic_buffer, sizeof(mic_buffer), MicFormat_12Bit, rate < 1000 ? 1000 : rate > 16000 ? 16000 : rate, mic_heard) != 0;
+#ifdef NDS_ARM7
+    mic_on = ok;
+    if (!ok) nds7_release_mic();
+#endif
+    return ok;
 }
 // Copy the game's samples from number `from` on, and leave them for the game. None if they are gone or it started again.
 u32 mic_peek(s16 *out, u32 from, u32 room) {
@@ -175,7 +190,17 @@ u32 mic_peek(s16 *out, u32 from, u32 room) {
     for (u32 i = 0; i < n; i++) out[i] = mic_ring[(from + i) & (MIC_RING - 1)];
     return n;
 }
-void nds_mic_stop(void) { soundMicOff(); mic_on = false; }
+void nds_mic_stop(void) {
+#ifdef NDS_ARM7
+    if (!mic_on) return;
+#endif
+    soundMicOff();
+    mic_on = false;
+#ifdef NDS_ARM7
+    // The stop command is asynchronous. ARM7 also checks TIMER_ENABLE.
+    nds7_release_mic();
+#endif
+}
 u32 nds_mic_level(void) { return mic_peak; }
 // The samples since the last call, oldest first; what did not fit in the ring is lost.
 u32 nds_mic_read(s16 *out, u32 room) {

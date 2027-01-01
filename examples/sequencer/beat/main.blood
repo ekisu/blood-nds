@@ -1,0 +1,16 @@
+/// ARM7 owns the clock. The display can miss an update without delaying the
+/// next step. This example sends the beat number, without playing any sound.
+namespace beat
+
+pub fn main() -> u8 {
+    provide { nds7.System, nds7.Timer, nds_ipc.Port } {
+        if nds7.Timer.start(20u32) == 0u32 { return 1u8 }
+        let beat = 0u32
+        while beat < 40u32 && nds7.System.running() != 0u32 {
+            beat = nds7.Timer.next(beat)
+            let _ = nds_ipc.send(beat)
+        }
+        nds7.Timer.stop()
+    }
+    0u8
+}

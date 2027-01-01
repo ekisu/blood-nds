@@ -75,6 +75,9 @@ static bool let_go(const volatile bool *leave, u32 *frames) {
 
 // Tries the networks saved in the console's settings until one works or time runs out.
 static u32 join(u32 seconds, const volatile bool *leave) {
+#ifdef NDS_ARM7
+    if (!nds7_has(NDS7_WIFI)) return 0;
+#endif
     if (!Wifi_CheckInit() && !Wifi_InitDefault(INIT_ONLY | WIFI_ATTEMPT_DSI_MODE)) return 0;
     u32 frames = seconds * 60, lost = 0;
     if (!online()) {
@@ -120,6 +123,9 @@ static int join_on(void *of) {
     return 0;
 }
 void nds_net_join(u32 seconds) {
+#ifdef NDS_ARM7
+    if (!nds7_has(NDS7_WIFI)) return;
+#endif
     if (joining.on || online()) return;
     joining.on = true;
     joining.leave = false;

@@ -1,0 +1,25 @@
+namespace receiver
+
+pub fn main() -> u8 {
+    provide { nds.Console, nds_ipc.Port } {
+        let block: [u8; 320] = [42u8; 320]
+        if nds_ipc.write(b"") || !nds_ipc.write(block) { return 10u8 }
+        if !nds_ipc.send(0xffffffffu32) { return 11u8 }
+        while nds_ipc.result() is .None { let _ = nds.Frame.next() }
+        if nds_ipc.result() != .Some(0u8) || nds_ipc.send(1u32) { return 12u8 }
+        for i in 0..16u32 {
+            if nds_ipc.receive() != .Some(i) { return 13u8 }
+        }
+        if nds_ipc.receive() is .Some(_) { return 14u8 }
+        let short: [u8; 3] = [0u8; 3]
+        if nds_ipc.read(mut short) != 0u32 { return 15u8 }
+        for i in 0..4u32 {
+            if nds_ipc.read(mut block) != 320u32 { return 16u8 }
+            if block[0] != i.to_u8() || block[319] != (i + 1u32).to_u8() { return 17u8 }
+        }
+        if nds_ipc.read(mut block) != 0u32 { return 18u8 }
+        let _ = nds.Machine.battery()
+        nds.Log.line("queues and battery ok")
+    }
+    0u8
+}

@@ -1,0 +1,8 @@
+Package {
+    name: "rec"
+    entry: "rec.main"
+    caps: []
+    deps: [
+        Dep { name: "nds7", caps: [], allow_ffi: true }
+    ]
+}

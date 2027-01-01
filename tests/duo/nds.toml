@@ -1,0 +1,3 @@
+name = "duo"
+entry = "receiver.main"
+arm7_entry = "sender.main"

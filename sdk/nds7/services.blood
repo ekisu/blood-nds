@@ -1,0 +1,40 @@
+/// ARM7 services. Managed startup initializes all of them. In custom mode,
+/// initialize the ones you own, then call System.ready() before the main loop.
+namespace nds7
+
+pub extern service System {
+    fn init() = "nds7_system_init";
+    fn ready() = "nds7_ready";
+    fn running() -> u32 = "nds7_running";
+    fn frame() = "nds7_frame";
+    fn ticks() -> u32 = "nds7_ticks";
+}
+
+pub extern service Input {
+    fn init() = "nds7_input_init";
+    fn keys() -> u32 = "nds7_keys";
+}
+
+pub extern service Wifi {
+    fn init() = "nds7_wifi_init";
+}
+
+pub extern service Sound {
+    fn init() = "nds7_sound_init";
+}
+
+pub extern service Music {
+    fn init() = "nds7_music_init";
+}
+
+pub extern service Camera {
+    fn init() = "nds7_camera_init";
+}
+
+/// Timer 1. Keep it free of native microphone capture and other drivers.
+/// start returns 1 on success. Pass the previous count (initially 0) to next.
+pub extern service Timer {
+    fn start(hz: u32) -> u32 = "nds7_timer_start";
+    fn next(previous: u32) -> u32 = "nds7_timer_next";
+    fn stop() = "nds7_timer_stop";
+}

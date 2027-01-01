@@ -42,11 +42,11 @@ priv fn compile(root: str, args: Vec<str>, log: str, host: bool)
     }
 }
 
-pub fn emit_ir(project: Project, out: str, log: str)
+pub fn emit_ir(project: Project, entry: str, out: str, log: str)
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio }
     fails { std.sys.IoError, nds_host.Error } {
     std.sys.Fs.remove_tree("${project.root}/$out")?
-    compile(project.root, ["build", project.config.entry.clone(), "--target", "wasm32-unknown-unknown",
+    compile(project.root, ["build", entry.clone(), "--target", "wasm32-unknown-unknown",
         "--emit", "ir", "-o", out.clone()], log, false)?
 }
 
@@ -61,7 +61,21 @@ pub fn locate(home: str, project: Project, name: str, expr: str)
     let out = "${project.root}/build/where"
     std.sys.Fs.remove_tree(out)?
     std.sys.Fs.make_dir_all(out)?
-    emit_ir(project, "build/where/ir", "$out/log")?
+    if project.config.entry == "" { fail nds_host.error("where needs an ARM9 entry") }
+    emit_ir(project, project.config.entry, "build/where/ir", "$out/log")?
     compile(project.root, ["build", project.config.entry.clone(), "--dev", "--emit", "dylib", "-o", "build/where/lines.so"], "$out/log", true)?
     nds_llvm.locate(project.root, name, expr)?
+}
+
+fn wifi_path(dsi: bool) -> str needs { std.sys.Env } {
+    if dsi { nds_host.env("BLOOD_NDS_WIFI") } else { "${nds_host.env("BLOCKSDS")}/libs/dswifi" }
+}
+
+fn need_wifi_pair(dsi: bool) needs { std.sys.Env, std.sys.Fs } fails { nds_host.Error } {
+    let wifi = wifi_path(dsi)
+    for name in ["lib/libdswifi7.a", "lib/libdswifi9.a", "include/dswifi7.h", "include/dswifi9.h"] {
+        if wifi == "" || !nds_host.is_file("$wifi/$name") {
+            fail nds_host.error("arm7_entry needs paired DSWifi libraries ($wifi/$name missing); use this kit's dev shell")
+        }
+    }
 }

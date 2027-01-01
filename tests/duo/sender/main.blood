@@ -1,0 +1,28 @@
+/// Exercise both rings at capacity, then return while ARM9 still needs
+/// the system FIFO. No timing assumption about how fast either CPU starts.
+namespace sender
+
+pub fn main() -> u8 {
+    provide { nds7.System, nds_ipc.Port } {
+        let block: [u8; 320] = [0u8; 320]
+        while nds7.System.running() != 0u32 {
+            if nds_ipc.receive() is .Some(command) {
+                if command != 0xffffffffu32 { return 1u8 }
+                break
+            }
+            nds_ipc.Port.wait()
+        }
+        for i in 0..16u32 {
+            if !nds_ipc.send(i) { return 2u8 }
+        }
+        if nds_ipc.send(16u32) { return 3u8 }
+        for i in 0..4u32 {
+            block[0] = i.to_u8()
+            block[319] = (i + 1u32).to_u8()
+            if !nds_ipc.write(block) { return 4u8 }
+        }
+        if nds_ipc.write(block) { return 5u8 }
+        if nds_ipc.read(mut block) != 320u32 || block[7] != 42u8 { return 6u8 }
+    }
+    0u8
+}

@@ -21,6 +21,13 @@ pub fn header(c: Config, mode: Mode, build_id: str, lab_seconds: str, lab_play: 
     let name = rom_name(c, mode)
     let heap = if mode is .Tests { c.test_heap } else { c.heap }
     let s = "#define NDS_HEAP_KB $heap\n#define NDS_SAVE_NAME \"$name\"\n#define NDS_DSI ${c.dsi}\n"
+    if c.arm7 is .Blood { custom, .. } {
+        s.push("#define NDS_ARM7\n")
+        if custom { s.push("#define NDS_ARM7_CUSTOM\n") }
+    }
+    if c.entry == "" {
+        s.push("#define NDS_ARM9_SERVICES\n")
+    }
     if c.stack is .Some(stack) { s.push("#define NDS_STACK_KB $stack\n") }
     let (seconds, play) = match mode {
         .Lab { seconds, play } => (seconds.clone(), play),

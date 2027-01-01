@@ -1,0 +1,21 @@
+/// Capture one second of button states in ARM7 memory. Only the lowest
+/// ten button bits come directly from the keypad; no microphone or files.
+namespace rec
+
+pub fn main() -> u8 {
+    provide { nds7.System, nds7.Input } {
+        nds7.System.init()
+        nds7.Input.init()
+        nds7.System.ready()
+        let keys: [u32; 60] = [0u32; 60]
+        for i in 0..60u64 {
+            if nds7.System.running() == 0u32 { return 0u8 }
+            nds7.System.frame()
+            keys[i] = nds7.Input.keys()
+        }
+        for sample in keys {
+            if sample > 1023u32 { return 1u8 }
+        }
+    }
+    0u8
+}

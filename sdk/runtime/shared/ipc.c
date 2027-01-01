@@ -1,0 +1,199 @@
+// A single foreground producer and consumer per direction. ARM9 owns the
+// allocation throughout the ROM. No application pointers cross the link.
+#include "config.h"
+#include "ipc.h"
+#include <string.h>
+
+enum { CHANNEL = FIFO_USER_01, HELLO = 0x701, WORDS = 16, BLOCKS = 4, BYTES = 320 };
+typedef struct __attribute__((aligned(32))) {
+    u8 data[BYTES];
+} Block;
+typedef struct {
+    volatile u32 word_in, word_out, block_in, block_out;
+    volatile u32 words[WORDS], lengths[BLOCKS];
+    Block blocks[BLOCKS];
+} Queue;
+typedef struct __attribute__((aligned(32))) {
+    volatile u32 services, result, stop, timer, mic;
+#ifndef NDS_ARM9_SERVICES
+    Queue to7, to9;
+#endif
+} Shared;
+_Static_assert(sizeof(Block) == BYTES && _Alignof(Shared) == 32, "whole cache lines");
+
+static Shared *shared;
+static Queue *tx, *rx;
+static inline void fence(void) { __asm__ volatile("" ::: "memory"); }
+
+#ifdef ARM9
+#include <nds/arm9/cp15.h>
+static Shared storage;
+#ifdef NDS_ARM7_HEAP
+// Blood reports the end of its address space in whole wasm pages. The
+// ARM7 link takes the address from this ELF, after the optional ITCM pass.
+u8 nds7_heap[65536] __attribute__((aligned(65536)));
+#endif
+#endif
+
+// A notification is a hint. VBlank also wakes waiters if a FIFO is full
+// or the interrupt arrived just before a yield. Never wait in a handler.
+static void bell(u32 value, void *unused) { (void)value; (void)unused; }
+static void notify(void) {
+    fence();
+    fifoSendValue32(CHANNEL, 1);
+}
+void nds_ipc_wait(void) { cothread_yield_irq(IRQ_RECV_FIFO | IRQ_VBLANK); }
+static bool expired(u32 start) {
+    return (u32)systemCounterGetTicks() - start >= 5 * (BUS_CLOCK / 64);
+}
+
+bool nds_ipc_attach(void) {
+    u32 start = systemCounterGetTicks();
+#ifdef ARM7
+    fifoSetValue32Handler(CHANNEL, bell, NULL);
+    while (!fifoSendValue32(CHANNEL, HELLO)) {
+        if (expired(start)) return false;
+        nds_ipc_wait();
+    }
+    while (!fifoCheckAddress(CHANNEL)) {
+        if (expired(start)) return false;
+        nds_ipc_wait();
+    }
+    shared = fifoGetAddress(CHANNEL);
+#ifndef NDS_ARM9_SERVICES
+    tx = &shared->to9;
+    rx = &shared->to7;
+#endif
+#else
+    // Publish zeroed BSS before handing exclusive payload lines to ARM7.
+    DC_FlushRange(&storage, sizeof(storage));
+#ifdef NDS_ARM7_HEAP
+    DC_FlushRange(nds7_heap, sizeof(nds7_heap));
+#endif
+    shared = memUncached(&storage);
+#ifndef NDS_ARM9_SERVICES
+    tx = &shared->to7;
+    rx = &shared->to9;
+#endif
+    while (!fifoCheckValue32(CHANNEL)) {
+        if (expired(start)) return false;
+        nds_ipc_wait();
+    }
+    if (fifoGetValue32(CHANNEL) != HELLO) return false;
+    fifoSetValue32Handler(CHANNEL, bell, NULL);
+    while (!fifoSendAddress(CHANNEL, &storage)) {
+        if (expired(start)) return false;
+        nds_ipc_wait();
+    }
+    while (!shared->services && !shared->result) {
+        if (expired(start)) return false;
+        nds_ipc_wait();
+    }
+    // A fast entry may have called ready AND returned between the reads.
+    if (!shared->services) return false;
+#endif
+    return true;
+}
+
+u32 nds_ipc_result(void) { return shared->result; }
+#ifdef ARM7
+// One writer per flag. Announce before checking the other CPU. On a
+// simultaneous start both callers can fail, but they cannot both succeed.
+bool nds7_claim_timer(void) {
+    if (shared->timer) return false;
+    shared->timer = 1;
+    if (!shared->mic && !(TIMER_CR(1) & TIMER_ENABLE)) return true;
+    shared->timer = 0;
+    return false;
+}
+void nds7_release_timer(void) { shared->timer = 0; }
+bool nds_ipc_stopping(void) { return shared->stop != 0; }
+void nds_ipc_ready(u32 services) {
+    fence();
+    shared->services = services;
+    notify();
+}
+void nds_ipc_finish(u32 code) {
+    fence();
+    shared->result = 256 + (code & 255);
+    notify();
+}
+static bool closed(void) { return nds_ipc_stopping(); }
+#else
+bool nds7_has(u32 services) { return shared && (shared->services & services) == services; }
+bool nds7_claim_mic(void) {
+    if (!nds7_has(NDS7_SOUND) || shared->mic) return false;
+    shared->mic = 1;
+    CP15_DrainWriteBuffer();
+    if (!shared->timer) return true;
+    shared->mic = 0;
+    return false;
+}
+void nds7_release_mic(void) { shared->mic = 0; }
+void nds_ipc_stop(void) {
+    shared->stop = 1;
+    notify();
+}
+static bool closed(void) { return shared->result != 0 || shared->stop != 0; }
+#endif
+
+u32 nds_ipc_send(u32 value) {
+    if (!tx || closed()) return 0;
+    u32 i = tx->word_in;
+    if (i - tx->word_out >= WORDS) return 0;
+    tx->words[i % WORDS] = value;
+    fence();
+    tx->word_in = i + 1;
+    notify();
+    return 1;
+}
+
+u32 nds_ipc_pending(void) { return rx && rx->word_in != rx->word_out; }
+u32 nds_ipc_take(void) {
+    if (!rx) return 0;
+    u32 i = rx->word_out;
+    if (i == rx->word_in) return 0;
+    u32 value = rx->words[i % WORDS];
+    fence();
+    rx->word_out = i + 1;
+    return value;
+}
+
+u32 nds_ipc_write(const u8 *data, u32 len) {
+    if (!tx || closed() || !len || len > BYTES) return 0;
+    u32 i = tx->block_in;
+    if (i - tx->block_out >= BLOCKS) return 0;
+    Block *slot = &tx->blocks[i % BLOCKS];
+#ifdef ARM9
+    slot = memCached(slot);
+#endif
+    memcpy(slot->data, data, len);
+#ifdef ARM9
+    DC_FlushRange(slot, sizeof(*slot));
+#endif
+    tx->lengths[i % BLOCKS] = len;
+    fence();
+    tx->block_in = i + 1;
+    notify();
+    return 1;
+}
+
+u32 nds_ipc_size(void) {
+    if (!rx) return 0;
+    u32 i = rx->block_out;
+    return i == rx->block_in ? 0 : rx->lengths[i % BLOCKS];
+}
+u32 nds_ipc_read(u8 *data, u32 room) {
+    u32 len = nds_ipc_size();
+    if (!len || len > room || len > BYTES) return 0;
+    u32 i = rx->block_out;
+    Block *slot = &rx->blocks[i % BLOCKS];
+#ifdef ARM9
+    slot = memCached(slot);
+    DC_InvalidateRange(slot, sizeof(*slot));
+#endif
+    memcpy(data, slot->data, len);
+    fence();
+    rx->block_out = i + 1;
+    return len;
+}

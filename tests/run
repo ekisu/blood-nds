@@ -52,6 +52,7 @@ echo "== structured events and a literal script marker"
   if grep -Fq 'opening the level' build/emu/out.log; then exit 1; fi
   test -s build/emu/shot-1.png
 )
+echo "== ARM7 entries"; "$root/tests/arm7"
 echo "== stopwatch"; (cd "$root/examples/stopwatch" && "$tool" test && "$tool" build)
 echo "== breakout"; (cd "$root/examples/breakout" && "$tool" test && "$tool" test --rom && "$tool" build)
 echo "== HTTP/1.1 over sockets"

@@ -1,8 +1,16 @@
-/// Blood's wasm32 target already has the 32-bit pointers and C ABI used on ARM9.
+/// Blood's wasm32 target already has the 32-bit pointers and C ABI used on both ARMs.
 /// Rewrite the remaining target-specific parts of Blood 0.0.28's text IR.
 namespace nds_llvm
 
-const TRIPLE: str = "armv5te-none-unknown-eabi"
+pub enum Cpu { Arm9, Arm7 }
+
+fn triple(cpu: Cpu) -> str {
+    match cpu { .Arm9 => "armv5te-none-unknown-eabi", .Arm7 => "armv4t-none-unknown-eabi" }
+}
+
+fn processor(cpu: Cpu) -> str {
+    match cpu { .Arm9 => "arm946e-s", .Arm7 => "arm7tdmi" }
+}
 
 /// Use the compiler's own step for a non-ASCII letter. The 32-byte vector path costs
 /// 75 KiB on ARM, so utf8.ll tests four aligned ASCII bytes at a time instead.
@@ -65,7 +73,6 @@ priv fn thread_address(line: str) -> str fails { nds_host.Error } {
 
 priv fn instruction(line: str, why: str) -> str fails { nds_host.Error } {
     if line.starts_with("target datalayout") { return "target datalayout = \"e-m:e-p:32:32-Fi8-i64:64-v128:64:128-a:0:32-n32-S64\"" }
-    if line.starts_with("target triple") { return "target triple = \"$TRIPLE\"" }
     if line.starts_with("attributes ") {
         let text = line.clone()
         for key in ["\"target-cpu\"=\"", "\"target-features\"=\""] {
@@ -109,7 +116,7 @@ priv fn instruction(line: str, why: str) -> str fails { nds_host.Error } {
     line.clone()
 }
 
-fn rewrite(path: str, lines: Vec<str>, template: str) -> str fails { nds_host.Error } {
+fn rewrite(cpu: Cpu, path: str, lines: Vec<str>, template: str) -> str fails { nds_host.Error } {
     let why = for line in lines { if line.starts_with("@__blood_last_trap = ") { break "@__blood_last_trap" } } else { "null" }
     let out = ""
     let i = 0u64
@@ -129,7 +136,8 @@ fn rewrite(path: str, lines: Vec<str>, template: str) -> str fails { nds_host.Er
                 continue
             }
         }
-        out.push(instruction(line, why)?)
+        if line.starts_with("target triple") { out.push("target triple = \"${triple(cpu)}\"") }
+        else { out.push(instruction(line, why)?) }
         out.push("\n")
     }
     if out.contains("@llvm.wasm.") { fail nds_host.error("$path: Blood emitted wasm-only code that has no ARM translation") }

@@ -26,6 +26,10 @@ pub fn sync(home: str, project: Project)
     let root = project.root
     std.sys.Fs.make_dir_all("$root/build/gen")?
     sync_package(home, root, "nds")?
+    if project.config.arm7 is .Blood { .. } {
+        sync_package(home, root, "nds7")?
+        sync_package(home, root, "nds_ipc")?
+    }
     if project.config.https { sync_package(home, root, "nds_tls")? }
     if project.config.ui { sync_package(home, root, "nds_ui")? }
     for leaf in ["emu.h", "pixels.h"] {

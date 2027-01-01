@@ -228,7 +228,10 @@ _Noreturn void stop(const char *why, const char *where) {
     crash_screen();
     printf("\n BLOOD STOPPED\n\n %s\n\n %s", why, where);
     fflush(stdout);
-    for (int i = 0; i < 16; i++) soundKill(i);
+#ifdef NDS_ARM7
+    if (nds7_has(NDS7_SOUND))
+#endif
+        for (int i = 0; i < 16; i++) soundKill(i);
     char line[256];
     snprintf(line, sizeof(line), "crash: %s %s", why, where);
     for (char *c = line, *to = line; ; c++) {
@@ -419,7 +422,13 @@ int main(int argc, char **argv) {
     defaultExceptionHandler();
     if (isDSiMode()) setCpuClock(NDS_DSI); // loaders leave it either way
     video_init();
+#ifdef NDS_ARM7
+    if (!nds_ipc_attach()) stop("ARM7 startup failed", "custom entry must call System.ready()");
+    // The ARM7 bootstrap has already enabled sound. A second enable
+    // would clear channels that its application may already be using.
+#else
     soundEnable();
+#endif
 #ifdef NDS_LAB
     irqSet(IRQ_VBLANK, lab_vblank);
 #else
@@ -431,6 +440,12 @@ int main(int argc, char **argv) {
     play_start();
 #endif
     int code = run_program(argc, argv);
+#ifdef NDS_ARM7
+    nds_ipc_stop();
+    u32 start = systemCounterGetTicks();
+    while (!nds_ipc_result() && (u32)systemCounterGetTicks() - start < BUS_CLOCK / 64 / 4)
+        nds_ipc_wait();
+#endif
     check_stack();
     char how[32];
     snprintf(how, sizeof(how), "end: %d", code);

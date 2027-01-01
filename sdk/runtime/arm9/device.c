@@ -387,6 +387,9 @@ static void camera_wait(void) {
 }
 // which: 0 outside, 1 inside
 u32 nds_camera_open(u32 which) {
+#ifdef NDS_ARM7
+    if (!nds7_has(NDS7_CAMERA)) return 0;
+#endif
     if (!isDSiMode() || !canvas_on[BOTTOM]) return 0;
     if (camera >= 0) camera_wait();
     else if (!cameraInit()) return 0;

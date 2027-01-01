@@ -1,0 +1,181 @@
+#!/usr/bin/env bash
+# Existing games, independent CPUs, a custom entry and an ARM7-only game.
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+tool=$root/build/blood-nds
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+cd "$tmp"
+cp -R "$root/tests/duo/." .
+"$tool" clean
+"$tool" emu run 8
+grep -Fxq 'queues and battery ok' build/emu/out.log
+grep -Fxq 'end: 0' build/emu/out.log
+llvm-readelf -A build/arm7/blood.o > "$tmp/cpu7"
+llvm-readelf -A build/blood.o > "$tmp/cpu9"
+grep -iq 'v4t' "$tmp/cpu7"
+grep -iq 'v5te' "$tmp/cpu9"
+# A test runner replaces only the ARM9 entry. Retain the ARM7 source and c7/.
+mkdir c7
+echo 'int native_hook(void) { return 0; }' > c7/hook.c
+cat > receiver/rom_tests.blood <<'BLOOD'
+namespace receiver
+test "the ROM runner can replace the ARM9 entry" { assert 6u32 * 7u32 == 42u32 }
+BLOOD
+"$tool" test --rom
+echo '#error changed_ARM7_hook' > c7/hook.c
+if "$tool" test --rom > err 2>&1; then echo "reused a stale ARM7 verdict" >&2; exit 1; fi
+grep -q 'changed_ARM7_hook' err || { cat err; exit 1; }
+rm c7/hook.c
+# A stale arm7/arm7.elf cannot rescue an invalid entry.
+cp nds.toml dual
+printf "name = 'duo'\narm7_entry = 'missing.main'\n" > nds.toml
+if "$tool" build > err 2>&1; then echo "accepted missing ARM7 entry" >&2; exit 1; fi
+grep -q 'missing.main' err || { cat err; exit 1; }
+cp dual nds.toml
+echo 'dsi = true' >> nds.toml
+"$tool" build
+llvm-nm build/arm7/arm7.elf > symbols
+grep -q ' blood_main$' symbols
+grep -q ' installWifiFIFO$' symbols
+cp dual nds.toml
+
+# Timer 1 belongs either to the ARM7 clock or to libnds microphone capture.
+# An unavailable service must return without sending into an empty FIFO.
+cat > sender/main.blood <<'BLOOD'
+namespace sender
+pub fn main() -> u8 {
+    provide { nds7.System, nds7.Timer, nds_ipc.Port } {
+        if nds7.Timer.start(7u32) != 0u32 || nds7.Timer.start(1001u32) != 0u32 { return 1u8 }
+        if nds7.Timer.start(100u32) == 0u32 || nds7.Timer.start(10u32) != 0u32 { return 2u8 }
+        if !nds_ipc.send(1u32) { return 3u8 }
+        while nds_ipc.receive() is .None && nds7.System.running() != 0u32 { nds_ipc.Port.wait() }
+        if nds7.Timer.next(0u32) == 0u32 { return 4u8 }
+        nds7.Timer.stop()
+        if !nds_ipc.send(2u32) { return 5u8 }
+        while nds_ipc.receive() is .None && nds7.System.running() != 0u32 { nds_ipc.Port.wait() }
+        if nds7.Timer.start(10u32) != 0u32 { return 6u8 }
+    }
+    0u8
+}
+BLOOD
+cat > receiver/main.blood <<'BLOOD'
+namespace receiver
+pub fn main() -> u8 {
+    provide { nds.Console, nds_ipc.Port } {
+        while nds_ipc.receive() is .None { nds_ipc.Port.wait() }
+        if nds.Mic.start(8000u32) { return 1u8 }
+        nds.Mic.stop()
+        if !nds_ipc.send(1u32) { return 2u8 }
+        while nds_ipc.receive() is .None { nds_ipc.Port.wait() }
+        if !nds.Mic.start(8000u32) { return 3u8 }
+        if !nds_ipc.send(2u32) { return 4u8 }
+        while nds_ipc.result() is .None { nds_ipc.Port.wait() }
+        nds.Mic.stop()
+        if nds_ipc.result() != .Some(0u8) { return 5u8 }
+        nds.Log.line("timer handoff ok")
+    }
+    0u8
+}
+BLOOD
+"$tool" emu run 8
+grep -Fxq 'timer handoff ok' build/emu/out.log
+echo "arm7_mode = 'custom'" >> nds.toml
+cat > sender/main.blood <<'BLOOD'
+namespace sender
+pub fn main() -> u8 {
+    provide { nds7.System } { nds7.System.ready() }
+    42u8
+}
+BLOOD
+cat > receiver/main.blood <<'BLOOD'
+namespace receiver
+pub fn main() -> u8 {
+    provide { nds.Console, nds_ipc.Port } {
+        while nds_ipc.result() is .None { nds_ipc.Port.wait() }
+        if nds_ipc.result() != .Some(42u8) { return 1u8 }
+        if nds.Mic.start(8000u32) || nds.Wifi.connect(1u32) { return 2u8 }
+        nds.Mic.stop()
+        let _ = nds.Machine.battery()
+        nds.Log.line("custom services ok")
+    }
+    0u8
+}
+BLOOD
+"$tool" emu run 8
+grep -Fxq 'custom services ok' build/emu/out.log
+
+cd "$root/examples/sequencer"
+"$tool" emu run 8
+grep -Fxq 'sequence complete' build/emu/out.log
+cd "$root/examples/recorder"
+"$tool" emu run 8
+grep -Fxq 'ARM7 ended' build/emu/out.log
+llvm-nm build/game.elf > "$tmp/minimal"
+if grep -Eq ' (blood_main|video_init|__heap_base)$' "$tmp/minimal"; then exit 1; fi
+
+# The standalone ARM7 can allocate and call a native extension. Reserve its
+# arena at the same physical address in both images. Omit ready as a negative
+# control: success cannot come from running out the emulator's frame limit.
+mkdir "$tmp/standalone"
+cd "$tmp/standalone"
+cp -R "$root/examples/recorder/." .
+"$tool" clean
+mkdir -p c7
+printf 'unsigned probe(void) { return 42; }\n' > c7/probe.c
+sed -i '/entry:/a\    ffi: Ffi { symbols: ["probe"] }' rec/package.blood
+cat > rec/main.blood <<'BLOOD'
+namespace rec
+pub extern service Native {
+    fn probe() -> u32 = "probe";
+}
+pub fn main() -> u8 {
+    provide { nds7.System, Native } {
+        nds7.System.ready()
+        let values: Vec<u32> = []
+        for i in 0..64u32 { values.push(i + Native.probe()) }
+        if values[63] != 105u32 { return 1u8 }
+    }
+    0u8
+}
+BLOOD
+"$tool" emu run 8
+grep -Fxq 'ARM7 ended' build/emu/out.log
+heap=$(llvm-nm build/game.elf | awk '$3 == "nds7_heap" {print $1}')
+test -n "$heap"
+test "$heap" = "$(llvm-nm build/arm7/arm7.elf | awk '$3 == "__heap_base" {print $1}')"
+
+# A .twl.o in a native library must still land in DSi memory. The SDK
+# supplies the linker group, so wrappers in another object can call it.
+arm=$WONDERFUL_TOOLCHAIN/toolchain/gcc-arm-none-eabi/bin/arm-none-eabi
+printf 'unsigned raw(void) { return 41; }\n' > raw.c
+"$arm-gcc" -mcpu=arm7tdmi -marm -c raw.c -o raw.twl.o
+"$arm-ar" rcs c7/libraw.a raw.twl.o
+printf 'unsigned raw(void), __real_raw(void);\nunsigned __wrap_raw(void) { return __real_raw() + 1; }\n' > c7/wrap.c
+printf 'unsigned raw(void);\nunsigned probe(void) { return raw(); }\n' > c7/probe.c
+printf "arm7_wrap = ['raw']\ndsi = true\n" >> nds.toml
+"$tool" build
+llvm-nm build/arm7/arm7.elf > symbols
+grep -Eq '^0300[[:xdigit:]]{4} T raw$' symbols
+grep -q ' T __wrap_raw$' symbols
+# Change only the library; Blood should reuse its own object.
+mv raw.twl.o raw.o
+rm c7/libraw.a
+"$arm-ar" rcs c7/libraw.a raw.o
+"$tool" emu run 8 > output
+grep -q 'llvm   unchanged' output
+grep -Fxq 'ARM7 ended' build/emu/out.log
+sed -i '/System.ready()/d' rec/main.blood
+if "$tool" emu run 8; then echo "accepted a missing ready" >&2; exit 1; fi
+grep -Fxq 'ARM7 ended' build/emu/out.log
+
+# Choosing the very same SDK-provided ARM7 explicitly must leave the ROM alone.
+mkdir "$tmp/stock"
+cd "$tmp/stock"
+cp -R "$root/examples/stopwatch/." .
+"$tool" clean
+"$tool" build
+cp build/stopwatch.nds original.nds
+cp "$BLOCKSDS/sys/arm7/main_core/arm7_dswifi_maxmod.elf" port.elf
+printf "\narm7_elf = 'port.elf'\narm7_mode = 'compatible'\n" >> nds.toml
+"$tool" build
+cmp original.nds build/stopwatch.nds

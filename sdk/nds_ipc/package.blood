@@ -1,0 +1,5 @@
+Package {
+    name: "nds_ipc"
+    caps: []
+    ffi: Ffi { symbols: ["nds_ipc_*"] }
+}

@@ -1,0 +1,4 @@
+Workspace {
+    members: ["rec", ".nds/nds7"]
+    toolchain: "0.0.28"
+}

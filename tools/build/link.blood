@@ -2,7 +2,7 @@
 namespace nds_build
 
 pub enum Target {
-    Game { dsi: bool, tls: str },
+    Game { dsi: bool, tls: str, arm7: Arm7, services: bool },
     Console { tls: str },
     Lab,
 }
@@ -23,6 +23,13 @@ priv fn sources(home: str, dir: str, target: Target) -> Vec<str>
     if target is .Lab { return ["$home/apps/lab/lab.c"] }
     let src = "$home/sdk/runtime/arm9"
     let files: Vec<str> = []
+    if target is .Game { arm7: .Blood { .. }, .. } {
+        files.push("$home/sdk/runtime/shared/ipc.c")
+        if target is .Game { services: true, .. } {
+            files.push("$src/services.c")
+            return files
+        }
+    }
     for unit in ["runtime", "video", "space", "audio", "device", "net", "ui", "float"] {
         files.push("$src/$unit.c")
     }
@@ -45,7 +52,7 @@ priv fn sources(home: str, dir: str, target: Target) -> Vec<str>
 fn link_plan(home: str, dir: str, target: Target) -> Link
     needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, nds_host.Error } {
     let (name, dsi, tls) = match target {
-        .Game { dsi, tls } => ("game", dsi, tls.clone()),
+        .Game { dsi, tls, .. } => ("game", dsi, tls.clone()),
         .Console { tls } => ("console", false, tls.clone()),
         .Lab => ("lab", true, ""),
     }
@@ -53,8 +60,18 @@ fn link_plan(home: str, dir: str, target: Target) -> Link
     let prefix = "${nds_host.env("WONDERFUL_TOOLCHAIN")}/toolchain/gcc-arm-none-eabi/bin/arm-none-eabi-"
     let sdk = nds_host.env("BLOCKSDS")
     // The DSi ARM7 and its larger Wi-Fi library must always come from the same build.
-    let wifi = if dsi { nds_host.env("BLOOD_NDS_WIFI") } else { "$sdk/libs/dswifi" }
-    let arm7 = if dsi { "$wifi/arm7.elf" } else { "$sdk/sys/arm7/main_core/arm7_dswifi_maxmod.elf" }
+    let wifi = wifi_path(dsi)
+    let arm7_image = if dsi { "$wifi/arm7.elf" } else { "$sdk/sys/arm7/main_core/arm7_dswifi_maxmod.elf" }
+    if target is .Game { arm7, .. } {
+        match arm7 {
+            .Stock => {},
+            .Blood { .. } => arm7_image = "arm7/arm7.elf",
+            .External { path } => {
+                arm7_image = "../$path"
+                if !nds_host.is_file("$dir/$arm7_image") { fail nds_host.error("missing arm7_elf: $path") }
+            },
+        }
+    }
     let platform = if dsi { "dsi_arm9" } else { "ds_arm9" }
     let specs = "$sdk/sys/crts/$platform.specs"
     let inputs = sources(home, dir, target)?
@@ -83,7 +100,7 @@ fn link_plan(home: str, dir: str, target: Target) -> Link
     }
     let icon = if target is .Game { .. } && nds_host.is_file("$dir/gen/icon.bmp") { "gen/icon.bmp" } else { "$sdk/sys/icon.bmp" }
     let pack = nds_host.command(dir, "$sdk/tools/ndstool/ndstool",
-        ["-c", "$name.nds", "-9", "$name.elf", "-7", arm7, "-b", icon, banner])
+        ["-c", "$name.nds", "-9", "$name.elf", "-7", arm7_image, "-b", icon, banner])
     pack.stdout = .Null
     if dsi { pack.args.append_cloned(["-uc", "3"]) }
     if !(target is .Lab) {
@@ -173,9 +190,14 @@ pub fn link(home: str, dir: str, target: Target)
     needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Clock }
     fails { nds_host.Error, std.sys.IoError } {
     let plan = link_plan(home, dir, target)?
+    let heap = false
+    if target is .Game { arm7: .Blood { .. }, .. } {
+        heap = arm7_heap(plan)?
+        if heap { plan.flags.push("-DNDS_ARM7_HEAP") }
+    }
     let inputs = objects(plan)?
     let size = first_link(plan, inputs)?
-    if target is .Game { .. } {
+    if target is .Game { services: false, .. } {
         try { faster(plan, inputs, size)? } catch {
             nds_host.Error { message, .. } => {
                 if message != "" { std.sys.Stdio.eprintln("blood-nds: $message") }
@@ -183,6 +205,9 @@ pub fn link(home: str, dir: str, target: Target)
             },
             std.sys.IoError { path, kind } => std.sys.Stdio.eprintln("blood-nds: $path: $kind; nothing was moved to fast code memory"),
         }
+    }
+    if target is .Game { dsi, arm7: .Blood { wraps, .. }, .. } {
+        link_arm7(home, plan, dsi, wraps, heap)?
     }
     nds_host.run(plan.pack)?
 }

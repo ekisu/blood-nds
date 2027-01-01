@@ -1,0 +1,3 @@
+name = "sequencer"
+entry = "display.main"
+arm7_entry = "beat.main"
