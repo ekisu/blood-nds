@@ -295,6 +295,11 @@ The game supplies an explicit UTC clock for certificate checks. The demo
 asks you to confirm the RTC already shows UTC before joining Wi-Fi.
 Request deadlines use only the monotonic counter.
 
+`blood-nds build` supplies the same Mbed TLS headers and ARM9 profile to
+[game C files](#your-own-c) in `c/`. Include `<mbedtls/ssl.h>` or `<psa/crypto.h>`
+directly. The kit selects the library and packs the roots. See
+[building HTTPS](docs/tls-provider.md#building-https) for Windows and Nix.
+
 The first request for random bytes in each run collects microphone noise
 for a quarter of a second. If the game is recording, the runtime uses the
 game's samples: keep the recording private. A saved seed alone is never

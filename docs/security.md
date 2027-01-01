@@ -41,6 +41,13 @@ independently of the size fields. Malformed records fail with `Invalid`;
 a missing or empty store fails with `NotFound`. Nothing falls back to host
 trust, user files or an unverified connection.
 
+Nix uses the `cacert` package from the locked nixpkgs. The checkout
+builder uses [curl's Mozilla CA extract](https://curl.se/ca/cacert-2026-11-05.pem)
+from the same NSS `certdata.txt` (3.131.1). Its SHA-256 is
+[pinned alongside Mbed TLS](../nix/mbedtls.json). Both builds use the
+same packer. To update the ROM's public roots, update the kit and rebuild
+the ROM.
+
 The result is `RootSource.Der` sorted by DER bytes. The shipped list is
 already a CA bundle, with no separate OS deny list. Loading it materializes
 every certificate on the heap. Loading roots does not verify a peer,

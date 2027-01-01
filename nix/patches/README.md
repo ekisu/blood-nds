@@ -78,6 +78,10 @@ peak use on hardware before reducing it. The BIOS System stack is a
   changing libnds or FatFs.
 - [mbedtls.nix](../mbedtls.nix) builds the optional ARM9 TLS 1.3 client with
   [console settings](../mbedtls_nds.h) and [packed trust roots](../roots.pl).
+  The [checkout builder](../mbedtls.sh) shares the [release pin](../mbedtls.json)
+  and [ARM9 recipe](../build-mbedtls.sh) with Nix. When updating nixpkgs'
+  `cacert`, pin a matching curl CA extract and compare the `certdata.txt`
+  SHA-256 in its PEM header with the NSS input of `cacert`.
   The [TLS 1.3 profile](../tls13.h) also excludes TLS 1.2 key derivations.
   The build checks the ARM9 archive for the client handshake and verifies
   that X.509 calls `nds_mbed_time`. This hook supplies the caller’s UTC
