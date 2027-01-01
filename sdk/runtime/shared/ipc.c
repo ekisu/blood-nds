@@ -4,7 +4,7 @@
 #include "ipc.h"
 #include <string.h>
 
-enum { CHANNEL = FIFO_USER_01, HELLO = 0x701, WORDS = 16, BLOCKS = 4, BYTES = 320 };
+enum { CHANNEL = FIFO_USER_01, HELLO = 0x701, TRAPPED = 512, WORDS = 16, BLOCKS = 4, BYTES = 320 };
 typedef struct __attribute__((aligned(32))) {
     u8 data[BYTES];
 } Block;
@@ -15,11 +15,20 @@ typedef struct {
 } Queue;
 typedef struct __attribute__((aligned(32))) {
     volatile u32 services, result, stop, timer, mic;
+    // ARM7 faults have their own result, outside all 256 normal exit codes.
+    u32 kind, expr, id;
+    char name[61]; // same limit as short_name in tools/llvm/names.blood
 #ifndef NDS_ARM9_SERVICES
     Queue to7, to9;
 #endif
 } Shared;
 _Static_assert(sizeof(Block) == BYTES && _Alignof(Shared) == 32, "whole cache lines");
+
+#ifdef NDS_ARM9_SERVICES
+_Static_assert(sizeof(Shared) == 96, "three cache lines for control and trap data");
+#else
+_Static_assert(sizeof(Shared) == 2848, "control data and two queues");
+#endif
 
 static Shared *shared;
 static Queue *tx, *rx;
@@ -27,6 +36,9 @@ static inline void fence(void) { __asm__ volatile("" ::: "memory"); }
 
 #ifdef ARM9
 #include <nds/arm9/cp15.h>
+#include "runtime.h"
+#include "arm7/gen/functions.h"
+#include "trap.h"
 static Shared storage;
 #ifdef NDS_ARM7_HEAP
 // Blood reports the end of its address space in whole wasm pages. The
@@ -42,7 +54,12 @@ static void notify(void) {
     fence();
     fifoSendValue32(CHANNEL, 1);
 }
-void nds_ipc_wait(void) { cothread_yield_irq(IRQ_RECV_FIFO | IRQ_VBLANK); }
+void nds_ipc_wait(void) {
+    cothread_yield_irq(IRQ_RECV_FIFO | IRQ_VBLANK);
+#ifdef ARM9
+    (void)nds_ipc_result();
+#endif
+}
 static bool expired(u32 start) {
     return (u32)systemCounterGetTicks() - start >= 5 * (BUS_CLOCK / 64);
 }
@@ -89,13 +106,59 @@ bool nds_ipc_attach(void) {
         if (expired(start)) return false;
         nds_ipc_wait();
     }
+    (void)nds_ipc_result(); // A custom entry may trap before ready.
     // A fast entry may have called ready AND returned between the reads.
     if (!shared->services) return false;
 #endif
     return true;
 }
 
-u32 nds_ipc_result(void) { return shared->result; }
+#ifdef ARM7
+// A function is either a numeric ID (resolved on ARM9) or a name in
+// ARM7-private RAM. Copy the latter while it is still valid. Never send a
+// pointer. The result word commits the entire record before the wakeup.
+void nds_ipc_trap(const Trap *t) {
+    if (t) {
+        shared->kind = t->kind;
+        shared->expr = t->expr;
+        if (t->len) {
+            u32 n = t->len < sizeof(shared->name) ? t->len : sizeof(shared->name) - 1;
+            memcpy(shared->name, t->fn, n);
+            shared->name[n] = 0;
+        } else {
+            shared->id = (u32)t->fn;
+        }
+    }
+    fence();
+    shared->result = TRAPPED;
+    notify();
+}
+#else
+// Keep the ARM7 name table and formatting off the ARM7 stack and out of
+// its limited IWRAM. Called from the foreground, never the FIFO handler.
+static _Noreturn void arm7_failed(void) {
+    fence();
+    u32 kind = shared->kind;
+    if (kind == NDS7_STACK_OVERFLOW) stop("ARM7: stack overflow", "");
+    const char *reason = kind < sizeof(trap_names) / sizeof(trap_names[0]) ? trap_names[kind] : "stopped";
+    char why[48], where[96] = "";
+    snprintf(why, sizeof(why), "ARM7: %s", reason);
+    if (kind) {
+        const char *fn = shared->name[0] ? shared->name : function_name(shared->id);
+        snprintf(where, sizeof(where), "in %s (expr %ld)", fn, (long)(s32)shared->expr);
+    }
+    stop(why, where);
+}
+#endif
+
+u32 nds_ipc_result(void) {
+    u32 result = shared ? shared->result : 0;
+#ifdef ARM9
+    if (result == TRAPPED) arm7_failed();
+#endif
+    return result;
+}
+
 #ifdef ARM7
 // One writer per flag. Announce before checking the other CPU. On a
 // simultaneous start both callers can fail, but they cannot both succeed.
@@ -135,7 +198,7 @@ void nds_ipc_stop(void) {
     shared->stop = 1;
     notify();
 }
-static bool closed(void) { return shared->result != 0 || shared->stop != 0; }
+static bool closed(void) { return nds_ipc_result() != 0 || shared->stop != 0; }
 #endif
 
 u32 nds_ipc_send(u32 value) {
@@ -157,7 +220,12 @@ static void release_slot(volatile u32 *out, const volatile u32 *in, u32 old, u32
     *out = old + 1;
     if (*in - old == capacity) notify();
 }
-u32 nds_ipc_pending(void) { return rx && rx->word_in != rx->word_out; }
+u32 nds_ipc_pending(void) {
+#ifdef ARM9
+    (void)nds_ipc_result();
+#endif
+    return rx && rx->word_in != rx->word_out;
+}
 u32 nds_ipc_take(void) {
     if (!rx) return 0;
     u32 i = rx->word_out;
@@ -187,6 +255,9 @@ u32 nds_ipc_write(const u8 *data, u32 len) {
 }
 
 u32 nds_ipc_size(void) {
+#ifdef ARM9
+    (void)nds_ipc_result();
+#endif
     if (!rx) return 0;
     u32 i = rx->block_out;
     return i == rx->block_in ? 0 : rx->lengths[i % BLOCKS];

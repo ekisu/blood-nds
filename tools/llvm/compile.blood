@@ -51,7 +51,7 @@ priv fn compile(tmp: str, todo: Vec<Part>, cpu: Cpu) needs { std.sys.Fs, std.sys
         let base = "$tmp/${part.name}"
         let checked = guard_stack(nds_host.read_text("$base.s")?)?
         std.sys.Fs.write_atomic("$base.checked.s", checked)?
-        std.sys.Fs.write_atomic("$base.ids", live_ids(nds_host.read_text("$base.dis")?))?
+        std.sys.Fs.write_atomic("$base.ids", live_ids(nds_host.read_text("$base.dis")?, cpu))?
     }
     run_all(assemble, 12)?
 }

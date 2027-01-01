@@ -10,9 +10,13 @@ enum {
 };
 
 bool nds_ipc_attach(void);
-u32 nds_ipc_result(void); // zero while running, 256 + exit code after publication
+// Zero while running, 256 + exit code on return. ARM9 reports a trap instead of returning it.
+u32 nds_ipc_result(void);
 void nds_ipc_wait(void);
+enum { NDS7_STACK_OVERFLOW = 0xffffffffu };
 #ifdef ARM7
+#include "trap.h"
+void nds_ipc_trap(const Trap *reason);
 void nds_ipc_ready(u32 services);
 void nds_ipc_finish(u32 code);
 bool nds_ipc_stopping(void);

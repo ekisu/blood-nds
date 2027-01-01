@@ -166,8 +166,10 @@ filesystem. To save blocks using `nds.Fs`, add an ARM9 consumer.
 Use `provide { nds_ipc.Console }` on both sides. There is one foreground writer
 and reader per direction. The [two-way test](../tests/duo) fills both kinds of
 queue, checks a short read and drains the data after the ARM7 entry returns.
+The [wake test](../tests/duo/wake) verifies that removing the first item
+from a full queue sends a notification, even if VBlank wakes the writer.
 The [DSi test](../tests/duo/reuse) sends 640 blocks in each direction and checks
-every byte as both processors reuse the slots. Run both with `tests/arm7`
+every byte as both processors reuse the slots. Run these with `tests/arm7`
 from the SDK checkout after building the CLI.
 
 * `nds_ipc.send(value)` and `nds_ipc.receive()` use a 16-word queue.
@@ -188,9 +190,11 @@ from the SDK checkout after building the CLI.
   returns `.Some(code)`, drain any remaining words and blocks. An empty queue
   observed earlier could have received a final item just before ARM7 returned.
 
-ARM9 owns a 2,784-byte allocation in main RAM for the entire run (32 bytes
-for the service-only ARM9). It flushes the area before passing its address via
-`FIFO_USER_01`. Indices and words use the uncached alias. Each payload occupies
+ARM9 owns a 2,848-byte allocation in main RAM for the entire run (96 bytes
+for the service-only ARM9). These figures include 64 extra bytes to preserve
+an ARM7 trap, even when its name is in ARM7-only memory. ARM9 flushes the
+area before passing its address via `FIFO_USER_01`. Indices and words use the
+uncached alias. Each payload occupies
 whole 32-byte cache lines. ARM9 flushes a written slot before publishing it and
 invalidates a received slot before copying it out. Each direction copies once
 on write and once on read. Neither side retains the caller's buffer. The FIFO
@@ -225,13 +229,23 @@ or deadlines on a console.
 * Startup waits up to five seconds for the peer. A custom entry must call
   `ready()` within that window. Returning without it is a startup error.
 * An ARM7 return publishes the result **before** the notification. ARM9 can
-  read `nds_ipc.result()` (`None` while running), then drain the queues. The
-  ARM7 keeps servicing libnds until reset. Code 255 is also used for a Blood
-  trap; code 254 reports startup failure on the service-only ARM9.
-* When the ARM9 entry returns, it requests a cooperative stop and waits up to
-  250 ms for the ARM7 entry. Check `System.running()` regularly. A crash, power
-  event or reset may end execution sooner. Do not rely on a finalizer for data
-  that must survive power loss.
+  read `nds_ipc.result()` (`None` while running), then drain the queues. All
+  256 values, including `255`, are ordinary application return codes. The ARM7
+  keeps servicing libnds until reset. Returning before `ready()` is a startup
+  failure (code 254 on the service-only ARM9).
+* A Blood trap on ARM7 is a separate failure. ARM9 reports the processor,
+  reason and, when available, the function and expression, for example
+  `crash: ARM7: integer overflow in sender.overflow (expr 9)`. The function ID
+  is looked up in the ARM7 program's own table. A literal name is copied from
+  ARM7 memory. The minimal ARM9 brings up a text console only on failure.
+* You do not have to poll `result()` for failures. The runtime checks during
+  startup (even before `ready()`), at frame and IPC calls, and when the ARM9
+  application returns. Error reporting happens in the foreground. An ARM9 loop
+  that never yields or calls the runtime can delay the message.
+* Both ARM9 return and the ARM9 crash screen request a cooperative stop.
+  Check `System.running()` regularly. A normal return waits up to 250 ms for
+  ARM7; a crash does not wait. A power event or reset may end execution sooner.
+  Do not rely on a finalizer for data that must survive power loss.
 * The kit lowers Blood 0.0.28's 32-bit IR separately for ARM7TDMI (ARMv4T) and
   ARM946E-S (ARMv5TE). ARM7 files live under `build/arm7/`. The final link
   checks for 8 KiB of main stack and a 2 KiB user IRQ stack (8 KiB with

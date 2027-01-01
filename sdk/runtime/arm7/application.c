@@ -106,13 +106,18 @@ static void complete(u32 code) {
     nds_ipc_finish(code);
     while (!leaving()) nds7_frame();
 }
-_Noreturn void nds_trap(const void *reason) {
-    (void)reason;
-    complete(255);
+
+// Keep servicing interrupts even after a trap. The ARM9 may still need the
+// filesystem, including for its crash log.
+_Noreturn void nds_trap(const Trap *reason) {
+    nds7_timer_stop();
+    nds_ipc_trap(reason);
+    while (!leaving()) nds7_frame();
     exit(1);
 }
+__attribute__((used)) static const Trap stack_error = { .kind = NDS7_STACK_OVERFLOW };
 __attribute__((naked, noreturn, target("arm"))) void nds_too_deep(void) {
-    __asm__("ldr sp, =__sp_usr\n mov r0, #0\n b nds_trap");
+    __asm__("ldr sp, =__sp_usr\n ldr r0, =stack_error\n b nds_trap");
 }
 
 int main(void) {

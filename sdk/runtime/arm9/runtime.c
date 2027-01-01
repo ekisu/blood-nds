@@ -165,22 +165,7 @@ static void finish(const char *how, bool crashed, int code) {
 
 // ---- crash screen ----
 
-// What Blood records before it stops (@__blood_last_trap in its runtime).
-typedef struct { u32 kind, expr; const char *fn; u32 len; } Trap;
-
-static const char *const trap_names[] = {
-    "stopped", "integer overflow", "division by zero", "shift too large", "index out of bounds",
-    "requires not met", "ensures not met", "out of memory", "step budget spent", "assertion failed",
-    "text cut inside a letter", "heap budget spent", "callback off thread", "host memory limit",
-    "call depth limit", "copy budget spent", "host step limit", "empty read", "use after free",
-    "double free", "changed under a view", "deadlock",
-};
-
-static const char *function_name(u32 id) {
-    for (u32 i = 0; nds_functions[i].id; i++)
-        if (nds_functions[i].id == id) return nds_functions[i].name;
-    return "?";
-}
+#include "trap.h"
 
 // Add the crash to the file crash_log of nds.toml, for whoever did not write down what the screen said. The file
 // keeps the last ones, within a few KB. Nothing here asks for memory, which may be what ran out.
@@ -349,6 +334,9 @@ static void show_frame(void) {
     alive();
     if (space_frame) space_frame();
     cothread_yield_irq(IRQ_VBLANK); // other threads, such as the network's, run meanwhile
+#ifdef NDS_ARM7
+    (void)nds_ipc_result(); // Show a fault even if the game never reads its queues.
+#endif
     if (ui_frame) ui_frame();
     video_frame();
 }

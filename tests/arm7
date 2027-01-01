@@ -111,6 +111,120 @@ BLOOD
     grep -Fxq 'ARM7 saw ARM9 stop' build/emu/out.log
 )
 
+# Check an ARM7 trap with a frame loop that never asks for the result, and
+# with only the minimal ARM9. Also fail before a custom entry calls ready.
+(
+    mkdir faults
+    cd faults
+    cp -R ../sender ../receiver ../workspace.blood ../nds.toml .
+    cat > sender/main.blood <<'BLOOD'
+namespace sender
+@inline(never)
+priv fn overflow(n: u32) -> u8 {
+    let large = (n & 7u32).to_i32() + 8i32
+    if large * 268435456i32 == 0i32 { 0u8 } else { 1u8 }
+}
+pub fn main() -> u8 {
+    provide { nds7.Console } {
+        for _ in 0..6u32 { nds7.System.frame() }
+        overflow(nds7.System.ticks())
+    }
+}
+BLOOD
+    cat > receiver/main.blood <<'BLOOD'
+namespace receiver
+pub fn main() -> u8 {
+    provide { nds.Console } {
+        nds.Log.line("ARM9 running")
+        for _ in 0..120u32 { let _ = nds.Frame.next() }
+        nds.Log.line("ARM9 missed the trap")
+    }
+    0u8
+}
+BLOOD
+    expect_trap() {
+        if "$tool" emu run 8; then echo "missed ARM7 trap" >&2; exit 1; fi
+        grep -Fxq 'crash: ARM7: integer overflow in sender.overflow (expr 9)' build/emu/out.log
+        if grep -Eq 'ARM7 ended|ARM9 missed the trap' build/emu/out.log; then exit 1; fi
+    }
+    expect_trap
+    grep -Fxq 'ARM9 running' build/emu/out.log
+    echo "arm7_mode = 'custom'" >> nds.toml
+    expect_trap
+    if grep -q 'ARM9 running' build/emu/out.log; then exit 1; fi
+    sed -i '/^entry = /d' nds.toml
+    echo 'dsi = true' >> nds.toml
+    expect_trap
+    sed -i '/^arm7_mode = /d' nds.toml
+    expect_trap
+    # A literal site lives in the ARM7 address space. Keep exactly len bytes.
+    mkdir c7
+    sed -i '/entry:/a\    ffi: Ffi { symbols: ["literal"] }' sender/package.blood
+    cat > c7/literal.c <<'C'
+#include "trap.h"
+_Noreturn void nds_trap(const Trap *);
+void literal(void) {
+    const Trap site = { .kind = 9, .expr = 37, .fn = "driver.check-extra", .len = 12 };
+    nds_trap(&site);
+}
+C
+    cat > sender/main.blood <<'BLOOD'
+namespace sender
+priv extern service Probe { fn literal() = "literal"; }
+pub fn main() -> u8 {
+    provide { Probe } { Probe.literal() }
+    0u8
+}
+BLOOD
+    if "$tool" emu run 8; then echo "missed literal trap" >&2; exit 1; fi
+    grep -Fxq 'crash: ARM7: assertion failed in driver.check (expr 37)' build/emu/out.log
+
+    # Exercise the actual ARM7 stack guard, without relying on data corruption.
+    sed -i 's/"literal"/"consume"/' sender/package.blood
+    printf 'void consume(const void *data, unsigned n) { (void)data; (void)n; }\n' > c7/literal.c
+    cat > sender/main.blood <<'BLOOD'
+namespace sender
+priv extern service Probe { fn consume(data: [u8]) = "consume"; }
+@inline(never)
+priv fn large(n: u8) needs { Probe } {
+    let bytes: [u8; 9216] = [0u8; 9216]
+    bytes[0] = n
+    Probe.consume(bytes)
+}
+pub fn main() -> u8 {
+    provide { nds7.Console, Probe } { large((nds7.System.ticks() & 255u32).to_u8()) }
+    0u8
+}
+BLOOD
+    if "$tool" emu run 8; then echo "missed stack overflow" >&2; exit 1; fi
+    grep -Fq 'crash: ARM7: stack overflow' build/emu/out.log
+
+    # 255 is an ordinary exit code, also when the ARM9 only reports results.
+    printf 'namespace sender\npub fn main() -> u8 { 255u8 }\n' > sender/main.blood
+    if "$tool" emu run 8; then echo "expected exit 255" >&2; exit 1; fi
+    grep -Fxq 'ARM7 ended' build/emu/out.log
+    if grep -q 'crash:' build/emu/out.log; then exit 1; fi
+)
+
+# A trap must be visible when polling the result, waiting for a message
+# or returning from the ARM9 game while ARM7 shuts down.
+(
+    mkdir sites
+    cd sites
+    cp -R ../sender ../receiver ../workspace.blood ../nds.toml .
+    cp ../fault/arm7.blood sender/main.blood
+    cp ../fault/arm9.blood receiver/main.blood
+    expect_site() {
+        if "$tool" emu run 8; then echo "missed ARM7 trap at $1" >&2; exit 1; fi
+        grep -Fxq "crash: ARM7: assertion failed in sender.$1 (expr 1)" build/emu/out.log
+    }
+    expect_site first
+    sed -i 's/41u32/42u32/;s/while nds_ipc.result() is .None {}/while !nds_ipc.Port.pending() { nds_ipc.Port.wait() }/' receiver/main.blood
+    expect_site second
+    printf 'namespace receiver\npub fn main() -> u8 { 0u8 }\n' > receiver/main.blood
+    expect_site first
+)
+
 # Timer 1 belongs either to the ARM7 clock or to libnds microphone capture.
 # An unavailable service must return without sending into an empty FIFO.
 cat > sender/main.blood <<'BLOOD'
@@ -156,7 +270,7 @@ cat > sender/main.blood <<'BLOOD'
 namespace sender
 pub fn main() -> u8 {
     provide { nds7.Console } { nds7.System.ready() }
-    42u8
+    255u8
 }
 BLOOD
 cat > receiver/main.blood <<'BLOOD'
@@ -164,7 +278,7 @@ namespace receiver
 pub fn main() -> u8 {
     provide { nds.Console, nds_ipc.Console } {
         while nds_ipc.result() is .None { nds_ipc.Port.wait() }
-        if nds_ipc.result() != .Some(42u8) { return 1u8 }
+        if nds_ipc.result() != .Some(255u8) { return 1u8 }
         if nds.Mic.start(8000u32) || nds.Wifi.connect(1u32) { return 2u8 }
         nds.Mic.stop()
         let _ = nds.Machine.battery()

@@ -74,6 +74,7 @@ fn link_plan(home: str, dir: str, target: Target) -> Link
         "-D__NDS__", "-DARM9", "-Igen", "-I$src", "-I$home/sdk/runtime/shared", "-I$sdk/libs/libnds/include",
         "-I$wifi/include", "-I$sdk/libs/maxmod/include", "-specs=$specs",
     ]
+    if target is .Game { arm7: .Blood { .. }, .. } { flags.push("-iquote.") } // arm7/gen/functions.h
     if tls != "" {
         let roots = ".section .rodata.nds_roots, \"a\"\n.balign 4\n.global nds_roots\nnds_roots:\n.incbin \"$tls/roots.bin\"\n.global nds_roots_end\nnds_roots_end:\n"
         nds_host.put("$dir/gen/roots.s", roots)?

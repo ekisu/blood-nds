@@ -17,6 +17,15 @@ test "only live traps survive the link, in numeric order" {
     let _ = live.insert(8)
     let result = functions(names, live)
     assert result.contains("{8, \"game.main\"}") && !result.contains("45,")
-    assert live_ids("i32 8, i32 -1\ni32 9), i32 12, i32 24") == "8\n12\n"
+    assert live_ids("i32 8, i32 -1\ni32 9), i32 12, i32 24", .Arm9) == "8\n12\n"
     assert trap("call void @__blood_trap_bounds_id(i32 12, i32 63)") is .Some(t) && t.expr == 63 && t.kind == "bounds"
+}
+
+test "ARM7 trap IDs survive constant propagation" {
+    let store = "store volatile i32 1321435768, ptr getelementptr inbounds nuw (i8, ptr @__blood_last_trap, i32 8), align 4"
+    assert live_ids(store, .Arm7).contains("1321435768\n")
+    assert live_ids(store, .Arm9) == ""
+    let call = "tail call fastcc void @__blood_trap_assertion_failed_id(i32 1891462502)"
+    assert live_ids(call, .Arm7) == "1891462502\n"
+    assert live_ids("%fn = phi i32 [ 23, %a ], [ 30, %b ]", .Arm7) == "23\n30\n"
 }

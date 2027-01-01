@@ -1,8 +1,6 @@
 // No ARM9 application. libnds sets up the CPUs, system FIFO and interrupt
 // dispatch. There is no game frame, rendering, audio setup or Blood heap.
-#include <nds.h>
-#include "config.h"
-#include "ipc.h"
+#include "runtime.h"
 
 #ifdef NDS_EMU
 #include "emu.h"
@@ -10,13 +8,40 @@ static EmuBox emu __attribute__((aligned(32), used)) = {.magic = EMU_MAGIC};
 #endif
 #ifdef NDS_LAB
 #include <fat.h>
-#include <stdio.h>
 #include "unlaunch.h"
 static void timeout(void) {
     static u32 frames;
     if (++frames > NDS_LAB_SECONDS * 60) unlaunch_boot("sdmc:/lab/lab.nds");
 }
 #endif
+
+// The minimal ARM9 has no game console or renderer. Bring up a text screen
+// only for an ARM7 fault. Report it through the usual emulator and Lab paths.
+_Noreturn void stop(const char *why, const char *where) {
+    nds_ipc_stop();
+    consoleDemoInit();
+    consolePrintString("\n BLOOD STOPPED\n\n ");
+    consolePrintString(why);
+    consolePrintString("\n\n ");
+    consolePrintString(where);
+#ifdef NDS_EMU
+    static char line[144]; // melonDS reads main memory, not the DTCM stack.
+    snprintf(line, sizeof(line), "nds> crash: %s %s\n", why, where);
+    for (char *p = line; *p; p++) if (*p == '%') *p = 1;
+    nocashMessage(line);
+    volatile EmuBox *box = memUncached(&emu);
+    box->code = 1;
+    box->state = EMU_CRASHED;
+#endif
+#ifdef NDS_LAB
+    if (fatInitDefault()) {
+        FILE *log = fopen(LAB_LOG, "ab");
+        if (log) { fprintf(log, "crash: %s %s\n", why, where); fclose(log); }
+    }
+    unlaunch_boot("sdmc:/lab/lab.nds");
+#endif
+    for (;;) swiWaitForVBlank();
+}
 
 int main(void) {
 #ifdef NDS_LAB
@@ -35,7 +60,7 @@ int main(void) {
 #endif
 #ifdef NDS_LAB
     if (attached && fatInitDefault()) {
-        FILE *log = fopen("sd:/lab/out.log", "ab");
+        FILE *log = fopen(LAB_LOG, "ab");
         if (log) { fprintf(log, "end: %d\n", code); fclose(log); }
     }
     unlaunch_boot("sdmc:/lab/lab.nds");

@@ -1,0 +1,29 @@
+namespace sender
+
+// Same kind and expression in two functions. LLVM can remove the expression
+// argument and leave just the function ID on each call to the trap routine.
+@inline(never)
+priv fn first(n: u32) -> u8 {
+    assert n != 41u32
+    1u8
+}
+
+@inline(never)
+priv fn second(n: u32) -> u8 {
+    assert n != 42u32
+    2u8
+}
+
+pub fn main() -> u8 {
+    provide { nds7.Console, nds_ipc.Console } {
+        if !nds7.Timer.start(100u32) { return 3u8 }
+        while nds7.System.running() {
+            if nds_ipc.receive() is .Some(n) {
+                if n == 41u32 { return first(n) }
+                return second(n)
+            }
+            nds_ipc.Port.wait()
+        }
+        first(41u32)
+    }
+}
