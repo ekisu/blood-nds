@@ -25,7 +25,7 @@ priv fn address(table: str, name: str) -> u64 fails { nds_host.Error } {
     fail nds_host.error("missing linker symbol $name")
 }
 
-fn check_arm7(table: str, dsi: bool) fails { nds_host.Error } {
+fn check_arm7(table: str, dsi: bool, custom: bool) fails { nds_host.Error } {
     let irq = if dsi { 8192u64 } else { 2048u64 }
     if address(table, "__sp_svc")? + irq != address(table, "__sp_irq_user")? {
         fail nds_host.error("expected $irq bytes for ARM7 IRQ handlers")
@@ -33,9 +33,17 @@ fn check_arm7(table: str, dsi: bool) fails { nds_host.Error } {
     if address(table, "__end__")? + 8192 > address(table, "__sp_usr")? {
         fail nds_host.error("ARM7 program leaves less than 8 KiB for its main stack")
     }
+    // On DS the libc arena ends at the user stack floor. Maxmod's
+    // mmInstall starts a thread and discards the return code. A failed
+    // allocation there can otherwise look like a successful startup.
+    // The pinned libraries consume 644 bytes here in the managed probes.
+    // Reserve at least 1 KiB for them. This is not a bound for user C code.
+    if !dsi && !custom && address(table, "__end__")? + 8192 + 1024 > address(table, "__sp_usr")? {
+        fail nds_host.error("ARM7 leaves less than 1 KiB for managed DS services before the main stack")
+    }
 }
 
-fn link_arm7(home: str, plan: Link, dsi: bool, wraps: Vec<str>, heap: bool)
+fn link_arm7(home: str, plan: Link, dsi: bool, custom: bool, wraps: Vec<str>, heap: bool)
     needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock }
     fails { nds_host.Error, std.sys.IoError } {
     let sdk = nds_host.env("BLOCKSDS")
@@ -43,6 +51,20 @@ fn link_arm7(home: str, plan: Link, dsi: bool, wraps: Vec<str>, heap: bool)
     let src = "$home/sdk/runtime"
     let specs = "$sdk/sys/crts/ds_arm7.specs"
     let dir = "${plan.dir}/arm7"
+    // The BlocksDS CRT copies the entire ARM7 load segment contiguously.
+    // Keep any leading padding for a 64-byte-aligned read-only constant
+    // *inside* the section, both in the load image and at its destination.
+    if !dsi {
+        let layout = nds_host.read_text("$sdk/sys/crts/ds_arm7.ld")?
+        let base = nds_host.read_text(specs)?
+        let path = "%:getenv(BLOCKSDS /sys/crts/ds_arm7.ld)"
+        if !layout.contains(".rodata :") || !base.contains(path) {
+            fail nds_host.error("unexpected BlocksDS ARM7 linker script")
+        }
+        nds_host.put("$dir/compact.ld", layout.replace(".rodata :", ".rodata ALIGN(4) :"))?
+        specs = "$dir/compact.specs"
+        nds_host.put(specs, base.replace(path, "compact.ld"))?
+    }
     let flags: Vec<str> = [
         "-mthumb", "-mcpu=arm7tdmi", "-std=gnu17", "-Os", "-Wall", "-ffunction-sections", "-fdata-sections",
         "-fmacro-prefix-map=$home/=blood-nds/", "-D__NDS__", "-DARM7", "-I../gen", "-I$src/shared",
@@ -91,5 +113,5 @@ fn link_arm7(home: str, plan: Link, dsi: bool, wraps: Vec<str>, heap: bool)
     cmd.args.append_cloned(objects(core)?)
     cmd.args.append_cloned(core.libraries)
     nds_host.run(cmd)?
-    check_arm7(symbols(core, "arm7.elf")?, dsi)?
+    check_arm7(symbols(core, "arm7.elf")?, dsi, custom)?
 }

@@ -31,7 +31,8 @@ pub fn build(home: str, project: Project, mode: Mode) -> str
         nds_host.say("blood  $entry (ARM7)")?
         std.sys.Fs.make_dir_all("$root/build/arm7/gen")?
         emit_ir(project, entry, "build/arm7/ir", "$root/build/arm7/blood.log")?
-        let _ = nds_llvm.lower(home, "$root/build/arm7", .Arm7)?
+        let cpu: nds_llvm.Cpu = if c.dsi { .Arm7 } else { .Thumb7 }
+        let _ = nds_llvm.lower(home, "$root/build/arm7", cpu)?
     }
     let sum = ""
     if c.entry != "" {

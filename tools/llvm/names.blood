@@ -84,13 +84,13 @@ fn sites(mut names: Map<u32, str>, lines: Vec<str>) {
 /// case; functions() intersects them with the original trap sites.
 fn live_ids(ir: str, cpu: Cpu) -> str {
     let ids = ""
-    let prefix = if cpu is .Arm7 { " " } else { "i32 " }
+    let prefix = if cpu is .Arm9 { "i32 " } else { " " }
     let pos = 0u64
     while pos < ir.len {
         let at = ir.find_from(prefix, pos) ?? break
         pos = at + prefix.len
         let id = std.bytes.parse_u64(ir, 10, mut pos) ?? continue
-        if cpu is .Arm7 || ir[pos..ir.len].starts_with(", i32") { ids.push("$id\n") }
+        if !(cpu is .Arm9) || ir[pos..ir.len].starts_with(", i32") { ids.push("$id\n") }
     }
     ids
 }

@@ -27,5 +27,6 @@ test "ARM7 trap IDs survive constant propagation" {
     assert live_ids(store, .Arm9) == ""
     let call = "tail call fastcc void @__blood_trap_assertion_failed_id(i32 1891462502)"
     assert live_ids(call, .Arm7) == "1891462502\n"
+    assert live_ids(call, .Thumb7) == "1891462502\n"
     assert live_ids("%fn = phi i32 [ 23, %a ], [ 30, %b ]", .Arm7) == "23\n30\n"
 }

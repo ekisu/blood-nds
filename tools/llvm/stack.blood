@@ -31,6 +31,38 @@ priv fn insertion(lines: [str], room: u64) -> Option<(u64, u64)> {
     .None
 }
 
+/// Thumb-1 has no conditional BL or PC-relative load into ip. At function
+/// entry use ip to save r0, then compare the caller's SP with the floor
+/// plus the full frame. .save and .pad count disjoint bytes, including
+/// stack space allocated by pushing otherwise unused low registers.
+priv fn thumb_check(body: [str], room: u64, n: u64) -> (u64, str) fails { nds_host.Error } {
+    let bad = nds_host.error("unknown Thumb-1 stack frame")
+    let start = 0u64
+    let bytes = room
+    let thumb = false
+    for i in 0..body.len {
+        let line = body[i]
+        if line == "\t.code\t16" { thumb = true }
+        if line == "\t.fnstart" {
+            if !thumb || start != 0 || i == 0 || !body[i - 1].ends_with(":") { fail bad }
+            start = i + 1
+        }
+        if line.starts_with("\t.save\t") {
+            let tail = line.strip_prefix("\t.save\t{") ?? fail bad
+            let registers = tail.strip_suffix("}") ?? fail bad
+            for reg in registers.split(", ") {
+                if reg != "lr" && reg != "r0" && reg != "r1" && reg != "r2" && reg != "r3" &&
+                    reg != "r4" && reg != "r5" && reg != "r6" && reg != "r7" && reg != "r8" &&
+                    reg != "r9" && reg != "r10" && reg != "r11" && reg != "r12" { fail bad }
+                bytes += 4
+            }
+        }
+    }
+    if start == 0 || start >= body.len || bytes > 16777216 { fail bad }
+    let guard = "\tmov\tip, r0\n\tldr\tr0, .Lnds_limit$n\n\tcmp\tsp, r0\n\tmov\tr0, ip\n\tbhs\t.Lnds_fits$n\n\tbl\tnds_too_deep\n\t.p2align\t2\n.Lnds_limit$n:\n\t.long\tnds_stack_end+$bytes\n.Lnds_fits$n:\n"
+    (start, guard)
+}
+
 fn guard_stack(asm_text: str) -> str fails { nds_host.Error } {
     let result = std.text.with_capacity(asm_text.len)
     let n = 0u64
@@ -41,6 +73,19 @@ fn guard_stack(asm_text: str) -> str fails { nds_host.Error } {
         if lines[i].starts_with("\t.pad\t") { room += pad(lines[i]) }
         if lines[i] != "\t.fnend" && i + 1 < lines.len() { continue }
         let body = lines[start..i + 1]
+        let thumb = for next in body { if next == "\t.thumb_func" { break true } } else { false }
+        if room >= 256 && thumb {
+            n += 1
+            let (at, guard) = thumb_check(body, room, n)?
+            for j in 0..body.len {
+                if j == at { result.push(guard) }
+                result.push(body[j])
+                result.push("\n")
+            }
+            room = 0
+            start = i + 1
+            continue
+        }
         let (before, after) = if room < 256 { (body.len, body.len) } else {
             n += 1
             insertion(body, room) ?? fail nds_host.error("this llc makes room in the stack in another way: see tools/llvm/stack.blood")

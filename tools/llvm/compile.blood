@@ -31,13 +31,14 @@ priv fn compile(tmp: str, todo: Vec<Part>, cpu: Cpu) needs { std.sys.Fs, std.sys
     fails { std.sys.IoError, nds_host.Error } {
     let model = processor(cpu)
     let target = triple(cpu)
+    let passes = if cpu is .Thumb7 { "default<Oz>,default<Oz>" } else { "default<O2>" }
     let optimize: Vec<std.sys.Command> = []
     let emit: Vec<std.sys.Command> = []
     let assemble: Vec<std.sys.Command> = []
     for part in todo {
         let i = part.name
         optimize.push(nds_host.command(tmp, "opt", ["-mcpu=$model", "-mattr=+strict-align",
-            "-passes=function(lower-atomic),default<O2>", "$i.bc", "-o", "$i.opt"]))
+            "-passes=function(lower-atomic),$passes", "$i.bc", "-o", "$i.opt"]))
         emit.push(nds_host.command(tmp, "llc", ["-enable-shrink-wrap=false", "-mcpu=$model", "-mattr=+strict-align",
             "-float-abi=soft", "-O2", "-function-sections", "-data-sections", "-frame-pointer=none",
             "-asm-verbose=0", "-filetype=asm", "$i.opt", "-o", "$i.s"]))

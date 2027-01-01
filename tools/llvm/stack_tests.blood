@@ -10,3 +10,12 @@ test "guard a large frame after all its subtractions, without disturbing a small
     assert (try guard_stack(code.replace("sp, #248", "sp, #1"))) is .Err(_)
     assert (try guard_stack(code.replace("\t.fnend", "\t.pad\t#4\n\t.fnend"))) is .Err(_)
 }
+
+test "Thumb checks the entire saved frame before writing any part of it" {
+    let body = "\t.code\t16\n\t.thumb_func\nfun:\n\t.fnstart\n\t.save\t{r4, r5, r6, r7, lr}\n\tpush\t{r4, r5, r6, r7, lr}\n\t.pad\t#508\n\tsub\tsp, #508\n\t.pad\t#140\n\tsub\tsp, #140\n\t.fnend\n"
+    let checked = guard_stack(body)?
+    assert checked.contains("\t.fnstart\n\tmov\tip, r0\n\tldr\tr0, .Lnds_limit1\n")
+    assert checked.contains("\tcmp\tsp, r0\n\tmov\tr0, ip\n\tbhs\t.Lnds_fits1\n\tbl\tnds_too_deep\n")
+    assert checked.contains("\t.long\tnds_stack_end+668\n.Lnds_fits1:\n\t.save\t")
+    assert (try guard_stack(body.replace("r4, r5", "r4-r5"))) is .Err(_)
+}

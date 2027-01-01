@@ -1,0 +1,41 @@
+namespace nds_llvm
+
+test "DS Thumb optimizes only ARM7 and keeps the u64 reader out of line" {
+    let lines: Vec<str> = ["target triple = \"wasm32-unknown-unknown\"",
+        "define fastcc i64 @blood$$bind.Pack_for_u64_demo(ptr %r) alwaysinline align 64 #0 {",
+        "  ret i64 0", "}"]
+    let ds = rewrite(.Thumb7, "unit", lines, "")?
+    assert ds.contains("thumbv4t-none-unknown-eabi") && ds.contains(" noinline align 4 optsize minsize #0 {")
+    assert !ds.contains("alwaysinline") && processor(.Thumb7) == "arm7tdmi"
+    let twl = rewrite(.Arm7, "unit", lines, "")?
+    assert twl.contains("armv4t-none-unknown-eabi") && twl.contains("alwaysinline align 64")
+    assert !twl.contains("minsize")
+    assert (try thumb_line("define void @unknown() {")) is .Err(_)
+}
+
+test "the ARM7 allocator shrinks its tables and guards the lookup together" {
+    let ir = "@__blood_wasm_bins = private global [400 x i32] zeroinitializer\n"
+    ir.push("@__blood_wasm_sl_bmap = private global [25 x i32] zeroinitializer\n")
+    ir.push("define private i32 @__blood_wasm_find_bin(i32 %start) #0 {\n")
+    ir.push("  %past = icmp uge i32 %start, 400\n")
+    ir.push("  %fl = sub i32 24, %lz\n  %fl4 = shl i32 %fl, 4\n")
+    ir.push("  %slot = getelementptr inbounds [400 x i32], ptr @__blood_wasm_bins, i32 0, i32 %b\n")
+    ir.push("  %sp = getelementptr inbounds [25 x i32], ptr @__blood_wasm_sl_bmap, i32 0, i32 %fl\n}\n")
+    let small = thumb(ir)?
+    assert !small.contains("[400 x") && !small.contains("[25 x")
+    assert small.contains("ptr @__blood_wasm_bins") && small.contains("[160 x i32]")
+    assert small.contains("[10 x i32]") && small.contains("icmp uge i32 %start, 160\n")
+    assert (try thumb(ir.replace("start, 400", "start, 401"))) is .Err(_)
+    assert (try thumb(ir.replace("sub i32 24", "sub i32 25"))) is .Err(_)
+}
+
+test "only the byte equality specialization can call the runtime memcmp" {
+    let ir = "declare i32 @blood_memcmp(ptr, ptr, i32)\n"
+    ir.push("define internal fastcc noundef i1 @blood$$std.slice_eq_nonempty_demo(")
+    ir.push("ptr align 1 %arg_0_ptr, i64 noundef %arg_0_len, ptr align 1 %arg_1_ptr, i64 noundef %arg_1_len) #0 {\n")
+    ir.push("  %r = call fastcc i1 @blood$$std.Eq_for_u8_example(i8 %a, i8 %b)\n  ret i1 %r\n}\n")
+    assert thumb(ir)?.contains("call i32 @blood_memcmp")
+    assert !thumb(ir.replace("Eq_for_u8_", "Eq_for_i8_"))?.contains("call i32 @blood_memcmp")
+    assert !thumb(ir.replace("declare i32 @blood_memcmp", "declare i32 @other"))?.contains("call i32 @blood_memcmp")
+    assert (try write_unsigned(["  ret i8 0"])) is .Err(_)
+}

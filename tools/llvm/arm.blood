@@ -98,6 +98,7 @@ pub fn lower(home: str, dir: str, cpu: Cpu) -> str
     fails { std.sys.IoError, nds_host.Error } {
     let key = tool_key(home)?
     if cpu is .Arm7 { key.push("-arm7") }
+    if cpu is .Thumb7 { key.push("-thumb7") }
     let hash = std.crypto.Sha256.new()
     hash.update(key)
     let parts = shards("$dir/ir", ".ll")?
@@ -113,7 +114,7 @@ pub fn lower(home: str, dir: str, cpu: Cpu) -> str
         && (std.sys.Fs.read_text(receipt) ?? "") == stamp {
         nds_host.say("llvm   unchanged")?
     } else {
-        nds_host.say(if cpu is .Arm7 { "llvm   armv4t" } else { "llvm   armv5te" })?
+        nds_host.say(match cpu { .Arm7 => "llvm   armv4t", .Thumb7 => "llvm   thumbv4t", .Arm9 => "llvm   armv5te" })?
         if std.sys.Fs.exists(receipt)? { std.sys.Fs.remove(receipt)? }
         arm(home, dir, cpu, parts, key)?
         std.sys.Fs.write_atomic(receipt, stamp)?

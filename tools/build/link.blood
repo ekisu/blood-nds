@@ -198,8 +198,8 @@ pub fn link(home: str, dir: str, target: Target)
             std.sys.IoError { path, kind } => std.sys.Stdio.eprintln("blood-nds: $path: $kind; nothing was moved to fast code memory"),
         }
     }
-    if target is .Game { dsi, arm7: .Blood { wraps, .. }, .. } {
-        link_arm7(home, plan, dsi, wraps, heap)?
+    if target is .Game { dsi, arm7: .Blood { wraps, custom, .. }, .. } {
+        link_arm7(home, plan, dsi, custom, wraps, heap)?
     }
     nds_host.run(plan.pack)?
 }

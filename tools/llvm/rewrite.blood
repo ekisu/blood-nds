@@ -2,14 +2,14 @@
 /// Rewrite the remaining target-specific parts of Blood 0.0.28's text IR.
 namespace nds_llvm
 
-pub enum Cpu { Arm9, Arm7 }
+pub enum Cpu { Arm9, Arm7, Thumb7 }
 
 fn triple(cpu: Cpu) -> str {
-    match cpu { .Arm9 => "armv5te-none-unknown-eabi", .Arm7 => "armv4t-none-unknown-eabi" }
+    match cpu { .Arm9 => "armv5te-none-unknown-eabi", .Arm7 => "armv4t-none-unknown-eabi", .Thumb7 => "thumbv4t-none-unknown-eabi" }
 }
 
 fn processor(cpu: Cpu) -> str {
-    match cpu { .Arm9 => "arm946e-s", .Arm7 => "arm7tdmi" }
+    match cpu { .Arm9 => "arm946e-s", .Arm7 => "arm7tdmi", .Thumb7 => "arm7tdmi" }
 }
 
 /// Use the compiler's own step for a non-ASCII letter. The 32-byte vector path costs
@@ -141,5 +141,6 @@ fn rewrite(cpu: Cpu, path: str, lines: Vec<str>, template: str) -> str fails { n
         out.push("\n")
     }
     if out.contains("@llvm.wasm.") { fail nds_host.error("$path: Blood emitted wasm-only code that has no ARM translation") }
+    if cpu is .Thumb7 { return thumb(out)? }
     out
 }

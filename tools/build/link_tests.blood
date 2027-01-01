@@ -86,8 +86,12 @@ test "a Blood ARM7 replaces just the packaged core; services need no ARM9 Blood 
 
 test "check the intervals in the final ARM7 image including the DSi IRQ stack" {
     let ds = "10000 A __sp_svc\n12048 A __sp_irq_user\n1808 A __end__\n10000 A __sp_usr\n"
-    check_arm7(ds, false)?
-    assert (try check_arm7(ds, true)) is .Err(_)
-    assert (try check_arm7(ds.replace("1808", "1809"), false)) is .Err(_)
-    check_arm7(ds.replace("12048", "18192"), true)?
+    check_arm7(ds, false, true)?
+    assert (try check_arm7(ds, true, true)) is .Err(_)
+    assert (try check_arm7(ds.replace("1808", "1809"), false, true)) is .Err(_)
+    check_arm7(ds.replace("1808", "784"), false, false)?
+    assert (try check_arm7(ds.replace("1808", "785"), false, false)) is .Err(_)
+    assert (try check_arm7(ds.replace("1808", "1176"), false, false)) is .Err(_)
+    check_arm7(ds.replace("1808", "1176"), false, true)?
+    check_arm7(ds.replace("12048", "18192"), true, false)?
 }
