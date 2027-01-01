@@ -573,6 +573,18 @@ priv fn head(move dial: nds.TransferConnection) -> bool needs { nds.Frame, nds.S
     false
 }
 
+/// Plausible values in the units of this console's radio. The signal itself depends on the place.
+priv fn link() -> bool needs { nds.Wifi, nds.Machine } {
+    let .Some(l) = nds.Wifi.link() else { return false }
+    let dsi = nds.Machine.is_dsi()
+    let signal = match l.signal {
+        .Some(.Dbm(n)) => dsi && n >= -128i32 && n < 0i32,
+        .Some(.Raw(n)) => !dsi && n > 0u32 && n < 256u32,
+        .None => false,
+    }
+    signal && l.channel is .Some(c) && c >= 1u32 && c <= 14u32 && l.rx_packets > 0u32 && l.tx_packets > 0u32 && l.disconnects.is_some() == dsi
+}
+
 @inline(never)
 priv fn network() needs { nds.Game, nds.Device, Tally, std.sys.Net, nds.SocketInfo } {
     let start = nds.Clock.micros()
@@ -580,6 +592,7 @@ priv fn network() needs { nds.Game, nds.Device, Tally, std.sys.Net, nds.SocketIn
     check("wifi", on)
     nds.Log.line("us to connect ${nds.Clock.micros() - start}")
     if !on { return }
+    check("link", link())
     check("udp", udp() ?? false)
     check("tcp6", tcp6() ?? false)
     match nds.Transfer.open_soon("example.com", 80u32, 10u32) {

@@ -51,6 +51,13 @@ address and subnet mask for `nds.Wifi.ipv4()`. No driver patch is needed.
 `tests/join` checks byte order, leaving a link, an IPv6-only link and
 the `INADDR_NONE` result when lwIP is disabled.
 
+`nds.Wifi.link()` needs no driver patch either, but DSWifi has no public call
+for the access point in use. `WifiHead` in [net.c](../../sdk/runtime/arm9/net.c)
+repeats the beginning of its private `Wifi_MainStruct`, up to `curAp`.
+`tests/loose` fails to compile when the source of DSWifi puts it elsewhere.
+Ordinary DS games use the SDK's binary of the same version, so update both
+together. On a DSi, `disconnects` is `WSTAT_HW_1B1`, counted by `dswifi.patch`.
+
 [arm7.c](../../sdk/runtime/arm7/arm7.c) supplies the DSi core. The linker reserves 8 KiB
 for user interrupt handlers ([#15](https://github.com/ekisu/blood-nds/pull/15)).
 A streaming prototype used 2,064 bytes during WPA2 association; the SDK

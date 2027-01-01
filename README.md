@@ -83,7 +83,7 @@ test "right moves the hero" {
 | `nds.Clock`, `nds.Machine` | Date, microseconds, battery, user name, DSi speed, stack used |
 | [`nds.TimeSource`](docs/system-clock.md) | Monotonic timing and waits. Supply `std.sys.Clock` explicitly with `nds.Clock.AssumeUtc`, a UTC sample or a known fixed offset. |
 | `nds.Camera` | The DSi's two cameras, onto the canvas |
-| `nds.Wifi` | Join saved networks, check the connection and leave |
+| `nds.Wifi` | Join saved networks, check the connection, read its signal and counters, and leave |
 | `nds.Transfer` | Background copies, TCP dialing, file transfers, cancellation and combined wait |
 | `nds.Sockets` | IPv4 and IPv6 TCP streams and UDP datagrams through `std.sys.Net` |
 | [`nds.Random`, `nds.TlsRoots`](docs/security.md) | Optional `std.sys.Random` and `std.sys.TlsRoots` over Mbed TLS and the ROM trust store (`https = true`) |
@@ -181,6 +181,37 @@ lwIP's 8-bit interface index. The game can join with either address family;
 `std.sys.Ipv4Addr` values. It returns `.None` when offline or on an IPv6-only
 link. On an IPv6-only link the SDK checks association and address lifetime,
 since the router probe needs IPv4.
+
+`nds.Wifi.link()` returns a `nds.WifiLink` for a status screen or a log, or
+`.None` when offline. It only reads what DSWifi already counts:
+
+| Field | DS | DSi with `dsi = true` |
+| --- | --- | --- |
+| `channel` | 1 to 14, when the console joined | The same |
+| `signal` | `.Raw`: 1 to 255 in the radio's own units, higher is stronger | `.Dbm`: dBm, about -40 strong and -90 weak |
+| `rx_packets`, `tx_packets` | Packets the driver received, and accepted for sending | The same |
+| `rx_dropped`, `tx_dropped` | Packets that found the driver's buffers full | The same |
+| `disconnects` | `.None` | Ended links and failed attempts, including the game's own `leave` |
+
+The two signal scales cannot be converted or compared. `signal` is `.None`
+until a beacon of the access point is measured, and keeps the last reading
+when beacons stop. The counters are totals since Wi-Fi first started, across
+reconnections. Subtract two readings with `wrapping_sub`. They do not show packets lost
+in the air, in the DSi's Wi-Fi card or in a socket's queue; DSWifi has no
+reading for bit rate, noise or retransmissions.
+
+```blood
+priv fn bars() -> u32 needs { nds.Wifi } {
+    let .Some(link) = nds.Wifi.link() else { return 0u32 }
+    match link.signal {
+        .Some(.Dbm(n)) => if n >= -60i32 { 3u32 } else if n >= -75i32 { 2u32 } else { 1u32 },
+        // A DS has no dBm: choose limits for it by measuring.
+        .Some(.Raw(_)) | .None => 1u32,
+    }
+}
+```
+
+In tests, `nds.FakeWifiControl.set_link` chooses what `link()` returns while online.
 
 #### Datagrams
 

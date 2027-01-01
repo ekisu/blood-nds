@@ -99,6 +99,7 @@ pub extern service Shim {
     fn net_online() -> u32 = "nds_net_online";
     fn net_leave() = "nds_net_leave";
     fn net_ipv4() -> u64 = "nds_net_ipv4";
+    fn net_link(mut out: [u32]) -> u32 = "nds_net_link";
     fn net_problem(mut out: [u8]) -> u32 = "nds_net_problem";
     fn net_attach(fd: i32) -> u32 = "nds_net_attach";
     fn net_detach(connection: u32) -> i32 = "nds_net_detach";
@@ -426,6 +427,22 @@ priv fn wifi_ipv4(pair: u64) -> Option<WifiIpv4> {
     .Some(WifiIpv4 { address, mask })
 }
 
+// What nds_net_link in net.c writes. Zero is an unknown channel or signal.
+// Known signals come as value + 65536, since those of a DSi are negative.
+priv fn wifi_link(radio: u32, out: [u32]) -> Option<WifiLink> {
+    if radio == 0u32 { return .None }
+    let dsi = radio == 2u32
+    let signal: Option<WifiSignal> = if out[1] == 0u32 { .None }
+        else if dsi { .Some(.Dbm(out[1].to_i32() - 65536i32)) }
+        else { .Some(.Raw(out[1] - 65536u32)) }
+    .Some(WifiLink {
+        channel: if out[0] == 0u32 { .None } else { .Some(out[0]) },
+        signal,
+        rx_packets: out[2], rx_dropped: out[3], tx_packets: out[4], tx_dropped: out[5],
+        disconnects: if dsi { .Some(out[6]) } else { .None },
+    })
+}
+
 pub layer HardwareWifi: Wifi needs { Shim } {
     fn connect(seconds: u32) -> bool { Shim.net_connect(seconds) != 0u32 }
     fn join(seconds: u32) { Shim.net_join(seconds) }
@@ -433,6 +450,11 @@ pub layer HardwareWifi: Wifi needs { Shim } {
     fn online() -> bool { Shim.net_online() != 0u32 }
     fn leave() { Shim.net_leave() }
     fn ipv4() -> Option<WifiIpv4> { wifi_ipv4(Shim.net_ipv4()) }
+    fn link() -> Option<WifiLink> {
+        let out: [u32; 7] = [0u32; 7]
+        let radio = Shim.net_link(mut out)
+        wifi_link(radio, out)
+    }
 }
 
 pub layer HardwareTransfer: Transfer needs { Shim } {

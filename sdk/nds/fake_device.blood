@@ -26,6 +26,9 @@ pub service FakeFilesControl {
 pub service FakeWifiControl {
     /// How [[nds.Wifi.join]] ends. `Moving` keeps it pending until the next call here.
     fn answer_join(how: Travel);
+    /// What [[nds.Wifi.link]] returns while online, also after a reconnection. Until then: channel 6,
+    /// no signal reading and zero counters, as on a DS.
+    fn set_link(link: WifiLink);
 }
 pub service FakeTransferControl {
     fn arrive(connection: TransferConnection, data: [u8]);
@@ -465,7 +468,7 @@ priv struct Wire { open: bool, waiting: Vec<u8>, sent: Vec<u8>, port: u32, ended
 priv struct NetState {
     online: bool, joins: Travel, joining: bool,
     wires: Vec<Wire>, ports: Vec<u32>, calls: Travel, pace: u64,
-    completed: bool, problem: str,
+    completed: bool, problem: str, link: WifiLink,
 }
 
 priv fn wire_at(s: NetState, connection: u32) -> Option<u64> {
@@ -563,6 +566,7 @@ priv fn new_net() -> std.sync.Shared<std.sync.Mutex<NetState>> {
         online: false, joins: .Done, joining: false,
         wires: Vec.new(), ports: Vec.new(), calls: .Done, pace: 0,
         completed: false, problem: "",
+        link: WifiLink { channel: .Some(6u32), signal: .None, rx_packets: 0u32, rx_dropped: 0u32, tx_packets: 0u32, tx_dropped: 0u32, disconnects: .None },
     })
 }
 
@@ -596,6 +600,10 @@ pub layer FakeWifi: Wifi, FakeWifiControl, FakeLinks {
             if s.online { wifi_ipv4(0xc0a80002ffffff00u64) } else { .None }
         })
     }
+    fn link() -> Option<WifiLink> {
+        state.with_mutex<NetState, Option<WifiLink>>(|mut s: NetState| { if s.online { .Some(s.link) } else { .None } })
+    }
+    fn set_link(link: WifiLink) { state.with_mutex<NetState, ()>(|mut s: NetState| { s.link = link }) }
 }
 
 // FakeTransfer uses the card from FakeFiles and the network from FakeWifi.

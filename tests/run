@@ -497,6 +497,26 @@ fn invalid(fd: std.os.Fd) -> bool needs { nds.Transfer } {
 END
 must_fail "type_mismatch" blood check --offline
 rm game/wrong_stream.blood
+echo "== the channel, signal and counters of the link, on a DS and on a DSi"
+"$tool" new "$tmp/link" --from "path:$root" > /dev/null; cd "$tmp/link"; rm -f game/*_tests.blood
+cat > game/main.blood <<'GAME'
+namespace game
+
+pub fn main() -> u8 {
+    provide { nds.Console } {
+        if nds.Wifi.link() is .Some(_) || !nds.Wifi.connect(40u32) { return 1u8 }
+        let .Some(link) = nds.Wifi.link() else { return 2u8 }
+        let signal = match link.signal { .Some(.Dbm(n)) => "$n dBm", .Some(.Raw(n)) => "$n raw", .None => "unknown" }
+        nds.Log.line("channel ${link.channel ?? 0u32}, $signal, counts disconnects ${link.disconnects.is_some()}")
+        if link.rx_packets == 0u32 || link.tx_packets == 0u32 { return 3u8 }
+        nds.Wifi.leave()
+        if nds.Wifi.link() is .None { 0u8 } else { 4u8 }
+    }
+}
+GAME
+says '^channel 6, [1-9][0-9]* raw, counts disconnects false' "$tool" emu run 60
+echo 'dsi = true' >> nds.toml
+says '^channel 6, -[1-9][0-9]* dBm, counts disconnects true' "$tool" emu run 60
 echo "== a slow program notices that the network is gone"
 cat > game/main.blood <<'END'
 namespace game

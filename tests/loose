@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# tests/loose: what the lab and a program do when an access point takes the console and lets it go. The code
+# tests/loose: what the lab and a program do when an access point takes the console and lets it go, and what
+# nds.Wifi.link() says of it. The code
 # is that of DSWifi with nix/dswifi.patch, sdk/runtime/arm9/net.c and apps/lab/lab.c. The card, the access points and
 # the time are made up, in tests/loose-sim.c. BLOOD_NDS_LWIP is the lwip folder of DSWifi's source.
 set -euo pipefail
@@ -48,6 +49,9 @@ printf '#pragma once\nstruct in6_addr { int x; };\n' > "$tmp/stub/netinet/in.h"
     echo '}'
 } > "$tmp/lab_part.h"
 sed -n '/^static bool online(void)/,/^\/\/ The same while the program goes on/p' "$root/sdk/runtime/arm9/net.c" > "$tmp/net_part.h"
+sed -n '/^u32 nds_net_link(/,/^}/p' "$root/sdk/runtime/arm9/net.c" > "$tmp/link_body.h"
+sed -n '/^typedef struct {$/{h;:a;n;H;/^}/!ba;/^} WifiHead;/{x;p}}' "$root/sdk/runtime/arm9/net.c" > "$tmp/link_head.h"
+{ cat "$tmp/link_head.h"; echo 'extern const volatile WifiHead *WifiData;'; cat "$tmp/link_body.h"; } > "$tmp/link_part.h"
 # DSWifi's choice, by the made-up clock
 cat > "$tmp/choice.c" <<'END'
 #include <time.h>

@@ -239,7 +239,7 @@ test "console DNS resolves literals while offline and sends names to the DS" {
 
 test "sockets cannot open before the game joins Wi-Fi" {
     provide { nds.Console.Emulated, nds.Sockets } {
-        assert !nds.Wifi.online()
+        assert !nds.Wifi.online() && nds.Wifi.link() is .None
         // This synthetic descriptor never belongs to the console socket pool.
         let foreign = std.os.from_raw(0i32)
         assert (try nds.SocketInfo.peer(foreign)) is .Err(_)
