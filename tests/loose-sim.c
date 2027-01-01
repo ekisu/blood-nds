@@ -29,8 +29,13 @@ static void watch_wifi(void) {
     Wifi_DisconnectAP();
 }
 #include "net_part.h"
+bool sim_dsi = true;
+#define isDSiMode() sim_dsi
+#define NDS_DSI true
+#include "link_part.h"
 
 void program_begin(void) { gone = false; net_frame = NULL; }
+u32 program_link(u32 *out, u32 room) { return nds_net_link(out, room); }
 void program_turn(void) {
     if (!online()) { join(20, NULL); return; }
     turn();
@@ -42,12 +47,15 @@ void program_turn(void) {
 #include <stdlib.h>
 #include "common/wifi_shared.h"
 #include "arm7/twl/ath/wmi.h"
+#include "link_head.h"
 
 void Wifi_TWL_Update(void);
 void data_handle_auth(u8 *, u32, const u8 *, const u8 *);
 void wmi_handle_pkt(u16, u8 *, u32, u32);
 void program_begin(void);
 void program_turn(void);
+u32 program_link(u32 *out, u32 room);
+extern bool sim_dsi;
 void forget_all(void);
 
 static int now; // frames
@@ -260,8 +268,48 @@ static void both_go_and_return(void) {
     if (now == 60 * 60) end_of_link(1);
 }
 
-int main(void) {
-    const Point weak = {{2, 0, 0, 0, 0, 1}, 1, -70, true, HOLDS}, good = {{2, 0, 0, 0, 0, 11}, 11, -45, true, HOLDS};
+// nds.Wifi.link(): what nds_net_link reads from the real structures of DSWifi
+static void check(const char *name, bool good) { printf("%s program link: %s\n", good ? "ok    " : "FAILED", name); failed += !good; }
+static void links(Point a, Point b) {
+    _Static_assert(offsetof(WifiHead, ap) == offsetof(Wifi_MainStruct, curAp), "net.c has the beginning of Wifi_MainStruct wrong");
+    u32 got[7], before;
+    begin();
+    points[0] = a; points[1] = b;
+    length = 600 * 60;
+    change = NULL;
+    if (setjmp(time_is_up)) { check("joined", false); return; }
+    check("nothing before joining", !program_link(got, 7));
+    while (!program_link(got, 7)) program_turn();
+    check("the channel and dBm of the strongest", program_link(got, 7) == 2 && on == 1 && got[0] == 11 && (int)got[1] - 65536 == -45);
+    check("no room, no answer", !program_link(got, 6));
+    points[0].signal = -30;
+    beacon(&points[0]);
+    check("a beacon of another access point changes nothing", program_link(got, 7) && got[0] == 11 && (int)got[1] - 65536 == -45);
+    points[1].signal = -63;
+    beacon(&points[1]);
+    check("a beacon of this one changes the signal", program_link(got, 7) && (int)got[1] - 65536 == -63);
+    shared.stats[WSTAT_RXQUEUEDPACKETS] = 1; shared.stats[WSTAT_RXQUEUEDLOST] = 2;
+    shared.stats[WSTAT_TXQUEUEDPACKETS] = 3; shared.stats[WSTAT_TXQUEUEDREJECTED] = 0xffffffff;
+    check("the counters in order", program_link(got, 7) && got[2] == 1 && got[3] == 2 && got[4] == 3 && got[5] == 0xffffffff);
+    before = got[6];
+    points[1].there = false;
+    end_of_link(1);
+    for (int i = 0; i < 3; i++) program_turn();
+    while (!program_link(got, 7)) program_turn();
+    check("after a loss, the other one's channel and signal", on == 0 && got[0] == 1 && (int)got[1] - 65536 == -30);
+    check("the loss is counted and the packets stay", got[6] > before && got[2] == 1);
+    shared.rssi = 99;
+    for (int i = 0; i < WIFI_MAX_AP; i++) shared.aplist[i].rssi = 0;
+    check("no signal until one is measured", program_link(got, 7) && got[1] == 0 && got[0] == 1);
+    for (int i = 0; i < WIFI_MAX_AP; i++) shared.aplist[i].rssi = 200;
+    sim_dsi = false;
+    check("a DS: raw units and no disconnections", program_link(got, 7) == 1 && got[1] - 65536 == 200 && got[6] == 0);
+    sim_dsi = true;
+    memset(shared.aplist, 0, sizeof(shared.aplist));
+    check("out of the list, no signal", program_link(got, 7) && got[1] == 0 && got[0] == 1);
+}
+
+int main(void) {    const Point weak = {{2, 0, 0, 0, 0, 1}, 1, -70, true, HOLDS}, good = {{2, 0, 0, 0, 0, 11}, 11, -45, true, HOLDS};
     Point none = good, bad = weak, near = weak, late = good;
     none.there = false;
     bad.fault = LETS_GO;
@@ -294,6 +342,7 @@ int main(void) {
     scene("one loss, with one", 300, weak, none, one_loss, 6, ANY, false);
     scene("one loss, with two", 300, weak, good, one_loss, 6, SECOND, false);
     scene("both go away for 60 s", 300, weak, good, both_go_and_return, 85, ANY, false);
+    links(weak, good);
     if (failed) printf("%d failed\n", failed);
     return failed != 0;
 }

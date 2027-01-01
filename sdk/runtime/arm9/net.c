@@ -158,6 +158,46 @@ u64 nds_net_ipv4(void) {
     return ((u64)ntohl(ip.s_addr) << 32) | ntohl(mask.s_addr);
 }
 
+// DSWifi has no call that tells which access point is in use. This is how its private Wifi_MainStruct
+// begins, in the SDK's build and in nix/dswifi.nix. tests/loose compares it with DSWifi's source.
+typedef struct {
+    u8 modes[6];
+    u32 flags7;
+    u16 reqFlags;
+    u32 counter7;
+    u16 mac[3];
+    u8 library_modes[2];
+    Wifi_AccessPoint ap;
+} WifiHead;
+extern const volatile WifiHead *WifiData;
+
+// 0 when offline, 1 for a DS's radio and 2 for a DSi's. out takes the channel, the signal, the packets
+// received, lost, sent and refused, and the disconnections. See wifi_link in hardware.blood.
+u32 nds_net_link(u32 *out, u32 room) {
+    if (room < 7 || !online()) return 0;
+    bool dsi = NDS_DSI && isDSiMode();
+    out[0] = WifiData->ap.channel;
+    // The signal DSWifi keeps apart is the last network's until a beacon of this one comes. The list of
+    // access points has the address beside each signal.
+    out[1] = 0;
+    int heard = Wifi_GetNumAP();
+    for (int i = 0; i < heard; i++) {
+        Wifi_AccessPoint ap;
+        if (Wifi_GetAPData(i, &ap) != WIFI_RETURN_OK) continue;
+        int same = 0;
+        while (same < 6 && ap.bssid[same] == WifiData->ap.bssid[same]) same++;
+        if (same < 6) continue;
+        if (ap.rssi) out[1] = ap.rssi + 65536;
+        break;
+    }
+    out[2] = Wifi_GetStats(WSTAT_RXQUEUEDPACKETS);
+    out[3] = Wifi_GetStats(WSTAT_RXQUEUEDLOST);
+    out[4] = Wifi_GetStats(WSTAT_TXQUEUEDPACKETS);
+    out[5] = Wifi_GetStats(WSTAT_TXQUEUEDREJECTED);
+    out[6] = dsi ? Wifi_GetStats(WSTAT_HW_1B1) : 0; // nix/dswifi.patch counts here. On a DS it is a hardware register
+    return dsi ? 2 : 1;
+}
+
 // Standard Blood sockets and transfers each own their descriptors.
 static bool sock_online(void) { return online(); }
 #include "sockets.h"

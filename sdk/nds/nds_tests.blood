@@ -439,6 +439,41 @@ test "Wifi IPv4 follows the connection" {
     }
 }
 
+test "a Wi-Fi link keeps the units of each radio and tells unknown from zero" {
+    let none: [u32; 7] = [0u32; 7]
+    assert wifi_link(0u32, none) is .None
+    let .Some(quiet) = wifi_link(1u32, none) else { assert false; return }
+    assert quiet.channel is .None && quiet.signal is .None && quiet.disconnects is .None && quiet.rx_packets == 0u32
+    let ds: [u32; 7] = [13u32, 65536u32 + 200u32, 1u32, 2u32, 3u32, 4u32, 5u32]
+    assert wifi_link(1u32, ds) == .Some(WifiLink {
+        channel: .Some(13u32), signal: .Some(.Raw(200u32)),
+        rx_packets: 1u32, rx_dropped: 2u32, tx_packets: 3u32, tx_dropped: 4u32, disconnects: .None,
+    })
+    let dsi: [u32; 7] = [6u32, 65536u32 - 72u32, 0xffffffffu32, 0u32, 3u32, 0u32, 0u32]
+    assert wifi_link(2u32, dsi) == .Some(WifiLink {
+        channel: .Some(6u32), signal: .Some(.Dbm(-72i32)),
+        rx_packets: 0xffffffffu32, rx_dropped: 0u32, tx_packets: 3u32, tx_dropped: 0u32, disconnects: .Some(0u32),
+    })
+}
+
+test "the fake Wi-Fi link follows the connection and what the test sets" {
+    provide { FakeDevice } {
+        assert Wifi.link() is .None
+        FakeWifiControl.answer_join(.Moving)
+        Wifi.join(5u32)
+        assert Wifi.link() is .None
+        FakeWifiControl.answer_join(.Done)
+        let .Some(first) = Wifi.link() else { assert false; return }
+        assert first.channel == .Some(6u32) && first.signal is .None && first.disconnects is .None
+        let weak = WifiLink { signal: .Some(.Dbm(-85i32)), rx_dropped: 9u32, disconnects: .Some(1u32), ..first }
+        FakeWifiControl.set_link(weak)
+        assert Wifi.link() == .Some(weak)
+        Wifi.leave()
+        assert Wifi.link() is .None
+        assert Wifi.connect(1u32) && Wifi.link() == .Some(weak)
+    }
+}
+
 priv fn join_in_background() needs { Wifi } {
     Wifi.join(5u32)
 }
