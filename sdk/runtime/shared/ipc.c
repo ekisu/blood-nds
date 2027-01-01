@@ -131,6 +131,7 @@ bool nds7_claim_mic(void) {
 }
 void nds7_release_mic(void) { shared->mic = 0; }
 void nds_ipc_stop(void) {
+    if (!shared || shared->stop) return; // An ARM9 fault can precede attach.
     shared->stop = 1;
     notify();
 }

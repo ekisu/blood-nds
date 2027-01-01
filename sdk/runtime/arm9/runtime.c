@@ -225,6 +225,9 @@ static void crash_keep(const char *what) {
 #endif
 
 _Noreturn void stop(const char *why, const char *where) {
+#ifdef NDS_ARM7
+    nds_ipc_stop();
+#endif
     crash_screen();
     printf("\n BLOOD STOPPED\n\n %s\n\n %s", why, where);
     fflush(stdout);
