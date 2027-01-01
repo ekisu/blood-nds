@@ -530,6 +530,7 @@ pub fn main() -> u8 {
 }
 END
 echo '"cut" offline 3600' > script.txt; "$tool" emu run 180 script.txt
+echo "== bursts of UDP on an emulated DSi"; "$root/tests/udp"
 }
 
 # Files, scripts, threads and memory in ROMs

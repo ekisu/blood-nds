@@ -1,0 +1,5 @@
+name = "burst"
+title = "Blood bursts"
+entry = "burst.main"
+dsi = true
+heap_kb = 1024

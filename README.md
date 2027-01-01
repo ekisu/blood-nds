@@ -215,6 +215,10 @@ scope. An oversized packet is discarded with `EMSGSIZE` and leaves previous
 contents intact. An empty datagram succeeds with `len == 0`; an empty queue
 gives `WouldBlock`. `std.sys.dial_udp` selects a fixed peer.
 
+On a DSi build a socket keeps up to 47 datagrams that the program has not read
+yet, and drops the next ones. Each takes 1600 bytes of the C heap, even a small
+one, so a full socket holds about 74 KB. Other builds keep 9. Read until `WouldBlock` in every frame.
+
 #### Streams
 
 `connect` takes an optional timeout. The returned socket is blocking.

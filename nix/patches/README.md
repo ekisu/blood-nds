@@ -44,7 +44,14 @@ and its bundled lwIP. Review each group separately when updating:
 | ARM7 `wmi.twl.c`, `wpa.twl.c`, [wpa_keys.h](../../sdk/runtime/arm7/wpa_keys.h) | Check WPA2 message lengths, replay counters and message integrity codes before accepting keys. Avoid reinstalling the same key. | `tests/mic`, `tests/keys`, then association and rekey on a DSi |
 | ARM7 `card.twl.c`, `sdio.twl.c`, `update.twl.c` | Bound every wait while the card starts. Start it again when it refuses, at growing intervals, or when it says nothing for 10 s. Stop when the ARM9 turns Wi-Fi off. See [below](#a-card-that-does-not-start). | `tests/card`, then repeated cold and warm starts on a DSi |
 | ARM7 card and queues, `wifi_shared.h`, ARM9 `lwip/` | Buffer bursts, move packets with fewer copies and speed up checksums. The extra memory is budgeted for DSi builds. | Check simultaneous send and receive on a DSi; watch drops, memory use and throughput. |
-| lwIP `tcp.c`, `lwipopts.h`, `sys.c` | Adjust socket and queue limits, the TCP timer and retransmission delays so a short radio outage need not stall a game for seconds. | `tests/tcp all` compares the two clocks under simulated loss and delay. |
+| lwIP `tcp.c`, `lwipopts.h`, `sys.c` | Adjust socket and queue limits, the TCP timer and retransmission delays so a short radio outage need not stall a game for seconds. | `tests/tcp all` compares the two clocks under simulated loss and delay. `tests/udp` measures the queue for datagrams. |
+
+The DSi queue for unread datagrams has 48 places, one of them always empty. At
+10, a burst of 40 left 9 for a program that was busy meanwhile. The longer
+queue costs each UDP socket 152 bytes, and up to 75,200 bytes instead of 14,400
+when nobody reads it. [tests/udp](../../tests/udp) measures this on an emulated
+DSi and checks that reading or closing frees the packets. Bursts and loss on a
+real radio need a DSi. Ordinary DS builds keep the SDK's queue of 10.
 
 The ARM9 runtime uses DSWifi's existing `Wifi_GetIPInfo` to read both IPv4
 address and subnet mask for `nds.Wifi.ipv4()`. No driver patch is needed.

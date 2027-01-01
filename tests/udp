@@ -1,0 +1,64 @@
+#!/usr/bin/env perl
+# tests/udp: how many datagrams a socket of a DSi program keeps while the program is busy, and the memory they take.
+# The program is tests/burst, on an emulated DSi with the DSWifi of BLOOD_NDS_WIFI. This answers it, in a network
+# of its own. It says nothing of how fast a real radio brings them.
+use strict;
+use warnings;
+use Cwd 'abs_path';
+use File::Basename 'dirname';
+use File::Temp 'tempdir';
+use IO::Socket::INET;
+
+if (!$ENV{UDP_ALONE}) {
+    $ENV{UDP_ALONE} = 1;
+    exec 'unshare', '--map-root-user', '--net', $^X, abs_path($0), @ARGV or die "unshare: $!\n";
+}
+socket(my $raw, 2, 2, 0) or die;
+my $up = pack 'a16 s x22', 'lo', 0x41;
+ioctl($raw, 0x8914, $up) or die "lo: $!\n"; # SIOCSIFFLAGS, up and running
+
+my $root = abs_path(dirname(abs_path($0)) . '/..');
+my $tmp = tempdir(CLEANUP => 1);
+system('cp', '-R', "$root/tests/burst", "$tmp/burst") == 0 or die;
+chdir "$tmp/burst" or die;
+system('rm', '-rf', 'build', '.nds');
+mkdir "$tmp/card" or die;
+
+my $door = IO::Socket::INET->new(Proto => 'udp', LocalAddr => '127.0.0.1', LocalPort => 5052) or die "5052: $!";
+my $owner = $$;
+my $host = fork // die;
+if (!$host) {
+    while (my $from = $door->recv(my $ask, 64)) {
+        my ($count, $size) = $ask =~ /^(\d+) (\d+)$/ or next;
+        for my $i (0 .. $count - 1) {
+            $door->send(pack('N', $i) . 'x' x ($size - 4), 0, $from);
+            select undef, undef, undef, 0.002;
+        }
+    }
+    require POSIX;
+    POSIX::_exit(0);
+}
+END { if ($host && $$ == $owner) { my $code = $?; kill 'TERM', $host; waitpid $host, 0; chdir '/'; $? = $code } }
+
+my $said = `"$root/build/blood-nds" emu live "$tmp/card" 90 2>&1 < /dev/null`;
+my $code = $?;
+my ($bad, %got, %held) = (0);
+sub check { my ($ok, $what) = @_; print $ok ? "ok     $what\n" : "FAILED $what\n"; $bad ||= !$ok }
+for (split /\n/, $said) {
+    /^burst (\d+) of (\d+): got (\d+) wrong (\d+) socket (\d+) held (\d+) drained (-?\d+) left (-?\d+)/ or next;
+    print "$_\n";
+    $got{"$1 $2"} = $3;
+    $held{"$1 $2"} = $6;
+    check($4 == 0, "$1 of $2 bytes: what arrives is whole and in order");
+    check($8 <= 0, "$1 of $2 bytes: nothing stays behind") if $1 > 1;
+}
+check($code == 0, 'the program ends well');
+check(($got{'9 1200'} // 0) == 9, '9 datagrams wait');
+check(($got{"40 $_"} // 0) == 40, "40 datagrams of $_ bytes wait") for 64, 1200;
+check(($got{'80 1200'} // 0) == 47, 'a socket stops at 47');
+check(($held{'80 1200'} // 1e9) <= 80 * 1024, 'and at 80 KB');
+my ($kept, $left) = $said =~ /^closed unread: held (\d+) left (-?\d+)/m;
+print "closed unread: held $kept left $left\n" if defined $kept;
+check(defined $left && $kept > 40 * 1200 && $left <= 0, 'closing frees what nobody read');
+print $said if $bad;
+exit $bad;
