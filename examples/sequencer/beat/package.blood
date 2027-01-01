@@ -1,0 +1,10 @@
+Package {
+    name: "beat"
+    entry: "beat.main"
+    caps: []
+    deps: [
+        Dep { name: "score", caps: [], allow_ffi: true }
+        Dep { name: "nds7", caps: [], allow_ffi: true }
+        Dep { name: "nds_ipc", caps: [], allow_ffi: true }
+    ]
+}

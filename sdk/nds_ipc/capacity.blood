@@ -1,0 +1,4 @@
+namespace nds_ipc
+
+// Replaced by sync with the nds.toml value for tests in a game workspace.
+const CAPACITY: u64 = 2048

@@ -150,6 +150,13 @@
             cp tests/tls-provider/c/profile.c sample/c/
             (cd sample && "$out/bin/blood-nds" build)
             test -s sample/build/sample.nds
+            cp -r examples/sequencer sample-dual
+            chmod -R u+w sample-dual
+            (cd sample-dual && "$out/bin/blood-nds" build)
+            test -s sample-dual/build/arm7/arm7.elf
+            cmp sdk/nds7/services.blood sample-dual/.nds/nds7/services.blood
+            cmp sdk/nds_ipc/ipc.blood sample-dual/.nds/nds_ipc/ipc.blood
+            grep -Fxq 'const CAPACITY: u64 = 2048' sample-dual/.nds/nds_ipc/capacity.blood
           '';
         };
 

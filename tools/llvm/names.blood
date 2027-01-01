@@ -78,15 +78,19 @@ fn sites(mut names: Map<u32, str>, lines: Vec<str>) {
     }
 }
 
-/// Keep pairs of i32 constants after optimization. The first is a possible crash ID.
-fn live_ids(ir: str) -> str {
+/// The ARM9 table uses the first of a pair of i32 constants. Small ARM7
+/// programs often specialize away the expression or the whole call, leaving
+/// a single argument, a store or a phi. Keep integer candidates in that
+/// case; functions() intersects them with the original trap sites.
+fn live_ids(ir: str, cpu: Cpu) -> str {
     let ids = ""
+    let prefix = if cpu is .Arm9 { "i32 " } else { " " }
     let pos = 0u64
     while pos < ir.len {
-        let at = ir.find_from("i32 ", pos) ?? break
-        pos = at + 4
+        let at = ir.find_from(prefix, pos) ?? break
+        pos = at + prefix.len
         let id = std.bytes.parse_u64(ir, 10, mut pos) ?? continue
-        if ir[pos..ir.len].starts_with(", i32") { ids.push("$id\n") }
+        if !(cpu is .Arm9) || ir[pos..ir.len].starts_with(", i32") { ids.push("$id\n") }
     }
     ids
 }

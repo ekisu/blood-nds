@@ -19,7 +19,9 @@ echo "== host tools"
   blood test --offline --frozen
   blood build blood_nds.main --offline --frozen --release -o "$tool"
 )
-echo "== nds package"; (cd "$root/sdk/nds" && blood test)
+for pkg in nds nds7 nds_ipc; do
+  echo "== $pkg package"; (cd "$root/sdk/$pkg" && blood test)
+done
 echo "== ARM9 file handles and read errors"
 cc -std=c11 -Wall -Wextra -Werror "$root/tests/fs-reader.c" -o "$tmp/fs-reader"
 "$tmp/fs-reader"
@@ -53,6 +55,7 @@ echo "== structured events and a literal script marker"
   if grep -Fq 'opening the level' build/emu/out.log; then exit 1; fi
   test -s build/emu/shot-1.png
 )
+echo "== ARM7 entries"; "$root/tests/arm7"
 echo "== stopwatch"; (cd "$root/examples/stopwatch" && "$tool" test && "$tool" build)
 echo "== breakout"; (cd "$root/examples/breakout" && "$tool" test && "$tool" test --rom && "$tool" build)
 echo "== HTTP/1.1 over sockets"

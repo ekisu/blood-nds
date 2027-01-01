@@ -38,3 +38,8 @@ test "filtering a ROM does not carry over a main or a test's doc comment" {
     assert skip_reason("", "run()?") == "it uses ?"
     assert skip_reason("tape: Tape", "") == "it takes a tape"
 }
+
+test "generated ARM packages do not become test sources" {
+    let list = members("Workspace { members: [\"view\", \"beat\", \".nds/nds7\", \".nds/nds_ipc\", \".nds/nds\"] }")
+    assert list == .Some(["view", "beat"])
+}

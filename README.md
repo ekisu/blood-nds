@@ -137,7 +137,16 @@ An emulated DS at 67 MHz takes:
 
 ## Settings
 
-`nds.toml` is read as TOML. Quote string values and use `true` or `false` for switches. It takes `name`, `title`, `author`, `entry`, `heap_kb` (up to 3072), `test_heap_kb` (the heap in the ROM of `test --rom`, the same as `heap_kb` unless given), `stack_kb` (see [Limits](#limits)), `dsi`, `https`, `ui` and `crash_log` (see [On a real DS](#on-a-real-ds)). With `dsi = true` the game opens only on a DSi, runs at 134 MHz and may use up to 12288 KB. Without it the game runs on every model, and `nds.Machine.is_dsi` tells them apart.
+`nds.toml` is read as TOML. Quote string values and use `true` or `false` for switches. It takes `name`, `title`, `author`, `entry`, [the optional ARM7 settings](docs/arm7.md), `heap_kb` (up to 3072), `test_heap_kb` (the heap in the ROM of `test --rom`, the same as `heap_kb` unless given), `stack_kb` (see [Limits](#limits)), `dsi`, `https`, `ui` and `crash_log` (see [On a real DS](#on-a-real-ds)). With `dsi = true` the game opens only on a DSi, runs at 134 MHz and may use up to 12288 KB. Without it the game runs on every model, and `nds.Machine.is_dsi` tells them apart.
+
+### Run code on ARM7
+
+Your game runs on ARM9 by default. To give ARM7 its own loop, set both
+`entry = "game.main"` and `arm7_entry = "beat.main"`. Set just `arm7_entry`
+to let ARM9 wait for the ARM7 application to finish. With both entries, an
+`nds_ipc.Link<Down, Up>` gives each CPU an end with its own message types.
+`ipc_bytes` sets the ring capacity in each direction (default: 2048). See
+[the examples, services and typed messages](docs/arm7.md).
 
 ### Joining Wi-Fi
 

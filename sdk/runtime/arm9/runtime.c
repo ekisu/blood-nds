@@ -183,22 +183,7 @@ static void finish(const char *how, bool crashed, int code) {
 
 // ---- crash screen ----
 
-// What Blood records before it stops (@__blood_last_trap in its runtime).
-typedef struct { u32 kind, expr; const char *fn; u32 len; } Trap;
-
-static const char *const trap_names[] = {
-    "stopped", "integer overflow", "division by zero", "shift too large", "index out of bounds",
-    "requires not met", "ensures not met", "out of memory", "step budget spent", "assertion failed",
-    "text cut inside a letter", "heap budget spent", "callback off thread", "host memory limit",
-    "call depth limit", "copy budget spent", "host step limit", "empty read", "use after free",
-    "double free", "changed under a view", "deadlock",
-};
-
-static const char *function_name(u32 id) {
-    for (u32 i = 0; nds_functions[i].id; i++)
-        if (nds_functions[i].id == id) return nds_functions[i].name;
-    return "?";
-}
+#include "trap.h"
 
 // Add the crash to the file crash_log of nds.toml, for whoever did not write down what the screen said. The file
 // keeps the last ones, within a few KB. Nothing here asks for memory, which may be what ran out.
@@ -243,10 +228,16 @@ static void crash_keep(const char *what) {
 #endif
 
 _Noreturn void stop(const char *why, const char *where) {
+#ifdef NDS_ARM7
+    nds_ipc_stop();
+#endif
     crash_screen();
     printf("\n BLOOD STOPPED\n\n %s\n\n %s", why, where);
     fflush(stdout);
-    for (int i = 0; i < 16; i++) soundKill(i);
+#ifdef NDS_ARM7
+    if (nds7_has(NDS7_SOUND))
+#endif
+        for (int i = 0; i < 16; i++) soundKill(i);
     char line[256];
     snprintf(line, sizeof(line), "crash: %s %s", why, where);
     for (char *c = line, *to = line; ; c++) {
@@ -361,6 +352,9 @@ static void show_frame(void) {
     alive();
     if (space_frame) space_frame();
     cothread_yield_irq(IRQ_VBLANK); // other threads, such as the network's, run meanwhile
+#ifdef NDS_ARM7
+    (void)nds_ipc_result(); // Show a fault even if the game never reads its queues.
+#endif
     if (ui_frame) ui_frame();
     video_frame();
 }
@@ -440,7 +434,13 @@ int main(int argc, char **argv) {
 #endif
     if (isDSiMode()) setCpuClock(NDS_DSI); // loaders leave it either way
     video_init();
+#ifdef NDS_ARM7
+    if (!nds_ipc_attach()) stop("ARM7 startup failed", "custom entry must call System.ready()");
+    // The ARM7 bootstrap has already enabled sound. A second enable
+    // would clear channels that its application may already be using.
+#else
     soundEnable();
+#endif
 #ifdef NDS_LAB
     irqSet(IRQ_VBLANK, lab_vblank);
 #else
@@ -452,6 +452,12 @@ int main(int argc, char **argv) {
     play_start();
 #endif
     int code = run_program(argc, argv);
+#ifdef NDS_ARM7
+    nds_ipc_stop();
+    u32 start = systemCounterGetTicks();
+    while (!nds_ipc_result() && (u32)systemCounterGetTicks() - start < BUS_CLOCK / 64 / 4)
+        nds_ipc_wait();
+#endif
     check_stack();
     char how[32];
     snprintf(how, sizeof(how), "end: %d", code);

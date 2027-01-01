@@ -1,0 +1,117 @@
+/// Link after the final ARM9 layout is known. Only a Blood program that uses
+/// the allocator needs an arena in main RAM, reserved in the ARM9 ELF.
+namespace nds_build
+
+fn arm7_heap(plan: Link) -> bool needs { std.sys.Process } fails { nds_host.Error, std.sys.IoError } {
+    let names = nds_host.capture(nds_host.command(plan.dir, "${plan.prefix}nm", ["-u", "arm7/blood.o"]))?
+    for word in names.split_whitespace() {
+        if word == "__heap_base" || word == "nds_mem_pages" { return true }
+    }
+    false
+}
+
+priv fn symbols(plan: Link, elf: str) -> str needs { std.sys.Process } fails { nds_host.Error, std.sys.IoError } {
+    nds_host.capture(nds_host.command(plan.dir, "${plan.prefix}nm", ["-t", "d", "--defined-only", elf.clone()]))?
+}
+
+priv fn address(table: str, name: str) -> u64 fails { nds_host.Error } {
+    for line in table.lines() {
+        if !line.ends_with(name) { continue }
+        let parts = line.split_whitespace()
+        if parts.len() == 3 && parts[2] == name {
+            return std.num.parse_u64(parts[0]) ?? fail nds_host.error("bad linker address for $name")
+        }
+    }
+    fail nds_host.error("missing linker symbol $name")
+}
+
+fn check_arm7(table: str, dsi: bool, custom: bool) fails { nds_host.Error } {
+    let irq = if dsi { 8192u64 } else { 2048u64 }
+    if address(table, "__sp_svc")? + irq != address(table, "__sp_irq_user")? {
+        fail nds_host.error("expected $irq bytes for ARM7 IRQ handlers")
+    }
+    if address(table, "__end__")? + 8192 > address(table, "__sp_usr")? {
+        fail nds_host.error("ARM7 program leaves less than 8 KiB for its main stack")
+    }
+    // On DS the libc arena ends at the user stack floor. Maxmod's
+    // mmInstall starts a thread and discards the return code. A failed
+    // allocation there can otherwise look like a successful startup.
+    // The pinned libraries consume 644 bytes here in the managed probes.
+    // Reserve at least 1 KiB for them. This is not a bound for user C code.
+    if !dsi && !custom && address(table, "__end__")? + 8192 + 1024 > address(table, "__sp_usr")? {
+        fail nds_host.error("ARM7 leaves less than 1 KiB for managed DS services before the main stack")
+    }
+}
+
+fn link_arm7(home: str, plan: Link, dsi: bool, custom: bool, wraps: Vec<str>, heap: bool)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock }
+    fails { nds_host.Error, std.sys.IoError } {
+    let sdk = nds_host.env("BLOCKSDS")
+    let wifi = wifi_path(dsi)
+    let src = "$home/sdk/runtime"
+    let specs = "$sdk/sys/crts/ds_arm7.specs"
+    let dir = "${plan.dir}/arm7"
+    // The BlocksDS CRT copies the entire ARM7 load segment contiguously.
+    // Keep any leading padding for a 64-byte-aligned read-only constant
+    // *inside* the section, both in the load image and at its destination.
+    if !dsi {
+        let layout = nds_host.read_text("$sdk/sys/crts/ds_arm7.ld")?
+        let base = nds_host.read_text(specs)?
+        let path = "%:getenv(BLOCKSDS /sys/crts/ds_arm7.ld)"
+        if !layout.contains(".rodata :") || !base.contains(path) {
+            fail nds_host.error("unexpected BlocksDS ARM7 linker script")
+        }
+        nds_host.put("$dir/compact.ld", layout.replace(".rodata :", ".rodata ALIGN(4) :"))?
+        specs = "$dir/compact.specs"
+        nds_host.put(specs, base.replace(path, "compact.ld"))?
+    }
+    let flags: Vec<str> = [
+        "-mthumb", "-mcpu=arm7tdmi", "-std=gnu17", "-Os", "-Wall", "-ffunction-sections", "-fdata-sections",
+        "-fmacro-prefix-map=$home/=blood-nds/", "-D__NDS__", "-DARM7", "-I../gen", "-I$src/shared",
+        "-I$sdk/libs/libnds/include", "-I$wifi/include", "-I$sdk/libs/maxmod/include", "-specs=$specs",
+    ]
+    // With DSi Wi-Fi, Maxmod and the larger IRQ stack, even the Blood
+    // allocator can exhaust DS IWRAM. DSi-only ROMs can use the extra 256
+    // KiB bank. Let the BlocksDS linker and CRT handle both code and BSS.
+    let program = "blood.o"
+    if dsi {
+        program = "blood.twl.o"
+        nds_host.put("$dir/$program", std.sys.Fs.read("$dir/blood.o")?.view_of())?
+    }
+    let inputs: Vec<str> = ["$src/arm7/application.c", "$src/shared/ipc.c", program]
+    let libraries: Vec<str> = [
+        "-L$sdk/libs/libnds/lib", "-L$wifi/lib", "-L$sdk/libs/maxmod/lib", "-Wl,--gc-sections",
+        "-Wl,--defsym=nds_stack_end=__sp_usr-8192", "-Wl,-Map=objects/map",
+    ]
+    if dsi { libraries.push("-Wl,--defsym=__irq_user_stack_size=8192") }
+    if heap {
+        let base = address(symbols(plan, "game.elf")?, "nds7_heap")?
+        libraries.push("-Wl,--defsym=__heap_base=$base")
+        flags.push("-DNDS_ARM7_HEAP")
+    }
+    for name in wraps { libraries.push("-Wl,--wrap=$name") }
+    libraries.push("-Wl,--start-group")
+    if nds_host.is_dir("$dir/../../c7") {
+        let sources: Vec<str> = []
+        let archives: Vec<str> = []
+        for entry in std.sys.Fs.list("$dir/../../c7")? {
+            let file = "../../c7/${entry.name}"
+            if entry.name.starts_with(".") || !nds_host.is_file("$dir/$file") { continue }
+            if file.ends_with(".c") { sources.push(file.clone()) }
+            if file.ends_with(".a") { archives.push(file.clone()) }
+        }
+        sources.sort()
+        archives.sort()
+        inputs.append_cloned(sources)
+        libraries.append_cloned(archives)
+    }
+    libraries.append_cloned(["-ldswifi7", "-lmm7", "-lnds7", "-lc", "-Wl,--end-group", "-o", "arm7.elf"])
+    let core = Link {
+        dir, name: "arm7", prefix: plan.prefix.clone(), flags, specs, inputs, libraries, pack: plan.pack.clone(),
+    }
+    let cmd = nds_host.command(core.dir, "${core.prefix}gcc", core.flags)
+    cmd.args.append_cloned(objects(core)?)
+    cmd.args.append_cloned(core.libraries)
+    nds_host.run(cmd)?
+    check_arm7(symbols(core, "arm7.elf")?, dsi, custom)?
+}

@@ -1,0 +1,48 @@
+/// ARM7 bindings for sdk/runtime/arm7/application.c.
+namespace nds7
+
+priv extern service Shim {
+    fn system_init() = "nds7_system_init";
+    fn ready() = "nds7_ready";
+    fn running() -> u32 = "nds7_running";
+    fn frame() = "nds7_frame";
+    fn ticks() -> u32 = "nds7_ticks";
+    fn input_init() = "nds7_input_init";
+    fn keys() -> u32 = "nds7_keys";
+    fn wifi_init() = "nds7_wifi_init";
+    fn sound_init() = "nds7_sound_init";
+    fn music_init() = "nds7_music_init";
+    fn camera_init() = "nds7_camera_init";
+    fn timer_start(hz: u32) -> u32 = "nds7_timer_start";
+    fn timer_next(previous: u32) -> u32 = "nds7_timer_next";
+    fn timer_stop() = "nds7_timer_stop";
+}
+
+priv layer HardwareSystem: System needs { Shim } {
+    fn init() { Shim.system_init() }
+    fn ready() { Shim.ready() }
+    fn running() -> bool { Shim.running() != 0u32 }
+    fn frame() { Shim.frame() }
+    fn ticks() -> u32 { Shim.ticks() }
+}
+
+priv layer HardwareInput: Input needs { Shim } {
+    fn init() { Shim.input_init() }
+    fn keys() -> u32 { Shim.keys() }
+}
+priv layer HardwareWifi: Wifi needs { Shim } { fn init() { Shim.wifi_init() } }
+priv layer HardwareSound: Sound needs { Shim } { fn init() { Shim.sound_init() } }
+priv layer HardwareMusic: Music needs { Shim } { fn init() { Shim.music_init() } }
+priv layer HardwareCamera: Camera needs { Shim } { fn init() { Shim.camera_init() } }
+
+priv layer HardwareTimer: Timer needs { Shim } {
+    fn start(hz: u32) -> bool { Shim.timer_start(hz) != 0u32 }
+    fn next(previous: u32) -> u32 { Shim.timer_next(previous) }
+    fn stop() { Shim.timer_stop() }
+}
+
+/// Supplying these layers does not initialize any driver. Managed startup
+/// installs the defaults; in custom mode the application calls init and ready.
+pub layer Console = {
+    Shim, HardwareSystem, HardwareInput, HardwareWifi, HardwareSound, HardwareMusic, HardwareCamera, HardwareTimer
+}

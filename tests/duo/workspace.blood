@@ -1,0 +1,4 @@
+Workspace {
+    members: ["sender", "receiver", "wire", ".nds/nds", ".nds/nds7", ".nds/nds_ipc", ".nds/assets"]
+    toolchain: "0.0.28"
+}

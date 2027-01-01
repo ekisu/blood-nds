@@ -1,0 +1,54 @@
+/// Four outstanding requests at a time. A batch is 1408 bytes at full size,
+/// so records straddle the physical end of the ring in both directions.
+namespace receiver
+
+priv fn size(i: u64) -> u64 {
+    let edges: [u64; 8] = [1u64, 31u64, 32u64, 33u64, 63u64, 64u64, 65u64, 319u64]
+    if i < 512u64 { return 320u64 }
+    edges[i % 8u64]
+}
+
+priv fn sample(i: u64, j: u64) -> u8 {
+    ((13u64 + 41u64 * i + i / 256u64 * 101u64 + 29u64 * j) % 256u64).to_u8()
+}
+
+pub fn main() -> u8 {
+    provide { nds.Console, nds_ipc.Arm9.Console } {
+        let io = wire.work().arm9()
+        let total = 0u32
+        for batch in 0..160u64 {
+            for k in 0..4u64 {
+                let i = batch * 4u64 + k
+                let data = Vec.filled<u8>(size(i), 0u8)
+                for j in 0..data.len() { data[j] = sample(i, j) }
+                if !io.send(wire.Request.Check { id: 410000u32 + i.to_u32(), data }) { return 11u8 }
+            }
+            for k in 0..4u64 {
+                let i = batch * 4u64 + k
+                loop {
+                    let done = io.result()
+                    let .Ok(next) = try io.receive() else { return 12u8 }
+                    if next is .Some(reply) {
+                        let .Checked { id, data } = reply else { return 13u8 }
+                        if id != 510000u32 + i.to_u32() || data.len() != size(i) { return 14u8 }
+                        for j in 0..data.len() {
+                            if data[j] != 255u8 - sample(i, j) { return 15u8 }
+                        }
+                        total += data.len().to_u32()
+                        break
+                    }
+                    if done is .Some(code) { nds.Log.line("early $i: $code"); return 16u8 }
+                    io.wait()
+                }
+            }
+        }
+        if !io.send(wire.Request.Stop) { return 17u8 }
+        while io.result() is .None { io.wait() }
+        let .Ok(.Some(.Stopped)) = try io.receive() else { return 18u8 }
+        let .Ok(.None) = try io.receive() else { return 19u8 }
+        if io.result() != .Some(0u8) || total != 173568u32 || io.send(wire.Request.Stop) { return 20u8 }
+        let _ = nds.Machine.battery()
+        nds.Log.line("640 pairs $total bytes each heap and battery ok")
+    }
+    0u8
+}

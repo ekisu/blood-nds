@@ -1,0 +1,3 @@
+name = "recorder"
+arm7_entry = "rec.main"
+arm7_mode = "custom"

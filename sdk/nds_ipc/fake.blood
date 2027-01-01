@@ -1,0 +1,165 @@
+/// Both ends of the link at once, for host tests.
+namespace nds_ipc
+
+pub service FakeControl {
+    /// Publish ARM7's exit code. Both directions then refuse new messages.
+    fn finish(code: u8);
+    /// How many times either end waited.
+    fn waits() -> u32;
+}
+
+priv service FakeRings {
+    fn start(arm7: bool, bytes: u64) -> bool;
+    fn put(arm7: bool, data: [u8]) -> bool;
+    fn publish(arm7: bool) -> bool;
+    fn next(arm7: bool) -> Option<u64>;
+    fn read(arm7: bool, bytes: u64) -> Option<Vec<u8>>;
+    fn drop_first(arm7: bool);
+    fn pause();
+    fn code() -> Option<u8>;
+}
+
+priv struct Queue {
+    records: Vec<Vec<u8>> = [],
+    used: u64 = 0,
+    // The record being written, between begin and commit.
+    writing: bool = false,
+    draft: Vec<u8> = [],
+    size: u64 = 0,
+    // How much of the first record was read, once it is open.
+    reading: bool = false,
+    at: u64 = 0,
+}
+
+priv struct State {
+    to7: Queue = Queue { },
+    to9: Queue = Queue { },
+    result: Option<u8> = Option.None,
+    waits: u32 = 0u32,
+}
+
+priv fn span(bytes: u64) -> u64 { ((4 + bytes + 31) / 32) * 32 }
+
+priv fn start(mut q: Queue, bytes: u64) -> bool {
+    q.writing = bytes <= CAPACITY - 4 && span(bytes) <= CAPACITY - q.used
+    q.draft = []
+    q.size = bytes
+    q.writing
+}
+priv fn put(mut q: Queue, data: [u8]) -> bool {
+    q.writing = q.writing && data.len <= q.size - q.draft.len()
+    if q.writing { for x in data { q.draft.push(x) } }
+    q.writing
+}
+priv fn publish(mut q: Queue) -> bool {
+    let ok = q.writing && q.draft.len() == q.size
+    q.writing = false
+    if ok {
+        q.used += span(q.size)
+        q.records.push(q.draft.clone())
+    }
+    ok
+}
+priv fn next(mut q: Queue) -> Option<u64> {
+    q.reading = q.records.len() != 0
+    q.at = 0
+    if q.reading { .Some(q.records[0].len()) } else { .None }
+}
+priv fn read(mut q: Queue, bytes: u64) -> Option<Vec<u8>> {
+    if !q.reading || bytes > q.records[0].len() - q.at { return .None }
+    let data = q.records[0].view_of()[q.at..q.at + bytes].to_vec()
+    q.at += bytes
+    .Some(data)
+}
+priv fn drop_first(mut q: Queue) {
+    if !q.reading { return }
+    q.reading = false
+    let .Ok(record) = try q.records.remove(0) else { return }
+    q.used -= span(record.len())
+}
+
+/// Each queue charges the same header and cache-line padding as the console.
+/// wait counts calls and returns immediately. finish preserves pending data.
+priv layer FakeState: FakeRings, FakeControl {
+    let state: std.sync.Shared<std.sync.Mutex<State>> = std.sync.Shared.new_mutex<State>(State { })
+    fn start(arm7: bool, bytes: u64) -> bool {
+        state.with_mutex<State, bool>(|mut s: State| {
+            if s.result is .Some(_) { return false }
+            if arm7 { start(mut s.to9, bytes) } else { start(mut s.to7, bytes) }
+        })
+    }
+    fn put(arm7: bool, data: [u8]) -> bool {
+        state.with_mutex<State, bool>(|mut s: State| { if arm7 { put(mut s.to9, data) } else { put(mut s.to7, data) } })
+    }
+    fn publish(arm7: bool) -> bool {
+        state.with_mutex<State, bool>(|mut s: State| { if arm7 { publish(mut s.to9) } else { publish(mut s.to7) } })
+    }
+    fn next(arm7: bool) -> Option<u64> {
+        state.with_mutex<State, Option<u64>>(|mut s: State| { if arm7 { next(mut s.to7) } else { next(mut s.to9) } })
+    }
+    fn read(arm7: bool, bytes: u64) -> Option<Vec<u8>> {
+        state.with_mutex<State, Option<Vec<u8>>>(|mut s: State| { if arm7 { read(mut s.to7, bytes) } else { read(mut s.to9, bytes) } })
+    }
+    fn drop_first(arm7: bool) {
+        state.with_mutex<State, ()>(|mut s: State| { if arm7 { drop_first(mut s.to7) } else { drop_first(mut s.to9) } })
+    }
+    fn pause() { state.with_mutex<State, ()>(|mut s: State| { s.waits += 1u32 }) }
+    fn code() -> Option<u8> { state.with_mutex<State, Option<u8>>(|mut s: State| { s.result }) }
+    fn finish(code: u8) { state.with_mutex<State, ()>(|mut s: State| { s.result = .Some(code) }) }
+    fn waits() -> u32 { state.with_mutex<State, u32>(|mut s: State| { s.waits }) }
+}
+
+priv fn lanes_out<T: Lane>(xs: [T]) -> Vec<u8> {
+    let data: Vec<u8> = []
+    put_lanes(xs, mut data.items)
+    data
+}
+priv fn lanes_in<T: Lane>(read: Option<Vec<u8>>, mut xs: [T]) -> bool {
+    let .Some(data) = read else { return false }
+    let bytes = data.view_of()
+    let .Ok(r) = try bind.reader(bytes) else { return false }
+    for i in 0..xs.len {
+        let .Ok(x) = try get_lane<T>(bytes, mut r) else { return false }
+        xs[i] = x
+    }
+    true
+}
+
+priv layer Fake9: Arm9 needs { FakeRings } {
+    fn begin(bytes: u64) -> bool { FakeRings.start(false, bytes) }
+    fn put_u8(xs: [u8]) -> bool { FakeRings.put(false, xs) }
+    fn put_i16(xs: [i16]) -> bool { FakeRings.put(false, lanes_out(xs)) }
+    fn put_u16(xs: [u16]) -> bool { FakeRings.put(false, lanes_out(xs)) }
+    fn put_i32(xs: [i32]) -> bool { FakeRings.put(false, lanes_out(xs)) }
+    fn put_u32(xs: [u32]) -> bool { FakeRings.put(false, lanes_out(xs)) }
+    fn commit() -> bool { FakeRings.publish(false) }
+    fn open() -> Option<u64> fails { Malformed } { FakeRings.next(false) }
+    fn get_u8(mut xs: [u8]) -> bool { lanes_in(FakeRings.read(false, xs.len), mut xs) }
+    fn get_i16(mut xs: [i16]) -> bool { lanes_in(FakeRings.read(false, xs.len * 2), mut xs) }
+    fn get_u16(mut xs: [u16]) -> bool { lanes_in(FakeRings.read(false, xs.len * 2), mut xs) }
+    fn get_i32(mut xs: [i32]) -> bool { lanes_in(FakeRings.read(false, xs.len * 4), mut xs) }
+    fn get_u32(mut xs: [u32]) -> bool { lanes_in(FakeRings.read(false, xs.len * 4), mut xs) }
+    fn release() { FakeRings.drop_first(false) }
+    fn wait() { FakeRings.pause() }
+    fn result() -> Option<u8> { FakeRings.code() }
+}
+
+priv layer Fake7: Arm7 needs { FakeRings } {
+    fn begin(bytes: u64) -> bool { FakeRings.start(true, bytes) }
+    fn put_u8(xs: [u8]) -> bool { FakeRings.put(true, xs) }
+    fn put_i16(xs: [i16]) -> bool { FakeRings.put(true, lanes_out(xs)) }
+    fn put_u16(xs: [u16]) -> bool { FakeRings.put(true, lanes_out(xs)) }
+    fn put_i32(xs: [i32]) -> bool { FakeRings.put(true, lanes_out(xs)) }
+    fn put_u32(xs: [u32]) -> bool { FakeRings.put(true, lanes_out(xs)) }
+    fn commit() -> bool { FakeRings.publish(true) }
+    fn open() -> Option<u64> fails { Malformed } { FakeRings.next(true) }
+    fn get_u8(mut xs: [u8]) -> bool { lanes_in(FakeRings.read(true, xs.len), mut xs) }
+    fn get_i16(mut xs: [i16]) -> bool { lanes_in(FakeRings.read(true, xs.len * 2), mut xs) }
+    fn get_u16(mut xs: [u16]) -> bool { lanes_in(FakeRings.read(true, xs.len * 2), mut xs) }
+    fn get_i32(mut xs: [i32]) -> bool { lanes_in(FakeRings.read(true, xs.len * 4), mut xs) }
+    fn get_u32(mut xs: [u32]) -> bool { lanes_in(FakeRings.read(true, xs.len * 4), mut xs) }
+    fn release() { FakeRings.drop_first(true) }
+    fn wait() { FakeRings.pause() }
+}
+
+pub layer Fake = { FakeState, Fake9, Fake7 }

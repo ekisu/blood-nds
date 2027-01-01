@@ -1,0 +1,409 @@
+#!/usr/bin/env bash
+# Existing games, independent CPUs, a custom entry and an ARM7-only game.
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+tool=$root/build/blood-nds
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+cd "$tmp"
+cp -R "$root/tests/duo/." .
+"$tool" clean
+"$tool" emu run 8
+grep -Fxq 'queues and battery ok' build/emu/out.log
+grep -Fxq 'end: 0' build/emu/out.log
+llvm-readelf -A build/arm7/blood.o > "$tmp/cpu7"
+llvm-readelf -A build/blood.o > "$tmp/cpu9"
+grep -iq 'v4t' "$tmp/cpu7"
+grep -iq 'v5te' "$tmp/cpu9"
+# A test runner replaces only the ARM9 entry. Retain the ARM7 source and c7/.
+mkdir c7
+echo 'int native_hook(void) { return 0; }' > c7/hook.c
+cat > receiver/rom_tests.blood <<'BLOOD'
+namespace receiver
+test "the ROM runner can replace the ARM9 entry" { assert 6u32 * 7u32 == 42u32 }
+BLOOD
+"$tool" test --rom
+echo '#error changed_ARM7_hook' > c7/hook.c
+if "$tool" test --rom > err 2>&1; then echo "reused a stale ARM7 verdict" >&2; exit 1; fi
+grep -q 'changed_ARM7_hook' err || { cat err; exit 1; }
+rm c7/hook.c
+# A stale arm7/arm7.elf cannot rescue an invalid entry.
+cp nds.toml dual
+printf "name = 'duo'\narm7_entry = 'missing.main'\n" > nds.toml
+if "$tool" build > err 2>&1; then echo "accepted missing ARM7 entry" >&2; exit 1; fi
+grep -q 'missing.main' err || { cat err; exit 1; }
+cp dual nds.toml
+# Reuse both byte rings with the ARM7 allocator and all managed services.
+cp reuse/arm7.blood sender/main.blood
+cp reuse/arm9.blood receiver/main.blood
+"$tool" emu run 12
+grep -Fxq '640 pairs 173568 bytes each heap and battery ok' build/emu/out.log
+grep -Fxq 'end: 0' build/emu/out.log
+echo 'dsi = true' >> nds.toml
+"$tool" emu run 12
+grep -Fxq '640 pairs 173568 bytes each heap and battery ok' build/emu/out.log
+grep -Fxq 'end: 0' build/emu/out.log
+llvm-nm build/arm7/arm7.elf > symbols
+grep -Eq '^030[0-3][[:xdigit:]]{4} T blood_main$' symbols
+grep -q ' installWifiFIFO$' symbols
+grep -q ' __heap_base$' symbols
+cp dual nds.toml
+
+# The derive's direct path, where every field can cross the end of the ring.
+cp blocks/arm7.blood sender/main.blood
+cp blocks/arm9.blood receiver/main.blood
+"$tool" emu run 8
+grep -Fxq '177 blocks read in place' build/emu/out.log
+grep -Fxq 'end: 0' build/emu/out.log
+echo 'dsi = true' >> nds.toml
+"$tool" emu run 8
+grep -Fxq '177 blocks read in place' build/emu/out.log
+grep -Fxq 'end: 0' build/emu/out.log
+cp dual nds.toml
+
+# The first read frees too little space. Require a real second FIFO
+# notification, both from a full queue and from a partly occupied one.
+(
+    mkdir wake-test
+    cd wake-test
+    cp -R ../sender ../receiver ../wire ../workspace.blood ../nds.toml .
+    cp ../wake/arm7.blood sender/main.blood
+    cp ../wake/arm9.blood receiver/main.blood
+    mkdir c7 c
+    cp ../wake/count.c c7/
+    cp ../wake/count.c c/
+    sed -i '/entry:/a\    ffi: Ffi { symbols: ["may_receive"] }' sender/package.blood
+    sed -i '/entry:/a\    ffi: Ffi { symbols: ["listen_for_space", "notifications", "release_one"] }' receiver/package.blood
+    printf "arm7_mode = 'custom'\nipc_bytes = 128\n" >> nds.toml
+    "$tool" emu run 8
+    grep -Fxq 'partial releases wake the producer' build/emu/out.log
+    grep -Fxq 'end: 0' build/emu/out.log
+
+    # Sync and both C objects must follow changes to just the capacity.
+    cat > receiver/size_tests.blood <<'BLOOD'
+namespace receiver
+test "the fake has the configured capacity" {
+    provide { nds_ipc.Fake } {
+        let io = wire.words().arm9()
+        for i in 0..4u32 { assert io.send(i) }
+        assert !io.send(4u32)
+    }
+}
+BLOOD
+    blood test --offline
+    sed -i 's/ipc_bytes = 128/ipc_bytes = 256/' nds.toml
+    "$tool" build
+    sed -i 's/4u32/8u32/g' receiver/size_tests.blood
+    blood test --offline
+    llvm-nm -S build/game.elf > symbols
+    grep -Eq ' 000002a0 b storage$' symbols
+    sed -i 's/ipc_bytes = 256/ipc_bytes = 128/' nds.toml
+    "$tool" emu run 8
+    grep -Fxq 'partial releases wake the producer' build/emu/out.log
+)
+
+# ARM9's crash path has to wake a running ARM7 before showing the error.
+(
+    mkdir crashing
+    cd crashing
+    cp -R ../sender ../receiver ../wire ../workspace.blood ../nds.toml .
+    printf "arm7_mode = 'custom'\n" >> nds.toml
+    mkdir c7 c
+    sed -i '/entry:/a\    ffi: Ffi { symbols: ["saw_stop"] }' sender/package.blood
+    sed -i '/entry:/a\    ffi: Ffi { symbols: ["watch_stop"] }' receiver/package.blood
+    cat > c7/stopped.c <<'C'
+#include <nds.h>
+void saw_stop(void) { fifoSendValue32(FIFO_USER_02, 1); }
+C
+    cat > c/watch.c <<'C'
+#include "ipc.h"
+__attribute__((constructor)) static void early(void) { nds_ipc_stop(); }
+static void stopped(u32 value, void *arg) { nocashMessage("nds> ARM7 saw ARM9 stop\n"); }
+void watch_stop(void) { fifoSetValue32Handler(FIFO_USER_02, stopped, NULL); }
+C
+    cat > sender/main.blood <<'BLOOD'
+namespace sender
+priv extern service Probe { fn stopped() = "saw_stop"; }
+pub fn main() -> u8 {
+    provide { nds7.Console, nds_ipc.Arm7.Console, Probe } {
+        let io = wire.words().arm7()
+        nds7.System.ready()
+        if !io.send(42u32) { return 1u8 }
+        while nds7.System.running() { io.wait() }
+        Probe.stopped()
+    }
+    0u8
+}
+BLOOD
+    cat > receiver/main.blood <<'BLOOD'
+namespace receiver
+priv extern service Probe { fn watch() = "watch_stop"; }
+pub fn main() -> u8 {
+    provide { nds_ipc.Arm9.Console, Probe } {
+        let io = wire.words().arm9()
+        Probe.watch()
+        loop {
+            let .Ok(next) = try io.receive() else { return 2u8 }
+            if next is .Some(n) { assert n == 0u32; break }
+            io.wait()
+        }
+    }
+    0u8
+}
+BLOOD
+    if "$tool" emu run 8; then echo "missed ARM9 trap" >&2; exit 1; fi
+    grep -Fq 'crash: assertion failed' build/emu/out.log
+    grep -Fxq 'ARM7 saw ARM9 stop' build/emu/out.log
+)
+
+# Check an ARM7 trap with a frame loop that never asks for the result, and
+# with only the minimal ARM9. Also fail before a custom entry calls ready.
+(
+    mkdir faults
+    cd faults
+    cp -R ../sender ../receiver ../wire ../workspace.blood ../nds.toml .
+    cat > sender/main.blood <<'BLOOD'
+namespace sender
+@inline(never)
+priv fn overflow(n: u32) -> u8 {
+    let large = (n & 7u32).to_i32() + 8i32
+    if large * 268435456i32 == 0i32 { 0u8 } else { 1u8 }
+}
+pub fn main() -> u8 {
+    provide { nds7.Console } {
+        for _ in 0..6u32 { nds7.System.frame() }
+        overflow(nds7.System.ticks())
+    }
+}
+BLOOD
+    cat > receiver/main.blood <<'BLOOD'
+namespace receiver
+pub fn main() -> u8 {
+    provide { nds.Console } {
+        nds.Log.line("ARM9 running")
+        for _ in 0..120u32 { let _ = nds.Frame.next() }
+        nds.Log.line("ARM9 missed the trap")
+    }
+    0u8
+}
+BLOOD
+    expect_trap() {
+        if "$tool" emu run 8; then echo "missed ARM7 trap" >&2; exit 1; fi
+        grep -Fxq 'crash: ARM7: integer overflow in sender.overflow (expr 9)' build/emu/out.log
+        if grep -Eq 'ARM7 ended|ARM9 missed the trap' build/emu/out.log; then exit 1; fi
+    }
+    expect_trap
+    grep -Fxq 'ARM9 running' build/emu/out.log
+    echo "arm7_mode = 'custom'" >> nds.toml
+    expect_trap
+    if grep -q 'ARM9 running' build/emu/out.log; then exit 1; fi
+    sed -i '/^entry = /d' nds.toml
+    echo 'dsi = true' >> nds.toml
+    expect_trap
+    sed -i '/^arm7_mode = /d' nds.toml
+    expect_trap
+    # A literal site lives in the ARM7 address space. Keep exactly len bytes.
+    mkdir c7
+    sed -i '/entry:/a\    ffi: Ffi { symbols: ["literal"] }' sender/package.blood
+    cat > c7/literal.c <<'C'
+#include "trap.h"
+_Noreturn void nds_trap(const Trap *);
+void literal(void) {
+    const Trap site = { .kind = 9, .expr = 37, .fn = "driver.check-extra", .len = 12 };
+    nds_trap(&site);
+}
+C
+    cat > sender/main.blood <<'BLOOD'
+namespace sender
+priv extern service Probe { fn literal() = "literal"; }
+pub fn main() -> u8 {
+    provide { Probe } { Probe.literal() }
+    0u8
+}
+BLOOD
+    if "$tool" emu run 8; then echo "missed literal trap" >&2; exit 1; fi
+    grep -Fxq 'crash: ARM7: assertion failed in driver.check (expr 37)' build/emu/out.log
+
+    # Exercise the actual ARM7 stack guard, without relying on data corruption.
+    sed -i 's/"literal"/"consume"/' sender/package.blood
+    printf 'void consume(const void *data, unsigned n) { (void)data; (void)n; }\n' > c7/literal.c
+    cat > sender/main.blood <<'BLOOD'
+namespace sender
+priv extern service Probe { fn consume(data: [u8]) = "consume"; }
+@inline(never)
+priv fn large(n: u8) needs { Probe } {
+    let bytes: [u8; 9216] = [0u8; 9216]
+    bytes[0] = n
+    Probe.consume(bytes)
+}
+pub fn main() -> u8 {
+    provide { nds7.Console, Probe } { large((nds7.System.ticks() & 255u32).to_u8()) }
+    0u8
+}
+BLOOD
+    if "$tool" emu run 8; then echo "missed stack overflow" >&2; exit 1; fi
+    grep -Fq 'crash: ARM7: stack overflow' build/emu/out.log
+
+    # Exercise the Thumb-1 prologue guard as well as the DSi ARM guard.
+    sed -i '/^dsi = /d' nds.toml
+    if "$tool" emu run 8; then echo "missed DS stack overflow" >&2; exit 1; fi
+    grep -Fq 'crash: ARM7: stack overflow' build/emu/out.log
+
+    # 255 is an ordinary exit code, also when the ARM9 only reports results.
+    printf 'namespace sender\npub fn main() -> u8 { 255u8 }\n' > sender/main.blood
+    if "$tool" emu run 8; then echo "expected exit 255" >&2; exit 1; fi
+    grep -Fxq 'ARM7 ended' build/emu/out.log
+    if grep -q 'crash:' build/emu/out.log; then exit 1; fi
+)
+
+# A trap must be visible when polling the result, waiting for a message
+# or returning from the ARM9 game while ARM7 shuts down.
+(
+    mkdir sites
+    cd sites
+    cp -R ../sender ../receiver ../wire ../workspace.blood ../nds.toml .
+    cp ../fault/arm7.blood sender/main.blood
+    cp ../fault/arm9.blood receiver/main.blood
+    expect_site() {
+        if "$tool" emu run 8; then echo "missed ARM7 trap at $1" >&2; exit 1; fi
+        grep -Fxq "crash: ARM7: assertion failed in sender.$1 (expr 1)" build/emu/out.log
+    }
+    expect_site first
+    sed -i 's/41u32/42u32/;s/while io.result() is .None {}/while (try io.receive()) is .Ok(.None) { io.wait() }/' receiver/main.blood
+    expect_site second
+    printf 'namespace receiver\npub fn main() -> u8 { 0u8 }\n' > receiver/main.blood
+    expect_site first
+)
+
+# Timer 1 belongs either to the ARM7 clock or to libnds microphone capture.
+# An unavailable service must return without sending into an empty FIFO.
+cat > sender/main.blood <<'BLOOD'
+namespace sender
+pub fn main() -> u8 {
+    provide { nds7.Console, nds_ipc.Arm7.Console } {
+        let io = wire.words().arm7()
+        if nds7.Timer.start(7u32) || nds7.Timer.start(1001u32) { return 1u8 }
+        if !nds7.Timer.start(100u32) || nds7.Timer.start(10u32) { return 2u8 }
+        if !io.send(1u32) { return 3u8 }
+        while (try io.receive()) is .Ok(.None) && nds7.System.running() { io.wait() }
+        if nds7.Timer.next(0u32) == 0u32 { return 4u8 }
+        nds7.Timer.stop()
+        if !io.send(2u32) { return 5u8 }
+        while (try io.receive()) is .Ok(.None) && nds7.System.running() { io.wait() }
+        if nds7.Timer.start(10u32) { return 6u8 }
+    }
+    0u8
+}
+BLOOD
+cat > receiver/main.blood <<'BLOOD'
+namespace receiver
+pub fn main() -> u8 {
+    provide { nds.Console, nds_ipc.Arm9.Console } {
+        let io = wire.words().arm9()
+        while (try io.receive()) is .Ok(.None) { io.wait() }
+        if nds.Mic.start(8000u32) { return 1u8 }
+        nds.Mic.stop()
+        if !io.send(1u32) { return 2u8 }
+        while (try io.receive()) is .Ok(.None) { io.wait() }
+        if !nds.Mic.start(8000u32) { return 3u8 }
+        if !io.send(2u32) { return 4u8 }
+        while io.result() is .None { io.wait() }
+        nds.Mic.stop()
+        if io.result() != .Some(0u8) { return 5u8 }
+        nds.Log.line("timer handoff ok")
+    }
+    0u8
+}
+BLOOD
+"$tool" emu run 8
+grep -Fxq 'timer handoff ok' build/emu/out.log
+echo "arm7_mode = 'custom'" >> nds.toml
+cat > sender/main.blood <<'BLOOD'
+namespace sender
+pub fn main() -> u8 {
+    provide { nds7.Console } { nds7.System.ready() }
+    255u8
+}
+BLOOD
+cat > receiver/main.blood <<'BLOOD'
+namespace receiver
+pub fn main() -> u8 {
+    provide { nds.Console, nds_ipc.Arm9.Console } {
+        let io = wire.words().arm9()
+        while io.result() is .None { io.wait() }
+        if io.result() != .Some(255u8) { return 1u8 }
+        if nds.Mic.start(8000u32) || nds.Wifi.connect(1u32) { return 2u8 }
+        nds.Mic.stop()
+        let _ = nds.Machine.battery()
+        nds.Log.line("custom services ok")
+    }
+    0u8
+}
+BLOOD
+"$tool" emu run 8
+grep -Fxq 'custom services ok' build/emu/out.log
+
+cd "$root/examples/sequencer"
+"$tool" sync
+blood test --offline
+"$tool" emu run 8
+grep -Fxq 'sequence complete' build/emu/out.log
+cd "$root/examples/recorder"
+"$tool" emu run 8
+grep -Fxq 'ARM7 ended' build/emu/out.log
+llvm-nm build/game.elf > "$tmp/minimal"
+if grep -Eq ' (blood_main|video_init|__heap_base)$' "$tmp/minimal"; then exit 1; fi
+
+# The standalone ARM7 can allocate and call a native extension. Reserve its
+# arena at the same physical address in both images. Omit ready as a negative
+# control: success cannot come from running out the emulator's frame limit.
+mkdir "$tmp/standalone"
+cd "$tmp/standalone"
+cp -R "$root/examples/recorder/." .
+"$tool" clean
+mkdir -p c7
+printf 'unsigned probe(void) { return 42; }\n' > c7/probe.c
+sed -i '/entry:/a\    ffi: Ffi { symbols: ["probe"] }' rec/package.blood
+cat > rec/main.blood <<'BLOOD'
+namespace rec
+pub extern service Native {
+    fn probe() -> u32 = "probe";
+}
+pub fn main() -> u8 {
+    provide { nds7.Console, Native } {
+        nds7.System.ready()
+        let values: Vec<u32> = []
+        for i in 0..64u32 { values.push(i + Native.probe()) }
+        if values[63] != 105u32 { return 1u8 }
+    }
+    0u8
+}
+BLOOD
+"$tool" emu run 8
+grep -Fxq 'ARM7 ended' build/emu/out.log
+heap=$(llvm-nm build/game.elf | awk '$3 == "nds7_heap" {print $1}')
+test -n "$heap"
+test "$heap" = "$(llvm-nm build/arm7/arm7.elf | awk '$3 == "__heap_base" {print $1}')"
+
+# A .twl.o in a native library must still land in DSi memory. The SDK
+# supplies the linker group, so wrappers in another object can call it.
+arm=$WONDERFUL_TOOLCHAIN/toolchain/gcc-arm-none-eabi/bin/arm-none-eabi
+printf 'unsigned raw(void) { return 41; }\n' > raw.c
+"$arm-gcc" -mcpu=arm7tdmi -marm -c raw.c -o raw.twl.o
+"$arm-ar" rcs c7/libraw.a raw.twl.o
+printf 'unsigned raw(void), __real_raw(void);\nunsigned __wrap_raw(void) { return __real_raw() + 1; }\n' > c7/wrap.c
+printf 'unsigned raw(void);\nunsigned probe(void) { return raw(); }\n' > c7/probe.c
+printf "arm7_wrap = ['raw']\ndsi = true\n" >> nds.toml
+"$tool" build
+llvm-nm build/arm7/arm7.elf > symbols
+grep -Eq '^0300[[:xdigit:]]{4} T raw$' symbols
+grep -q ' T __wrap_raw$' symbols
+# Change only the library; Blood should reuse its own object.
+mv raw.twl.o raw.o
+rm c7/libraw.a
+"$arm-ar" rcs c7/libraw.a raw.o
+"$tool" emu run 8 > output
+grep -q 'llvm   unchanged' output
+grep -Fxq 'ARM7 ended' build/emu/out.log
+sed -i '/System.ready()/d' rec/main.blood
+if "$tool" emu run 8; then echo "accepted a missing ready" >&2; exit 1; fi
+grep -Fxq 'ARM7 ended' build/emu/out.log

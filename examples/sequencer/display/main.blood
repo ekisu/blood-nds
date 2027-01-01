@@ -1,0 +1,26 @@
+/// ARM9 deliberately stops drawing for half a second.
+namespace display
+
+pub fn main() -> u8 {
+    provide { nds.Console, nds.TimeSource, nds_ipc.Arm9.Console } {
+        let beats = score.link().arm9()
+        let last = 0u32
+        loop {
+            // ARM7 can publish the last beat and return between two reads.
+            // Only an empty queue observed after completion is final.
+            let finished = beats.result()
+            let .Ok(next) = try beats.receive() else { return 3u8 }
+            if next is .Some(beat) {
+                if beat <= last { return 1u8 }
+                nds.Text.print(3u32, 2u32, "Beat $beat")
+                if last == 0u32 { nds.Monotonic.sleep(std.time.millis(500)) }
+                last = beat
+            } else if finished is .Some(code) {
+                if code != 0u8 || last < 40u32 { return 2u8 }
+                nds.Log.line("sequence complete")
+                return 0u8
+            }
+            if nds.Frame.next().presses(.Start) { return 0u8 }
+        }
+    }
+}

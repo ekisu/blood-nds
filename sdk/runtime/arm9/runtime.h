@@ -6,6 +6,10 @@
 
 #include "config.h" // generated: NDS_HEAP_KB, NDS_SAVE_NAME, NDS_DSI, NDS_LAB
 
+#ifdef NDS_ARM7
+#include "ipc.h"
+#endif
+
 #define BOTTOM 0 // the main engine, on the touch screen
 #define TOP 1
 

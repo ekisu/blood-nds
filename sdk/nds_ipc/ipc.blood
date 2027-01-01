@@ -1,0 +1,145 @@
+/// A typed link between the two CPUs, with one foreground sender and receiver
+/// on each. Declare the messages once, in code that both programs import:
+///
+///     pub fn link() -> nds_ipc.Link<Order, Report> { nds_ipc.link<Order, Report>() }
+///
+/// ARM9 uses link().arm9() and ARM7 uses link().arm7().
+namespace nds_ipc
+
+/// Down goes from ARM9 to ARM7, Up comes back. Use () for a direction with no messages.
+@derive(Copy) pub struct Link<Down, Up> { priv unused: u8 = 0u8 }
+@derive(Copy) pub struct End9<Down, Up> { priv unused: u8 = 0u8 }
+@derive(Copy) pub struct End7<Down, Up> { priv unused: u8 = 0u8 }
+
+pub fn link<Down, Up>() -> Link<Down, Up> { Link<Down, Up> { } }
+pub fn Link.arm9<Down, Up>(_l: Link<Down, Up>) -> End9<Down, Up> { End9<Down, Up> { } }
+pub fn Link.arm7<Down, Up>(_l: Link<Down, Up>) -> End7<Down, Up> { End7<Down, Up> { } }
+
+/// ARM9's side of the rings. Programs use [[nds_ipc.End9]].
+pub service Arm9 {
+    /// Reserve a record. False if it does not fit or the peer is closed.
+    fn begin(bytes: u64) -> bool;
+    fn put_u8(xs: [u8]) -> bool;
+    fn put_i16(xs: [i16]) -> bool;
+    fn put_u16(xs: [u16]) -> bool;
+    fn put_i32(xs: [i32]) -> bool;
+    fn put_u32(xs: [u32]) -> bool;
+    /// Publish the record once all its bytes are in.
+    fn commit() -> bool;
+    /// The size of the next record, None if empty. Starts reading it again.
+    fn open() -> Option<u64> fails { Malformed };
+    fn get_u8(mut xs: [u8]) -> bool;
+    fn get_i16(mut xs: [i16]) -> bool;
+    fn get_u16(mut xs: [u16]) -> bool;
+    fn get_i32(mut xs: [i32]) -> bool;
+    fn get_u32(mut xs: [u32]) -> bool;
+    fn release();
+    fn wait();
+    fn result() -> Option<u8>;
+}
+
+/// ARM7's side of the rings. Programs use [[nds_ipc.End7]].
+pub service Arm7 {
+    /// Reserve a record. False if it does not fit or the peer is closed.
+    fn begin(bytes: u64) -> bool;
+    fn put_u8(xs: [u8]) -> bool;
+    fn put_i16(xs: [i16]) -> bool;
+    fn put_u16(xs: [u16]) -> bool;
+    fn put_i32(xs: [i32]) -> bool;
+    fn put_u32(xs: [u32]) -> bool;
+    /// Publish the record once all its bytes are in.
+    fn commit() -> bool;
+    /// The size of the next record, None if empty. Starts reading it again.
+    fn open() -> Option<u64> fails { Malformed };
+    fn get_u8(mut xs: [u8]) -> bool;
+    fn get_i16(mut xs: [i16]) -> bool;
+    fn get_u16(mut xs: [u16]) -> bool;
+    fn get_i32(mut xs: [i32]) -> bool;
+    fn get_u32(mut xs: [u32]) -> bool;
+    fn release();
+    fn wait();
+}
+
+/// Send one whole value. False means it did not fit or the peer is closed.
+/// No queue space is consumed on failure. Never waits for the receiver.
+pub fn End9.send<Down: Wire, Up>(_e: End9<Down, Up>, value: Down) -> bool needs { Arm9 } {
+    let lent = Wire.lend(value, |n: u64| { Arm9.begin(n) }, |xs: [u8]| { Arm9.put_u8(xs) }, |xs: [i16]| { Arm9.put_i16(xs) }, |xs: [u16]| { Arm9.put_u16(xs) }, |xs: [i32]| { Arm9.put_i32(xs) }, |xs: [u32]| { Arm9.put_u32(xs) })
+    if lent is .Some(ok) { return ok && Arm9.commit() }
+    let data: Vec<u8> = []
+    Wire.encode(value, mut data.items)
+    Arm9.begin(data.len()) && Arm9.put_u8(data) && Arm9.commit()
+}
+
+/// None means empty. Reject malformed, truncated and trailing bytes.
+/// A complete record is removed before decoding, even if its value is bad.
+pub fn End9.receive<Down, Up: Wire>(_e: End9<Down, Up>) -> Option<Up> needs { Arm9 } fails { Malformed } {
+    let .Some(size) = Arm9.open()? else { return .None }
+    let data = Vec.filled<u8>(size, 0u8)
+    let ok = Arm9.get_u8(mut data)
+    Arm9.release()
+    if !ok { fail Malformed { at: 0 } }
+    .Some(from_bytes<Up>(data)?)
+}
+
+/// Like receive, over a value the caller already has. False means empty.
+/// A struct of numbers and arrays is read in place, with no allocation.
+/// After Malformed the value may be partly replaced.
+pub fn End9.receive_into<Down, Up: Wire>(e: End9<Down, Up>, mut value: Up) -> bool needs { Arm9 } fails { Malformed } {
+    let .Some(size) = Arm9.open()? else { return false }
+    let filled = Wire.fill(mut value, size, |mut xs: [u8]| { Arm9.get_u8(mut xs) }, |mut xs: [i16]| { Arm9.get_i16(mut xs) }, |mut xs: [u16]| { Arm9.get_u16(mut xs) }, |mut xs: [i32]| { Arm9.get_i32(mut xs) }, |mut xs: [u32]| { Arm9.get_u32(mut xs) })
+    if filled is .Some(ok) {
+        Arm9.release()
+        if !ok { fail Malformed { at: 0 } }
+        return true
+    }
+    let .Some(next) = e.receive()? else { return false }
+    value = next
+    true
+}
+
+/// Yield until a FIFO interrupt or VBlank. Recheck the condition on wake.
+pub fn End9.wait<Down, Up>(_e: End9<Down, Up>) needs { Arm9 } { Arm9.wait() }
+
+/// Send one whole value. False means it did not fit or the peer is closed.
+/// No queue space is consumed on failure. Never waits for the receiver.
+pub fn End7.send<Down, Up: Wire>(_e: End7<Down, Up>, value: Up) -> bool needs { Arm7 } {
+    let lent = Wire.lend(value, |n: u64| { Arm7.begin(n) }, |xs: [u8]| { Arm7.put_u8(xs) }, |xs: [i16]| { Arm7.put_i16(xs) }, |xs: [u16]| { Arm7.put_u16(xs) }, |xs: [i32]| { Arm7.put_i32(xs) }, |xs: [u32]| { Arm7.put_u32(xs) })
+    if lent is .Some(ok) { return ok && Arm7.commit() }
+    let data: Vec<u8> = []
+    Wire.encode(value, mut data.items)
+    Arm7.begin(data.len()) && Arm7.put_u8(data) && Arm7.commit()
+}
+
+/// None means empty. Reject malformed, truncated and trailing bytes.
+/// A complete record is removed before decoding, even if its value is bad.
+pub fn End7.receive<Down: Wire, Up>(_e: End7<Down, Up>) -> Option<Down> needs { Arm7 } fails { Malformed } {
+    let .Some(size) = Arm7.open()? else { return .None }
+    let data = Vec.filled<u8>(size, 0u8)
+    let ok = Arm7.get_u8(mut data)
+    Arm7.release()
+    if !ok { fail Malformed { at: 0 } }
+    .Some(from_bytes<Down>(data)?)
+}
+
+/// Like receive, over a value the caller already has. False means empty.
+/// A struct of numbers and arrays is read in place, with no allocation.
+/// After Malformed the value may be partly replaced.
+pub fn End7.receive_into<Down: Wire, Up>(e: End7<Down, Up>, mut value: Down) -> bool needs { Arm7 } fails { Malformed } {
+    let .Some(size) = Arm7.open()? else { return false }
+    let filled = Wire.fill(mut value, size, |mut xs: [u8]| { Arm7.get_u8(mut xs) }, |mut xs: [i16]| { Arm7.get_i16(mut xs) }, |mut xs: [u16]| { Arm7.get_u16(mut xs) }, |mut xs: [i32]| { Arm7.get_i32(mut xs) }, |mut xs: [u32]| { Arm7.get_u32(mut xs) })
+    if filled is .Some(ok) {
+        Arm7.release()
+        if !ok { fail Malformed { at: 0 } }
+        return true
+    }
+    let .Some(next) = e.receive()? else { return false }
+    value = next
+    true
+}
+
+/// Yield until a FIFO interrupt or VBlank. Recheck the condition on wake.
+pub fn End7.wait<Down, Up>(_e: End7<Down, Up>) needs { Arm7 } { Arm7.wait() }
+
+/// ARM7's exit code. Check it first, then drain the queue: a queue observed
+/// empty before completion may have received one last message.
+pub fn End9.result<Down, Up>(_e: End9<Down, Up>) -> Option<u8> needs { Arm9 } { Arm9.result() }

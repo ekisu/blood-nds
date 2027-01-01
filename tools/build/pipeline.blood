@@ -25,10 +25,23 @@ pub fn build(home: str, project: Project, mode: Mode) -> str
     need_blocksds()?
     sync(home, project)?
     let tls = tls_bundle(home, project)?
-    if c.dsi { need_wifi("dsi = true")? }
-    nds_host.say("blood  ${c.entry}")?
-    emit_ir(project, "build/ir", "$root/build/blood.log")?
-    let sum = nds_llvm.lower(home, root)?
+    if c.dsi && c.arm7 is .Stock { need_wifi("dsi = true")? }
+    if c.arm7 is .Blood { entry, .. } {
+        need_wifi_pair(c.dsi)?
+        nds_host.say("blood  $entry (ARM7)")?
+        std.sys.Fs.make_dir_all("$root/build/arm7/gen")?
+        emit_ir(project, entry, "build/arm7/ir", "$root/build/arm7/blood.log")?
+        let cpu: nds_llvm.Cpu = if c.dsi { .Arm7 } else { .Thumb7 }
+        let _ = nds_llvm.lower(home, "$root/build/arm7", cpu)?
+    }
+    let sum = ""
+    if c.entry != "" {
+        nds_host.say("blood  ${c.entry}")?
+        emit_ir(project, c.entry, "build/ir", "$root/build/blood.log")?
+        sum = nds_llvm.lower(home, "$root/build", .Arm9)?
+    } else if mode is .Tests || mode is .Lab { play: true, .. } || nds_host.env("lab_play") != "" {
+        fail nds_host.error("ROM tests and Lab playback need an ARM9 entry")
+    }
     let gen = "$root/build/gen"
     let id = if c.crash_log != "" && !(mode is .Tests) { build_id(root, sum) } else { "" }
     // The emulator can also run a lab-flavoured game (tests/lines).
@@ -39,7 +52,7 @@ pub fn build(home: str, project: Project, mode: Mode) -> str
         nds_host.put("$gen/icon.bmp", std.sys.Fs.read("$root/icon.bmp")?.view_of())?
     } else if std.sys.Fs.exists("$gen/icon.bmp")? { std.sys.Fs.remove("$gen/icon.bmp")? }
     nds_host.say("link   blocksds")?
-    link(home, "$root/build", .Game { dsi: c.dsi, tls })?
+    link(home, "$root/build", .Game { dsi: c.dsi, tls, arm7: c.arm7.clone(), services: c.entry == "" })?
     let rom = "build/${rom_name(c, mode)}.nds"
     if rom != "build/game.nds" { std.sys.Fs.rename("$root/build/game.nds", "$root/$rom")? }
     let kb = std.sys.Fs.stat("$root/$rom")?.len / 1024

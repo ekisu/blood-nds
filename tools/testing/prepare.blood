@@ -161,6 +161,7 @@ fn prepare(project: nds_build.Project, dir: str, only: Option<str>) -> Vec<RomTe
     needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, nds_host.Error } {
     let root = project.root
     let entry = project.config.entry
+    if entry == "" { fail nds_host.error("test --rom needs an ARM9 entry") }
     let name = entry.rsplit_once(".") ?? fail nds_host.error("nds.toml: entry is NAMESPACE.FUNCTION")
     let paths = packages(root) ?? fail nds_host.error("workspace.blood: expected a list of local members")
     let home = entry_package(root, paths, entry)?
@@ -171,10 +172,21 @@ fn prepare(project: nds_build.Project, dir: str, only: Option<str>) -> Vec<RomTe
         std.sys.Fs.remove_tree("$dir/$file")?
         if nds_host.is_file("$root/$file") { let _ = std.sys.Fs.copy_file("$root/$file", "$dir/$file")? }
     }
-    for folder in ["assets", "c"] {
+    // c7 can still be a normal package in a project with no ARM7 application.
+    let folders: Vec<str> = ["assets", "c"]
+    if project.config.arm7 is .Blood { .. } {
+        for path in paths {
+            let parent = path.split("/")[0].clone()
+            if parent == "c7" || (std.os.windows() && std.text.lower(parent) == "c7") {
+                fail nds_host.error("with arm7_entry, c7/ holds native code; put Blood packages in a separate folder")
+            }
+        }
+        folders.push("c7")
+    }
+    for folder in folders {
         std.sys.Fs.remove_tree("$dir/$folder")?
         if !nds_host.is_dir("$root/$folder") { continue }
-        if std.os.windows() { nds_host.copy_tree("$root/$folder", "$dir/$folder")? }
+        if std.os.windows() || folder == "c7" { nds_host.copy_tree("$root/$folder", "$dir/$folder")? }
         else { std.sys.Fs.symlink("../../$folder", "$dir/$folder")? }
     }
     for member in paths {

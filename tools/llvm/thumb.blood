@@ -1,0 +1,121 @@
+/// On the DS the ARM7TDMI shares 96 KiB with the drivers, their stacks and
+/// the C heap. These reductions depend on Blood 0.0.28's wasm32 runtime and
+/// standard library. Apply them only to Thumb-1, before splitting the module.
+namespace nds_llvm
+
+priv fn thumb_line(line: str) -> str fails { nds_host.Error } {
+    if line.starts_with("attributes ") {
+        return line.replace("\"frame-pointer\"=\"non-leaf\"", "\"frame-pointer\"=\"none\"")
+    }
+    if !line.starts_with("define ") { return line.clone() }
+    // Share the u64 reader and writer across integer fields and lengths.
+    let head = line.replace(" align 64 #", " align 4 #")
+    if head.contains("@blood$$bind.Pack_for_u64_") {
+        head = head.replace(" alwaysinline ", " noinline ")
+    }
+    if !head.contains(" #") { fail nds_host.error("missing Blood function attributes on ARM7") }
+    head.replace(" #", " optsize minsize #")
+}
+
+// nds_mem_pages on ARM7 permits exactly one 64 KiB page. The allocator's
+// small bins stop at 31. For larger blocks the first index, 24 - clz(size),
+// is at most 9. Keep all 16 subdivisions and the original search. Bound the
+// search too: a request can be larger than any block that fits in the arena.
+priv fn one_page(ir: str) -> str fails { nds_host.Error } {
+    if !ir.contains("@__blood_wasm_bins = private global [400 x i32] zeroinitializer") ||
+        !ir.contains("@__blood_wasm_sl_bmap = private global [25 x i32] zeroinitializer") ||
+        !ir.contains("define private i32 @__blood_wasm_find_bin(i32 %start)") ||
+        !ir.contains("  %past = icmp uge i32 %start, 400\n") ||
+        !ir.contains("  %fl = sub i32 24, %lz\n") ||
+        !ir.contains("  %fl4 = shl i32 %fl, 4\n") {
+        fail nds_host.error("unexpected Blood allocator: check one_page in tools/llvm/thumb.blood")
+    }
+    let text = ir.replace("@__blood_wasm_bins = private global [400 x i32]", "@__blood_wasm_bins = private global [160 x i32]")
+    text = text.replace("@__blood_wasm_sl_bmap = private global [25 x i32]", "@__blood_wasm_sl_bmap = private global [10 x i32]")
+    text = text.replace("[400 x i32], ptr @__blood_wasm_bins", "[160 x i32], ptr @__blood_wasm_bins")
+    text = text.replace("[25 x i32], ptr @__blood_wasm_sl_bmap", "[10 x i32], ptr @__blood_wasm_sl_bmap")
+    text.replace("  %past = icmp uge i32 %start, 400\n", "  %past = icmp uge i32 %start, 160\n")
+}
+
+// Pack's wide path unrolls the varint and expands eight buffer pushes.
+// Loop over its original one-byte push so buffer growth, accounting and
+// traps are identical. The decoder, including canonicality checks, stays
+// in bind. As with scalar_utf8, reject a compiler with a different layout.
+priv fn write_unsigned(body: [str]) -> str fails { nds_host.Error } {
+    let bad = nds_host.error("unexpected u64 Pack: check write_unsigned in tools/llvm/thumb.blood")
+    let all = std.text.join(body.to_vec(), "\n")
+    if !all.contains(" = icmp ult i64 %r_1, 128\n") || !all.contains(" = icmp ult i64 %r_7, 16384\n") ||
+        !all.contains("@blood$$bind.pack_u64_wide$$") || !all.contains("@blood$$std.buf.push_le$$") ||
+        !all.contains("\n  ret i8 0") { fail bad }
+    let begin = for i in 0..body.len {
+        if body[i] == "  %bp0_h = load ptr, ptr %arg_1, align 8" { break i }
+    } else { fail bad }
+    let end = for i in begin..body.len {
+        if body[i] == "  store i64 %bpwant_0, ptr %bpwh_0_lp, align 8" { break i + 1 }
+    } else { fail bad }
+    let push = std.text.join(body[begin..end].to_vec(), "\n")
+    if !push.contains("bp_write_0:\n") || !push.contains("store i8 %r_4, ptr %bpwep_0, align 1") ||
+        !push.contains("@blood$$std.rt.buf_grow_val$$") { fail bad }
+    let code = "entry:\n  br label %next\nnext:\n"
+    code.push("  %x = phi i64 [ %arg_0, %entry ], [ %rest, %bp_write_0 ]\n")
+    code.push("  %rest = lshr i64 %x, 7\n  %done = icmp eq i64 %rest, 0\n")
+    code.push("  %low = trunc i64 %x to i8\n  %part = or i8 %low, -128\n")
+    code.push("  %r_4 = select i1 %done, i8 %low, i8 %part\n")
+    code.push(push)
+    code.push("\n  br i1 %done, label %end, label %next\nend:\n  ret i8 0\n")
+    code
+}
+
+// A byte slice fits in the 32-bit address space. Use the runtime's byte
+// comparison instead of expanding the standard library's unrolled loop.
+priv fn byte_equality() -> str {
+    let code = "entry:\n  %same = icmp eq i64 %arg_0_len, %arg_1_len\n"
+    code.push("  br i1 %same, label %compare, label %different\ndifferent:\n  ret i1 false\ncompare:\n")
+    code.push("  %n = trunc i64 %arg_0_len to i32\n")
+    code.push("  %d = call i32 @blood_memcmp(ptr %arg_0_ptr, ptr %arg_1_ptr, i32 %n)\n")
+    code.push("  %equal = icmp eq i32 %d, 0\n  ret i1 %equal\n")
+    code
+}
+
+fn thumb(ir: str) -> str fails { nds_host.Error } {
+    let page = ir.contains("@__blood_wasm_bins = ")
+    let memcmp = ir.contains("declare i32 @blood_memcmp(")
+    let lines = ir.lines()
+    let out = std.text.with_capacity(ir.len)
+    let i = 0u64
+    while i < lines.len() {
+        let line = lines[i]
+        i += 1
+        if !line.starts_with("define ") {
+            if line.starts_with("attributes ") { out.push(thumb_line(line)?) } else { out.push(line) }
+            out.push("\n")
+            continue
+        }
+        out.push(thumb_line(line)?)
+        out.push("\n")
+        let writer = line.contains("@blood$$bind.Pack_for_u64_") && line.contains("fastcc i8 ") &&
+            line.contains("(i64 noundef %arg_0,") && line.contains(" %arg_1)")
+        let bytes = memcmp && line.contains("@blood$$std.slice_eq_nonempty_") && line.contains("fastcc noundef i1 ") &&
+            line.contains("align 1 %arg_0_ptr, i64 noundef %arg_0_len,") &&
+            line.contains("align 1 %arg_1_ptr, i64 noundef %arg_1_len)")
+        if !writer && !bytes { continue }
+        let end = for j in i..lines.len() { if lines[j] == "}" { break j } } else {
+            fail nds_host.error("unterminated ARM7 definition")
+        }
+        let body = lines[i..end]
+        if writer {
+            out.push(write_unsigned(body)?)
+            i = end
+        } else {
+            for part in body {
+                if part.contains("call fastcc i1 @blood$$std.Eq_for_u8_") {
+                    out.push(byte_equality())
+                    i = end
+                    break
+                }
+            }
+        }
+    }
+    if page { return one_page(out)? }
+    out
+}

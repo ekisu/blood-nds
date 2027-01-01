@@ -1,0 +1,33 @@
+/// ARM7 services. Use [[nds7.Console]] on the console and [[nds7.Fake]] in host tests.
+namespace nds7
+
+pub service System {
+    fn init();
+    /// Publish the chosen services. Only custom startup needs this call.
+    fn ready();
+    /// False on shutdown, including an ARM9 crash or a power button press.
+    fn running() -> bool;
+    fn frame();
+    /// Low 32 bits of the system counter (bus clock / 64).
+    fn ticks() -> u32;
+}
+
+pub service Input {
+    fn init();
+    /// The ten keypad bits, set when pressed.
+    fn keys() -> u32;
+}
+
+pub service Wifi { fn init(); }
+pub service Sound { fn init(); }
+pub service Music { fn init(); }
+pub service Camera { fn init(); }
+
+/// Timer 1 is shared with the microphone. Stop it before switching owners.
+pub service Timer {
+    /// False for rates outside 8..1000 Hz or if the timer is already in use.
+    fn start(hz: u32) -> bool;
+    /// Wait for a change or shutdown. Pass zero first, then the last count.
+    fn next(previous: u32) -> u32;
+    fn stop();
+}

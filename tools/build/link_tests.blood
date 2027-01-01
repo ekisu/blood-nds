@@ -16,7 +16,7 @@ test "a DSi pairs its rebuilt Wi-Fi library with the matching ARM7" {
         std.sys.Fs.make_dir_all("/out/gen")?
         std.sys.Fs.write_atomic("/out/gen/config.h", "#define NDS_PLAY\n")?
         std.sys.Fs.write_atomic("/out/gen/banner.txt", "Title;Author")?
-        let dsi = link_plan("/kit", "/out", .Game { dsi: true, tls: "" })?
+        let dsi = link_plan("/kit", "/out", .Game { dsi: true, tls: "", arm7: .Stock, services: false })?
         assert dsi.specs.ends_with("dsi_arm9.specs")
         assert dsi.libraries[1] == "-L/wifi/lib" && dsi.pack.args[5] == "/wifi/arm7.elf"
         assert dsi.inputs[10] == "/kit/sdk/runtime/arm9/play.c" && dsi.pack.args[8] == "Title;Author"
@@ -70,4 +70,28 @@ test "the ARM9 archive, trust store and both profile headers are required togeth
         std.sys.Fs.remove("/tls/lib/libmbedtls.a")?
         assert rejected_tls()?
     }
+}
+
+test "a Blood ARM7 replaces just the packaged core; services need no ARM9 Blood object" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("BLOCKSDS", "/sdk")
+        std.sys.Fs.make_dir_all("/out/gen")?
+        std.sys.Fs.write_atomic("/out/gen/banner.txt", "Recorder")?
+        let mode = parse_config("arm7_entry = 'rec.main'", "rec")?
+        let rom = link_plan("/kit", "/out", .Game { dsi: false, tls: "", arm7: mode.arm7, services: true })?
+        assert rom.pack.args[5] == "arm7/arm7.elf"
+        assert rom.inputs == ["/kit/sdk/runtime/shared/ipc.c", "/kit/sdk/runtime/arm9/services.c"]
+    }
+}
+
+test "check the intervals in the final ARM7 image including the DSi IRQ stack" {
+    let ds = "10000 A __sp_svc\n12048 A __sp_irq_user\n1808 A __end__\n10000 A __sp_usr\n"
+    check_arm7(ds, false, true)?
+    assert (try check_arm7(ds, true, true)) is .Err(_)
+    assert (try check_arm7(ds.replace("1808", "1809"), false, true)) is .Err(_)
+    check_arm7(ds.replace("1808", "784"), false, false)?
+    assert (try check_arm7(ds.replace("1808", "785"), false, false)) is .Err(_)
+    assert (try check_arm7(ds.replace("1808", "1176"), false, false)) is .Err(_)
+    check_arm7(ds.replace("1808", "1176"), false, true)?
+    check_arm7(ds.replace("12048", "18192"), true, false)?
 }

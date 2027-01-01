@@ -1,0 +1,35 @@
+/// Return with a full ring. ARM9 can still drain it and use system services.
+namespace sender
+
+pub fn main() -> u8 {
+    provide { nds7.Console, nds_ipc.Arm7.Console } {
+        let bytes = wire.bytes().arm7()
+        let words = wire.words().arm7()
+        let longs = wire.longs().arm7()
+        loop {
+            let .Ok(next) = try bytes.receive() else { return 1u8 }
+            if next is .Some(max) {
+                if max.len() != 2042 || max[0] != 42u8 || max[2041] != 43u8 { return 2u8 }
+                break
+            }
+            if !nds7.System.running() { return 3u8 }
+            words.wait()
+        }
+        // Four 352-byte records and twenty 32-byte ones take exactly 2048.
+        for i in 0..4u32 {
+            let data = Vec.filled<u8>(320, i.to_u8())
+            data[319] = (i + 1u32).to_u8()
+            if !bytes.send(data) { return 4u8 }
+        }
+        // Cross the full range of the Thumb writer and ARM decoder.
+        for i in 0..16u64 {
+            if !longs.send(0xffffffffffffffffu64 >> (4u64 * i)) { return 5u8 }
+        }
+        let empty: Vec<u8> = []
+        if !longs.send(120u64) || !bytes.send(empty) { return 6u8 }
+        // The receiver will deliberately request the wrong type on these two.
+        if !words.send(7u32) || !bytes.send(Vec.filled<u8>(1, 15u8)) { return 7u8 }
+        if words.send(0u32) { return 8u8 }
+    }
+    0u8
+}

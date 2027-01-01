@@ -1,0 +1,72 @@
+/// Bindings for sdk/runtime/shared/ipc.c on either processor.
+namespace nds_ipc
+
+priv extern service Shim {
+    fn begin(bytes: u32) -> u32 = "nds_ipc_begin";
+    fn commit() -> u32 = "nds_ipc_commit";
+    fn open() -> i32 = "nds_ipc_open";
+    fn release() = "nds_ipc_release";
+    fn wait() = "nds_ipc_wait";
+    fn result() -> u32 = "nds_ipc_result";
+    fn put_u8(xs: [u8]) -> u32 = "nds_ipc_put8";
+    fn get_u8(mut xs: [u8]) -> u32 = "nds_ipc_get8";
+    fn put_i16(xs: [i16]) -> u32 = "nds_ipc_put16";
+    fn get_i16(mut xs: [i16]) -> u32 = "nds_ipc_get16";
+    fn put_u16(xs: [u16]) -> u32 = "nds_ipc_put16";
+    fn get_u16(mut xs: [u16]) -> u32 = "nds_ipc_get16";
+    fn put_i32(xs: [i32]) -> u32 = "nds_ipc_put32";
+    fn get_i32(mut xs: [i32]) -> u32 = "nds_ipc_get32";
+    fn put_u32(xs: [u32]) -> u32 = "nds_ipc_put32";
+    fn get_u32(mut xs: [u32]) -> u32 = "nds_ipc_get32";
+}
+
+priv fn begin(bytes: u64) -> bool needs { Shim } { bytes < 4294967296u64 && Shim.begin(bytes.to_u32()) != 0u32 }
+priv fn open() -> Option<u64> needs { Shim } fails { Malformed } {
+    let n = Shim.open()
+    if n == -1i32 { return .None }
+    if n < 0i32 { fail Malformed { at: 0 } }
+    .Some(n.to_u64())
+}
+
+priv layer Hardware9: Arm9 needs { Shim } {
+    fn begin(bytes: u64) -> bool { begin(bytes) }
+    fn put_u8(xs: [u8]) -> bool { Shim.put_u8(xs) != 0u32 }
+    fn put_i16(xs: [i16]) -> bool { Shim.put_i16(xs) != 0u32 }
+    fn put_u16(xs: [u16]) -> bool { Shim.put_u16(xs) != 0u32 }
+    fn put_i32(xs: [i32]) -> bool { Shim.put_i32(xs) != 0u32 }
+    fn put_u32(xs: [u32]) -> bool { Shim.put_u32(xs) != 0u32 }
+    fn commit() -> bool { Shim.commit() != 0u32 }
+    fn open() -> Option<u64> fails { Malformed } { open()? }
+    fn get_u8(mut xs: [u8]) -> bool { Shim.get_u8(mut xs) != 0u32 }
+    fn get_i16(mut xs: [i16]) -> bool { Shim.get_i16(mut xs) != 0u32 }
+    fn get_u16(mut xs: [u16]) -> bool { Shim.get_u16(mut xs) != 0u32 }
+    fn get_i32(mut xs: [i32]) -> bool { Shim.get_i32(mut xs) != 0u32 }
+    fn get_u32(mut xs: [u32]) -> bool { Shim.get_u32(mut xs) != 0u32 }
+    fn release() { Shim.release() }
+    fn wait() { Shim.wait() }
+    fn result() -> Option<u8> {
+        let value = Shim.result()
+        if value == 0u32 { return .None }
+        .Some((value - 256u32).to_u8())
+    }
+}
+pub layer Arm9.Console = { Shim, Hardware9 }
+
+priv layer Hardware7: Arm7 needs { Shim } {
+    fn begin(bytes: u64) -> bool { begin(bytes) }
+    fn put_u8(xs: [u8]) -> bool { Shim.put_u8(xs) != 0u32 }
+    fn put_i16(xs: [i16]) -> bool { Shim.put_i16(xs) != 0u32 }
+    fn put_u16(xs: [u16]) -> bool { Shim.put_u16(xs) != 0u32 }
+    fn put_i32(xs: [i32]) -> bool { Shim.put_i32(xs) != 0u32 }
+    fn put_u32(xs: [u32]) -> bool { Shim.put_u32(xs) != 0u32 }
+    fn commit() -> bool { Shim.commit() != 0u32 }
+    fn open() -> Option<u64> fails { Malformed } { open()? }
+    fn get_u8(mut xs: [u8]) -> bool { Shim.get_u8(mut xs) != 0u32 }
+    fn get_i16(mut xs: [i16]) -> bool { Shim.get_i16(mut xs) != 0u32 }
+    fn get_u16(mut xs: [u16]) -> bool { Shim.get_u16(mut xs) != 0u32 }
+    fn get_i32(mut xs: [i32]) -> bool { Shim.get_i32(mut xs) != 0u32 }
+    fn get_u32(mut xs: [u32]) -> bool { Shim.get_u32(mut xs) != 0u32 }
+    fn release() { Shim.release() }
+    fn wait() { Shim.wait() }
+}
+pub layer Arm7.Console = { Shim, Hardware7 }

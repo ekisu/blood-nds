@@ -1,0 +1,5 @@
+Package {
+    name: "nds7"
+    caps: []
+    ffi: Ffi { symbols: ["nds7_*"] }
+}

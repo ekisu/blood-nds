@@ -78,8 +78,18 @@ static void hear(mbedtls_sha512_context *h) {
     bool shared = mic_on;
     u32 from = mic_written;
     if (!shared) {
+#ifdef NDS_ARM7
+        // Never steal timer 1 from the ARM7 loop. Without noise, the
+        // existing entropy check rejects this request and can retry later.
+        if (!nds7_claim_mic()) return;
+#endif
         DC_FlushRange(noise_buffer, sizeof(noise_buffer));
-        if (!soundMicRecord(noise_buffer, sizeof(noise_buffer), MicFormat_12Bit, 16000, noise_heard)) return;
+        if (!soundMicRecord(noise_buffer, sizeof(noise_buffer), MicFormat_12Bit, 16000, noise_heard)) {
+#ifdef NDS_ARM7
+            nds7_release_mic();
+#endif
+            return;
+        }
     }
     for (u32 idle = 0, before = 0; idle < 60 && noise_len < NOISE; idle++) {
         cothread_yield_irq(IRQ_VBLANK);
@@ -92,6 +102,9 @@ static void hear(mbedtls_sha512_context *h) {
     if (shared) return;
     soundMicOff();
     for (int i = 0; i < 2; i++) cothread_yield_irq(IRQ_VBLANK); // a last block may be on its way
+#ifdef NDS_ARM7
+    nds7_release_mic();
+#endif
 }
 
 static bool gather(void) {
