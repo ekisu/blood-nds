@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+# The power button's interrupt when the DSi's power chip does not answer. The handler and the read with its retries
+# are libnds's; the chip is made up.
+set -euo pipefail
+src=$(realpath "${1:?pass the patched libnds source tree}")
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+cd "$tmp"
+sed -n '/^void TWL_FUNC(i2cIRQHandler)(void)/,/^}/p' "$src/source/common/interrupts.c" > handler.h
+sed -n '/^u8 i2cReadRegister(u8 device, u8 reg)/,/^}/p' "$src/source/arm7/i2c.twl.c" > read.h
+grep -q i2cReadRegister handler.h
+grep -q i2cSelectRegister read.h
+cat > check.c <<'C'
+#undef NDEBUG
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stddef.h>
+typedef uint8_t u8;
+typedef uint32_t u32;
+typedef void (*VoidFn)(void);
+#define BIT(n) (1u << (n))
+#define TWL_FUNC(name) name
+enum { I2C_PM = 0x4A, I2CREGPM_PWRIF = 0x10, I2CCNT_READ = 1, I2CCNT_ENABLE = 2, I2CCNT_ENABLE_IRQ = 4,
+       I2CCNT_STOP = 8, I2CCNT_ERROR = 16 };
+enum { BY_DEVICE, BY_REGISTER, BY_READ }; // what gets no answer
+static u32 REG_I2CCNT, silent, where, tries, pressed, rebooted, shut;
+static u8 flags;
+static VoidFn __powerbuttonCB;
+static void button(void) { pressed++; }
+static void systemReboot(void) { rebooted++; }
+static void systemShutDown(void) { shut++; }
+static void i2cSetDelay(u8 device) { assert(device == I2C_PM); }
+static void i2cDelay(void) {}
+static void i2cStop(u8 how) { assert(how == I2CCNT_READ); }
+static bool answers(u32 step) { return tries > silent || where != step; }
+static u8 i2cSelectDevice(u8 device) {
+    if (device == I2C_PM) { tries++; return answers(BY_DEVICE); }
+    assert(device == (I2C_PM | 1));
+    return answers(BY_READ);
+}
+static u8 i2cSelectRegister(u8 reg) { assert(reg == I2CREGPM_PWRIF); return answers(BY_REGISTER); }
+static u8 i2cGetData(void) { return flags; }
+#include "read.h"
+#include "handler.h"
+
+static void interrupt(u8 what, u32 without_answer) {
+    flags = what;
+    silent = without_answer;
+    tries = pressed = rebooted = shut = 0;
+    i2cIRQHandler();
+}
+int main(void) {
+    for (int with = 0; with < 2; with++) {
+        __powerbuttonCB = with ? button : NULL;
+        for (where = BY_DEVICE; where <= BY_READ; where++) {
+            interrupt(BIT(1), 8); // the chip never answers
+            assert(tries == 8 && !pressed && !rebooted && !shut);
+            interrupt(BIT(1), 7); // it answers the last try
+            assert(tries == 8 && shut == 1 && !rebooted && !pressed);
+        }
+        interrupt(BIT(1) | BIT(3), 0); // held
+        assert(shut == 1 && !rebooted && !pressed);
+        interrupt(BIT(0), 0); // released
+        assert(with ? pressed == 1 && !rebooted && !shut : rebooted == 1 && shut == 1 && !pressed);
+        static const u8 others[] = {0, BIT(3), BIT(4), BIT(5), BIT(6), BIT(3) | BIT(4) | BIT(5) | BIT(6)};
+        for (u32 i = 0; i < sizeof others; i++) {
+            interrupt(others[i], 0);
+            assert(!pressed && !rebooted && !shut);
+        }
+    }
+}
+C
+"${CC:-cc}" -std=c11 -Wall -Wextra -Werror check.c -o check
+./check

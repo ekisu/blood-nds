@@ -204,6 +204,22 @@ registers that the emulator's replacement BIOS can overwrite.
 Halt and wake-up separately in the emulator and on a DSi. See
 [#17](https://github.com/ekisu/blood-nds/pull/17).
 
+### [Power button](libnds-power.patch) · ARM7
+
+In `source/common/interrupts.c`, the DSi's power chip interrupts for its
+button, the charger and the battery, and the handler reads why over I2C.
+`i2cReadRegister` gives `0xFF` after eight tries without an answer. The
+handler took that for a long press and turned the console off. Now such a
+read does nothing. A real button event in that interrupt is lost with it:
+press again, or hold the button until the hardware turns the console off.
+
+[tests/power](../../tests/power) runs the handler and the retries with a
+made-up chip. How often a real bus fails needs a DSi. The fix reaches every
+ARM7 program linked here: the DSi core, the lab and programs with
+`arm7_entry`. The prelinked ARM7 of ordinary DS builds comes from the image
+and does not have it. Games that wrapped `i2cReadRegister` for this can drop
+the wrapper.
+
 ### Updating the SDK
 
 1. Update the image digest and both host hashes in `blocksds-image.nix`.
