@@ -606,7 +606,7 @@ Run `blood pkg fetch` once and again when `package.lock` changes. Keep the execu
 
 Blood has no 32-bit ARM target. It does have wasm32, whose LLVM IR already has 32-bit pointers. `tools/llvm/rewrite.blood` rewrites the wasm parts of that IR for ARM; no WebAssembly is involved.
 
-Blood compiles `tools/llvm/split.cpp` into the CLI. The `nds_llvm.Splitter` service calls it through the C ABI to link the program, drop unused code and divide large programs into parts. Each worker uses its own LLVM 21 context. The CLI runs `opt`, `llc` and `llvm-mc` in parallel across parts, recompiling only the ones that changed. The C in `sdk/runtime/` boots the console and implements the services over libnds, Maxmod and DSWifi; what a game does not use is left out of its ROM.
+The CLI includes `tools/llvm/split.cpp`. On Linux `flake.nix` compiles it into a library, because Blood runs every test linked with C++ again; after changing it, enter `nix develop .#dev` again. The `nds_llvm.Splitter` service calls it through the C ABI to link the program, drop unused code and divide large programs into parts. Each worker uses its own LLVM 21 context. The CLI runs `opt`, `llc` and `llvm-mc` in parallel across parts, recompiling only the ones that changed. The C in `sdk/runtime/` boots the console and implements the services over libnds, Maxmod and DSWifi; what a game does not use is left out of its ROM.
 
 [Patches and SDK changes](nix/patches/README.md) lists the changes we carry to these libraries, which builds use them and how to test them when updating the SDK.
 

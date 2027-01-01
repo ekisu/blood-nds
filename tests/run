@@ -689,6 +689,9 @@ esac
 for part in "${picked[@]}"; do
   [[ " ${parts[*]} " == *" $part "* ]] || { echo "no part $part: tests/run list" >&2; exit 2; }
 done
+if [ -n "${BLOOD_NDS_SPLITTER:-}" ] && ! cmp -s "$root/tools/llvm/split.cpp" "$BLOOD_NDS_SPLITTER/src/split.cpp"; then
+  echo "tools/llvm/split.cpp is not the one this shell compiled: leave it and enter nix develop .#dev again" >&2; exit 1
+fi
 echo "== the tool"
 (cd "$root"; host_packages; blood build blood_nds.main --offline --frozen --release -o "$tool")
 # Several emulators at a time take longer than the usual 30 seconds.

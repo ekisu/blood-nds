@@ -28,7 +28,7 @@ jobs:
         name: Restore the Nix store
         uses: nix-community/cache-nix-action/restore@7df957e333c1e5da7721f60227dbba6d06080569 # v7.0.2
         with:
-          primary-key: nix-${{ runner.os }}-${{ hashFiles('flake.nix', 'flake.lock', 'nix/**', 'sdk/runtime/arm7/**') }}
+          primary-key: nix-${{ runner.os }}-${{ hashFiles('flake.nix', 'flake.lock', 'nix/**', 'sdk/runtime/arm7/**', 'tools/llvm/split.cpp') }}
           restore-prefixes-first-match: nix-${{ runner.os }}-
       - name: Build the tools
         run: nix develop .#dev --command true
@@ -36,7 +36,7 @@ jobs:
         run: nix build --no-link
       - uses: nix-community/cache-nix-action/save@7df957e333c1e5da7721f60227dbba6d06080569 # v7.0.2
         with:
-          primary-key: nix-${{ runner.os }}-${{ hashFiles('flake.nix', 'flake.lock', 'nix/**', 'sdk/runtime/arm7/**') }}
+          primary-key: nix-${{ runner.os }}-${{ hashFiles('flake.nix', 'flake.lock', 'nix/**', 'sdk/runtime/arm7/**', 'tools/llvm/split.cpp') }}
 
   tests:
     name: ${{ matrix.parts }}
