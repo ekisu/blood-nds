@@ -591,7 +591,11 @@ pub layer FakeWifi: Wifi, FakeWifiControl, FakeLinks {
     }
     fn online() -> bool { state.with_mutex<NetState, bool>(|mut s: NetState| { s.online }) }
     fn leave() { state.with_mutex<NetState, ()>(|mut s: NetState| { s.online = false; s.joining = false }) }
-    fn address() -> str { state.with_mutex<NetState, str>(|mut s: NetState| { if s.online { "192.168.0.2" } else { "" } }) }
+    fn ipv4() -> Option<WifiIpv4> {
+        state.with_mutex<NetState, Option<WifiIpv4>>(|mut s: NetState| {
+            if s.online { wifi_ipv4(0xc0a80002ffffff00u64) } else { .None }
+        })
+    }
 }
 
 // FakeTransfer uses the card from FakeFiles and the network from FakeWifi.

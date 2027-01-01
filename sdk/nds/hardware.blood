@@ -98,7 +98,7 @@ pub extern service Shim {
     fn net_joining() -> u32 = "nds_net_joining";
     fn net_online() -> u32 = "nds_net_online";
     fn net_leave() = "nds_net_leave";
-    fn net_address() -> u32 = "nds_net_address";
+    fn net_ipv4() -> u64 = "nds_net_ipv4";
     fn net_problem(mut out: [u8]) -> u32 = "nds_net_problem";
     fn net_attach(fd: i32) -> u32 = "nds_net_attach";
     fn net_detach(connection: u32) -> i32 = "nds_net_detach";
@@ -413,13 +413,17 @@ pub layer HardwareCamera: Camera needs { Shim } {
     fn close() { Shim.camera_close() }
 }
 
-priv fn dotted(a: u32) -> str {
-    if a == 0u32 { "" } else { "${a >> 24u32}.${(a >> 16u32) & 255u32}.${(a >> 8u32) & 255u32}.${a & 255u32}" }
-}
 priv fn network_problem() -> str needs { Shim } {
     let room: [u8; 96] = [0u8; 96]
     let n = Shim.net_problem(mut room).to_u64()
     std.text.from_utf8_lossy(room[0..n])
+}
+
+priv fn wifi_ipv4(pair: u64) -> Option<WifiIpv4> {
+    let address = std.sys.Ipv4Addr { addr: (pair >> 32u64).to_u32() }
+    if address.addr == 0u32 { return .None }
+    let mask = std.sys.Ipv4Addr { addr: (pair & 0xffffffffu64).to_u32() }
+    .Some(WifiIpv4 { address, mask })
 }
 
 pub layer HardwareWifi: Wifi needs { Shim } {
@@ -428,9 +432,7 @@ pub layer HardwareWifi: Wifi needs { Shim } {
     fn joining() -> bool { Shim.net_joining() != 0u32 }
     fn online() -> bool { Shim.net_online() != 0u32 }
     fn leave() { Shim.net_leave() }
-    fn address() -> str {
-        dotted(Shim.net_address())
-    }
+    fn ipv4() -> Option<WifiIpv4> { wifi_ipv4(Shim.net_ipv4()) }
 }
 
 pub layer HardwareTransfer: Transfer needs { Shim } {

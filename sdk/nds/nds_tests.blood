@@ -418,24 +418,45 @@ test "a fake copy takes its time" {
     }
 }
 
+test "IPv4 uses the first octet as the high byte and ignores masks without an address" {
+    assert wifi_ipv4(0x00000000ffffff00u64) is .None
+    let .Some(v4) = wifi_ipv4(0xc0000221ffffffe0u64) else { assert false; return }
+    assert v4.address.addr == 0xc0000221u32 && v4.mask.addr == 0xffffffe0u32
+
+}
+
+test "Wifi IPv4 follows the connection" {
+    provide { FakeDevice } {
+        assert Wifi.ipv4() is .None
+        FakeWifiControl.answer_join(.Moving)
+        Wifi.join(5u32)
+        assert Wifi.ipv4() is .None
+        FakeWifiControl.answer_join(.Done)
+        let .Some(v4) = Wifi.ipv4() else { assert false; return }
+        assert v4.address.addr == 0xc0a80002u32 && v4.mask.addr == 0xffffff00u32
+        Wifi.leave()
+        assert Wifi.ipv4() is .None
+    }
+}
+
 priv fn join_in_background() needs { Wifi } {
     Wifi.join(5u32)
 }
 
 test "Transfer follows Wifi through a pending join, leave and reconnect" {
     provide { FakeDevice } {
-        assert !Wifi.online() && Wifi.address() == ""
+        assert !Wifi.online() && Wifi.ipv4() is .None
         FakeWifiControl.answer_join(.Moving)
         join_in_background()
         assert Wifi.joining() && !Wifi.online() && offline_dial()
         assert FakeTransferControl.active() == 0u32 && !Transfer.wait()
         FakeWifiControl.answer_join(.Done)
-        assert Wifi.online() && !Wifi.joining() && Wifi.address() != ""
+        assert Wifi.online() && !Wifi.joining() && Wifi.ipv4() is .Some(_)
         let .Some(first) = Transfer.open_soon("pc", 9u32, 1u32) else { assert false; return }
         assert Transfer.problem() == "" && Transfer.wait()
         Transfer.close(move first)
         Wifi.leave()
-        assert !Wifi.online() && Wifi.address() == "" && offline_dial()
+        assert !Wifi.online() && Wifi.ipv4() is .None && offline_dial()
         assert Wifi.connect(5u32)
         let .Some(next) = Transfer.open_soon("pc", 9u32, 1u32) else { assert false; return }
         assert Transfer.problem() == "" && Transfer.progress(next) is .Some(p) && p.state == .Done

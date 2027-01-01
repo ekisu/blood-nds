@@ -168,8 +168,10 @@ and reopen them after joining.
 
 The socket addresses are numeric IPv4 or IPv6. An IPv6 scope ID must fit
 lwIP's 8-bit interface index. The game can join with either address family;
-`nds.Wifi.address()` reports IPv4 only. On an IPv6-only link the SDK checks
-association and address lifetime, since the router probe needs IPv4.
+`nds.Wifi.ipv4()` reads the address and subnet mask together as
+`std.sys.Ipv4Addr` values. It returns `.None` when offline or on an IPv6-only
+link. On an IPv6-only link the SDK checks association and address lifetime,
+since the router probe needs IPv4.
 
 #### Datagrams
 
