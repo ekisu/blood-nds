@@ -30,6 +30,7 @@ stdenv.mkDerivation {
   patches = [
     ./patches/libnds-sd.patch
     ./patches/libnds-tmio.patch
+    ./patches/libnds-power.patch
     ./patches/libnds-fatfs.patch
   ];
   patchFlags = [ "-p1" "--fuzz=0" ];
@@ -59,6 +60,7 @@ stdenv.mkDerivation {
     done
     bash ${../tests/sd-read} "$PWD/source/arm9/storage/sdmmc.c"
     bash ${../tests/tmio} "$PWD/source/arm7/tmio.twl.c"
+    bash ${../tests/power} "$PWD"
     bash ${../tests/fatfs} "$PWD" ${../tests/fatfs.c}
     runHook postCheck
   '';

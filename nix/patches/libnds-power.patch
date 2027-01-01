@@ -1,0 +1,15 @@
+--- a/source/common/interrupts.c
++++ b/source/common/interrupts.c
+@@ -46,6 +46,12 @@
+     // If the user release the power button or it has been pressed for a few
+     // seconds, trigger a shutdown.
+     u8 reg = i2cReadRegister(I2C_PM, I2CREGPM_PWRIF);
++
++    // Modified for blood-nds. i2cReadRegister() returns 0xFF when the chip never
++    // answered. That has the bits of a long press, and would turn the console off.
++    if (reg == 0xFF)
++        return;
++
+     bool power_event = reg & (BIT(0) | BIT(1));
+ 
+     if (power_event)
