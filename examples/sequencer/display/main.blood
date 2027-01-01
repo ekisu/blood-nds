@@ -8,7 +8,8 @@ pub fn main() -> u8 {
             // ARM7 can publish the last beat and return between two reads.
             // Only an empty queue observed after completion is final.
             let finished = nds_ipc.result()
-            if nds_ipc.receive() is .Some(beat) {
+            let .Ok(next) = try nds_ipc.receive<u32>() else { return 3u8 }
+            if next is .Some(beat) {
                 if beat <= last { return 1u8 }
                 nds.Text.print(3u32, 2u32, "Beat $beat")
                 if last == 0u32 { nds.Monotonic.sleep(std.time.millis(500)) }

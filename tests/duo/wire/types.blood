@@ -1,0 +1,15 @@
+/// One protocol per direction. Pack encodes the chosen variant, not the
+/// name of the type, so both entries import these exact definitions.
+namespace wire
+
+@derive(bind.Pack)
+pub enum Request {
+    Check { id: u32, data: Vec<u8> },
+    Stop,
+}
+
+@derive(bind.Pack)
+pub enum Reply {
+    Checked { id: u32, data: Vec<u8> },
+    Stopped,
+}

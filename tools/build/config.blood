@@ -52,6 +52,7 @@ pub struct Config {
     pub author: str,
     pub entry: str,
     pub arm7: Arm7,
+    pub ipc_bytes: i64,
     pub dsi: bool,
     pub https: bool,
     pub ui: bool,
@@ -100,6 +101,23 @@ priv fn heap_size(doc: toml.Value, key: str, fallback: i64, most: i64) -> i64 fa
     n
 }
 
+// A mask indexes the ring even when its monotonically increasing 32-bit
+// byte counters wrap. Leave space for the rest of the ROM in main RAM.
+priv fn ipc_capacity(doc: toml.Value, arm7: Arm7, entry: str, dsi: bool) -> i64 fails { nds_host.Error } {
+    let specified = doc.get("ipc_bytes") is .Some(_)
+    if arm7 is .Stock || entry == "" {
+        if specified { fail nds_host.error("nds.toml: ipc_bytes needs both entry and arm7_entry") }
+        return 0
+    }
+    if !specified { return 2048 }
+    let n = doc.get_int("ipc_bytes") ?? 0i64
+    let ram = if dsi { 16777216i64 } else { 4194304i64 }
+    if n < 32 || n >= ram / 2 || (n & (n - 1)) != 0 {
+        fail nds_host.error("nds.toml: ipc_bytes is a power of two, at least 32 and less than half of main RAM per direction")
+    }
+    n
+}
+
 pub fn parse_config(source: str, folder: str) -> Config fails { nds_host.Error } {
     let doc = try { toml.parse(source)? } catch {
         toml.Error { line, col, msg, .. } => fail nds_host.error("nds.toml:$line:$col: $msg"),
@@ -112,6 +130,7 @@ pub fn parse_config(source: str, folder: str) -> Config fails { nds_host.Error }
     let fallback = if arm7 is .Blood { .. } { "" } else { "game.main" }
     let entry = text(doc, "entry", fallback)?
     let dsi = flag(doc, "dsi")?
+    let ipc_bytes = ipc_capacity(doc, arm7, entry, dsi)?
     let https = flag(doc, "https")?
     let ui = flag(doc, "ui")?
     let most = if dsi { 12288i64 } else { 3072i64 }
@@ -132,5 +151,5 @@ pub fn parse_config(source: str, folder: str) -> Config fails { nds_host.Error }
     if entry == "" && (ui || https || crash_log != "" || stack is .Some(_)) {
         fail nds_host.error("nds.toml: ui, https, crash_log and stack_kb need an ARM9 entry")
     }
-    Config { name, title, author, entry, arm7, dsi, https, ui, stack, heap, test_heap, crash_log }
+    Config { name, title, author, entry, arm7, ipc_bytes, dsi, https, ui, stack, heap, test_heap, crash_log }
 }

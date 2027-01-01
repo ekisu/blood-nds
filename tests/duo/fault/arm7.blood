@@ -18,11 +18,12 @@ pub fn main() -> u8 {
     provide { nds7.Console, nds_ipc.Console } {
         if !nds7.Timer.start(100u32) { return 3u8 }
         while nds7.System.running() {
-            if nds_ipc.receive() is .Some(n) {
+            let .Ok(next) = try nds_ipc.receive<u32>() else { return 4u8 }
+            if next is .Some(n) {
                 if n == 41u32 { return first(n) }
                 return second(n)
             }
-            nds_ipc.Port.wait()
+            nds_ipc.wait()
         }
         first(41u32)
     }

@@ -1,30 +1,39 @@
 namespace receiver
 
-pub fn main() -> u8 {
-    provide { nds.Console, nds_ipc.Console } {
-        for i in 0..16u32 { if !nds_ipc.send(i) { return 10u8 } }
-        if nds_ipc.send(16u32) || !nds_ipc.write(b"w") { return 11u8 }
-        loop {
-            nds_ipc.Port.wait()
-            if nds_ipc.result() is .Some(_) { return 12u8 }
-            if nds_ipc.send(16u32) { break }
-        }
-        while !nds_ipc.Port.pending() {
-            if nds_ipc.result() is .Some(_) { return 13u8 }
-            nds_ipc.Port.wait()
-        }
-        if nds_ipc.receive() != .Some(17u32) { return 14u8 }
+priv extern service Probe {
+    fn listen() = "listen_for_space";
+    fn bells() -> u32 = "notifications";
+    fn release() -> u32 = "release_one";
+}
 
-        for _ in 0..4u32 { if !nds_ipc.write(b"ok") { return 15u8 } }
-        if nds_ipc.write(b"no") || !nds_ipc.send(4u32) { return 16u8 }
-        loop {
-            nds_ipc.Port.wait()
-            if nds_ipc.result() is .Some(_) { return 17u8 }
-            if nds_ipc.write(b"ok") { break }
+pub fn main() -> u8 {
+    provide { nds.Console, nds_ipc.Console, Probe } {
+        Probe.listen()
+        let received = 0u32
+        for used in [4u32, 3u32] {
+            // 128-byte ring. Start full, then repeat with 32 bytes free.
+            // A vector of 28 or 60 bytes takes a 64 or 96 byte record.
+            let size = if used == 4u32 { 28u64 } else { 60u64 }
+            let data = Vec.filled<u8>(size, 123u8)
+            for i in 0..used { if !nds_ipc.send(i) { return 10u8 } }
+            if nds_ipc.send(data) { return 11u8 }
+            for i in 0..used {
+                if Probe.release() == 0u32 { return 12u8 }
+                received += 1u32
+                while Probe.bells() < received {
+                    nds_ipc.wait()
+                    if nds_ipc.result() is .Some(code) && code != 0u8 { return 13u8 }
+                }
+                if i == 0u32 && nds_ipc.send(data) { return 14u8 }
+                if i == 1u32 && !nds_ipc.send(data) { return 15u8 }
+            }
+            // One more notification for reading the vector.
+            received += 1u32
+            while Probe.bells() < received { nds_ipc.wait() }
         }
-        while nds_ipc.result() is .None { nds_ipc.Port.wait() }
-        if nds_ipc.result() != .Some(0u8) { return 18u8 }
-        nds.Log.line("full queues wake the producer")
+        while nds_ipc.result() is .None { nds_ipc.wait() }
+        if nds_ipc.result() != .Some(0u8) { return 16u8 }
+        nds.Log.line("partial releases wake the producer")
     }
     0u8
 }

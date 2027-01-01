@@ -1,89 +1,65 @@
-/// The peer of a single foreground caller, for deterministic host tests.
+/// Host tests use send, receive and wait on both ends of the same link.
 namespace nds_ipc
 
 pub service FakeControl {
-    fn push_word(value: u32) -> bool;
-    fn pop_word() -> Option<u32>;
-    fn push_block(data: [u8]) -> bool;
-    fn pop_block() -> Option<Vec<u8>>;
+    /// Change sides. The fake starts on ARM9.
+    fn swap();
     fn finish(code: u8);
     fn waits() -> u32;
 }
 
 priv struct Queue {
-    words: Vec<u32>,
-    blocks: Vec<Vec<u8>>,
+    packets: Vec<Packet>,
+    used: u64 = 0,
 }
 
-priv fn enqueue(mut q: Queue, value: u32) -> bool {
-    if q.words.len() == 16 { return false }
-    q.words.push(value)
+priv fn span(packet: Packet) -> u64 {
+    ((4 + packet.data.len() + 31) / 32) * 32
+}
+
+priv fn enqueue(mut q: Queue, packet: Packet) -> bool {
+    let bytes = span(packet)
+    if bytes > CAPACITY - q.used { return false }
+    q.packets.push(packet.clone())
+    q.used += bytes
     true
 }
-priv fn dequeue(mut q: Queue) -> Option<u32> {
-    if q.words.is_empty() { return .None }
-    let value = q.words[0]
-    q.words = q.words[1..q.words.len()].to_vec()
-    .Some(value)
-}
-priv fn put(mut q: Queue, data: [u8]) -> bool {
-    if data.len() == 0 || data.len() > 320 || q.blocks.len() == 4 { return false }
-    q.blocks.push(data.to_vec())
-    true
-}
-priv fn get(mut q: Queue) -> Option<Vec<u8>> {
-    if q.blocks.is_empty() { return .None }
-    let block = q.blocks[0].clone()
-    q.blocks = q.blocks[1..q.blocks.len()].to_vec()
-    .Some(block)
+
+priv fn dequeue(mut q: Queue) -> Option<Packet> {
+    let .Ok(packet) = try q.packets.remove(0) else { return .None }
+    q.used -= span(packet)
+    .Some(packet)
 }
 
 priv struct State {
-    inbound: Queue,
-    outbound: Queue,
+    to7: Queue,
+    to9: Queue,
+    arm7: bool = false,
     result: Option<u8> = Option.None,
     waits: u32 = 0u32,
 }
 
-/// Like the console, the fake copies blocks and never consumes a short read.
-/// `wait` counts calls and returns immediately. FakeControl drives the peer.
+/// Each queue charges the same header and cache-line padding as the console.
+/// wait counts calls and returns immediately. finish preserves pending data.
 pub layer Fake: Port, FakeControl {
     let state: std.sync.Shared<std.sync.Mutex<State>> = std.sync.Shared.new_mutex<State>(State {
-        inbound: Queue { words: [], blocks: [] }, outbound: Queue { words: [], blocks: [] }
+        to7: Queue { packets: [] }, to9: Queue { packets: [] }
     })
-    fn send_word(value: u32) -> bool {
-        state.with_mutex<State, bool>(|mut s: State| { s.result is .None && enqueue(mut s.outbound, value) })
-    }
-    fn pending() -> bool { state.with_mutex<State, bool>(|mut s: State| { !s.inbound.words.is_empty() }) }
-    fn take() -> Option<u32> { state.with_mutex<State, Option<u32>>(|mut s: State| { dequeue(mut s.inbound) }) }
-    fn send_block(data: [u8]) -> bool {
-        state.with_mutex<State, bool>(|mut s: State| { s.result is .None && put(mut s.outbound, data) })
-    }
-    fn size() -> u32 {
-        state.with_mutex<State, u32>(|mut s: State| {
-            if s.inbound.blocks.is_empty() { 0u32 } else { s.inbound.blocks[0].len().to_u32() }
+    fn offer(packet: Packet) -> bool {
+        state.with_mutex<State, bool>(|mut s: State| {
+            if s.result is .Some(_) { return false }
+            if s.arm7 { enqueue(mut s.to9, packet) } else { enqueue(mut s.to7, packet) }
         })
     }
-    fn read(mut into: [u8]) -> u32 {
-        let block = state.with_mutex<State, Option<Vec<u8>>>(|mut s: State| {
-            if s.inbound.blocks.is_empty() || s.inbound.blocks[0].len() > into.len() { return .None }
-            get(mut s.inbound)
+    fn take() -> Option<Packet> fails { Malformed } {
+        state.with_mutex<State, Option<Packet>>(|mut s: State| {
+            if s.arm7 { dequeue(mut s.to7) } else { dequeue(mut s.to9) }
         })
-        let .Some(bytes) = block else { return 0u32 }
-        for i in 0..bytes.len() { into[i] = bytes[i] }
-        bytes.len().to_u32()
     }
     fn wait() { state.with_mutex<State, ()>(|mut s: State| { s.waits += 1u32 }) }
     fn result() -> Option<u8> { state.with_mutex<State, Option<u8>>(|mut s: State| { s.result }) }
 
-    fn push_word(value: u32) -> bool {
-        state.with_mutex<State, bool>(|mut s: State| { s.result is .None && enqueue(mut s.inbound, value) })
-    }
-    fn pop_word() -> Option<u32> { state.with_mutex<State, Option<u32>>(|mut s: State| { dequeue(mut s.outbound) }) }
-    fn push_block(data: [u8]) -> bool {
-        state.with_mutex<State, bool>(|mut s: State| { s.result is .None && put(mut s.inbound, data) })
-    }
-    fn pop_block() -> Option<Vec<u8>> { state.with_mutex<State, Option<Vec<u8>>>(|mut s: State| { get(mut s.outbound) }) }
+    fn swap() { state.with_mutex<State, ()>(|mut s: State| { s.arm7 = !s.arm7 }) }
     fn finish(code: u8) { state.with_mutex<State, ()>(|mut s: State| { s.result = .Some(code) }) }
     fn waits() -> u32 { state.with_mutex<State, u32>(|mut s: State| { s.waits }) }
 }

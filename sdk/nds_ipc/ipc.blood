@@ -1,31 +1,42 @@
-/// Two independent queues in each direction. Exactly one foreground caller
-/// per CPU. No IRQ handlers, pointers or shared Blood objects.
+/// One foreground sender and receiver on each CPU. Both ends must agree
+/// on the type and order of the messages; Pack does not carry a type ID.
 namespace nds_ipc
 
+// Service operations in Blood 0.0.28 are monomorphic. Keep the encoded
+// value opaque so the same generic functions serve the console and fake.
+pub struct Packet { priv data: Vec<u8> }
+
 pub service Port {
-    fn send_word(value: u32) -> bool;
-    fn pending() -> bool;
-    fn take() -> Option<u32>;
-    fn send_block(data: [u8]) -> bool;
-    fn size() -> u32;
-    fn read(mut into: [u8]) -> u32;
-    /// Yield until a notification or VBlank, then check the condition again.
+    fn offer(packet: Packet) -> bool;
+    fn take() -> Option<Packet> fails { Malformed };
     fn wait();
     fn result() -> Option<u8>;
 }
 
-/// False when the 16-word queue is full or the other side has closed.
-pub fn send(value: u32) -> bool needs { Port } { Port.send_word(value) }
+/// Send one whole value. False means it did not fit or the peer is closed.
+/// No queue space is consumed on failure. Never waits for the receiver.
+pub fn send<T: bind.Pack>(value: T) -> bool needs { Port } {
+    let data: Vec<u8> = []
+    bind.Pack.pack(value, mut data.items)
+    Port.offer(Packet { data })
+}
 
-pub fn receive() -> Option<u32> needs { Port } { Port.take() }
+/// None means empty. Reject malformed, truncated and trailing bytes.
+/// A complete record is removed before decoding, even if its value is bad.
+pub fn receive<T: bind.Pack>() -> Option<T> needs { Port } fails { Malformed } {
+    let .Some(packet) = Port.take()? else { return .None }
+    let bytes = packet.data.view_of()
+    let r = try { bind.reader(bytes)? } catch {
+        bind.TooLarge { .. } => fail Malformed { at: 0 }
+    }
+    let value: T = bind.Pack.unpack(bytes, mut r)?
+    bind.finished(bytes, r)?
+    .Some(value)
+}
 
-/// Copies 1..320 bytes. False leaves the four-slot queue unchanged.
-pub fn write(data: [u8]) -> bool needs { Port } { Port.send_block(data) }
+/// Yield until a FIFO interrupt or VBlank. Recheck the condition on wake.
+pub fn wait() needs { Port } { Port.wait() }
 
-/// Zero means empty or too little room; a short read never consumes a block.
-pub fn read(mut into: [u8]) -> u32 needs { Port } { Port.read(mut into) }
-
-/// On ARM9, check the result first, then drain the queues. A queue that was
-/// empty before the result became visible may now contain one last item.
-/// The ARM7 services still run after the application ends.
+/// On ARM9, check the result first, then drain the queue. A queue observed
+/// empty before completion may have received one last message.
 pub fn result() -> Option<u8> needs { Port } { Port.result() }

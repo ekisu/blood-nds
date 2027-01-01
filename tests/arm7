@@ -32,10 +32,13 @@ printf "name = 'duo'\narm7_entry = 'missing.main'\n" > nds.toml
 if "$tool" build > err 2>&1; then echo "accepted missing ARM7 entry" >&2; exit 1; fi
 grep -q 'missing.main' err || { cat err; exit 1; }
 cp dual nds.toml
-echo 'dsi = true' >> nds.toml
-# Reuse both queues in DSi mode, with the ARM7 allocator and all services.
+# Reuse both byte rings with the ARM7 allocator and all managed services.
 cp reuse/arm7.blood sender/main.blood
 cp reuse/arm9.blood receiver/main.blood
+"$tool" emu run 12
+grep -Fxq '640 pairs 173568 bytes each heap and battery ok' build/emu/out.log
+grep -Fxq 'end: 0' build/emu/out.log
+echo 'dsi = true' >> nds.toml
 "$tool" emu run 12
 grep -Fxq '640 pairs 173568 bytes each heap and battery ok' build/emu/out.log
 grep -Fxq 'end: 0' build/emu/out.log
@@ -45,28 +48,51 @@ grep -q ' installWifiFIFO$' symbols
 grep -q ' __heap_base$' symbols
 cp dual nds.toml
 
-# Fill each queue, block the producer and release one slot. Count real
-# FIFO notifications on ARM7 so the VBlank fallback cannot mask a missing one.
+# The first read frees too little space. Require a real second FIFO
+# notification, both from a full queue and from a partly occupied one.
 (
     mkdir wake-test
     cd wake-test
-    cp -R ../sender ../receiver ../workspace.blood ../nds.toml .
+    cp -R ../sender ../receiver ../wire ../workspace.blood ../nds.toml .
     cp ../wake/arm7.blood sender/main.blood
     cp ../wake/arm9.blood receiver/main.blood
-    mkdir c7
+    mkdir c7 c
     cp ../wake/count.c c7/
-    sed -i '/entry:/a\    ffi: Ffi { symbols: ["notifications"] }' sender/package.blood
-    printf "arm7_mode = 'custom'\narm7_wrap = ['fifoSendValue32']\n" >> nds.toml
+    cp ../wake/count.c c/
+    sed -i '/entry:/a\    ffi: Ffi { symbols: ["may_receive"] }' sender/package.blood
+    sed -i '/entry:/a\    ffi: Ffi { symbols: ["listen_for_space", "notifications", "release_one"] }' receiver/package.blood
+    printf "arm7_mode = 'custom'\nipc_bytes = 128\n" >> nds.toml
     "$tool" emu run 8
-    grep -Fxq 'full queues wake the producer' build/emu/out.log
+    grep -Fxq 'partial releases wake the producer' build/emu/out.log
     grep -Fxq 'end: 0' build/emu/out.log
+
+    # Sync and both C objects must follow changes to just the capacity.
+    cat > receiver/size_tests.blood <<'BLOOD'
+namespace receiver
+test "the fake has the configured capacity" {
+    provide { nds_ipc.Fake } {
+        for i in 0..4u32 { assert nds_ipc.send(i) }
+        assert !nds_ipc.send(4u32)
+    }
+}
+BLOOD
+    blood test --offline
+    sed -i 's/ipc_bytes = 128/ipc_bytes = 256/' nds.toml
+    "$tool" build
+    sed -i 's/4u32/8u32/g' receiver/size_tests.blood
+    blood test --offline
+    llvm-nm -S build/game.elf > symbols
+    grep -Eq ' 000002a0 b storage$' symbols
+    sed -i 's/ipc_bytes = 256/ipc_bytes = 128/' nds.toml
+    "$tool" emu run 8
+    grep -Fxq 'partial releases wake the producer' build/emu/out.log
 )
 
 # ARM9's crash path has to wake a running ARM7 before showing the error.
 (
     mkdir crashing
     cd crashing
-    cp -R ../sender ../receiver ../workspace.blood ../nds.toml .
+    cp -R ../sender ../receiver ../wire ../workspace.blood ../nds.toml .
     printf "arm7_mode = 'custom'\n" >> nds.toml
     mkdir c7 c
     sed -i '/entry:/a\    ffi: Ffi { symbols: ["saw_stop"] }' sender/package.blood
@@ -88,7 +114,7 @@ pub fn main() -> u8 {
     provide { nds7.Console, nds_ipc.Console, Probe } {
         nds7.System.ready()
         if !nds_ipc.send(42u32) { return 1u8 }
-        while nds7.System.running() { nds_ipc.Port.wait() }
+        while nds7.System.running() { nds_ipc.wait() }
         Probe.stopped()
     }
     0u8
@@ -100,8 +126,11 @@ priv extern service Probe { fn watch() = "watch_stop"; }
 pub fn main() -> u8 {
     provide { nds_ipc.Console, Probe } {
         Probe.watch()
-        while !nds_ipc.Port.pending() { nds_ipc.Port.wait() }
-        assert nds_ipc.receive() == .Some(0u32)
+        loop {
+            let .Ok(next) = try nds_ipc.receive<u32>() else { return 2u8 }
+            if next is .Some(n) { assert n == 0u32; break }
+            nds_ipc.wait()
+        }
     }
     0u8
 }
@@ -116,7 +145,7 @@ BLOOD
 (
     mkdir faults
     cd faults
-    cp -R ../sender ../receiver ../workspace.blood ../nds.toml .
+    cp -R ../sender ../receiver ../wire ../workspace.blood ../nds.toml .
     cat > sender/main.blood <<'BLOOD'
 namespace sender
 @inline(never)
@@ -199,6 +228,11 @@ BLOOD
     if "$tool" emu run 8; then echo "missed stack overflow" >&2; exit 1; fi
     grep -Fq 'crash: ARM7: stack overflow' build/emu/out.log
 
+    # Exercise the Thumb-1 prologue guard as well as the DSi ARM guard.
+    sed -i '/^dsi = /d' nds.toml
+    if "$tool" emu run 8; then echo "missed DS stack overflow" >&2; exit 1; fi
+    grep -Fq 'crash: ARM7: stack overflow' build/emu/out.log
+
     # 255 is an ordinary exit code, also when the ARM9 only reports results.
     printf 'namespace sender\npub fn main() -> u8 { 255u8 }\n' > sender/main.blood
     if "$tool" emu run 8; then echo "expected exit 255" >&2; exit 1; fi
@@ -211,7 +245,7 @@ BLOOD
 (
     mkdir sites
     cd sites
-    cp -R ../sender ../receiver ../workspace.blood ../nds.toml .
+    cp -R ../sender ../receiver ../wire ../workspace.blood ../nds.toml .
     cp ../fault/arm7.blood sender/main.blood
     cp ../fault/arm9.blood receiver/main.blood
     expect_site() {
@@ -219,7 +253,7 @@ BLOOD
         grep -Fxq "crash: ARM7: assertion failed in sender.$1 (expr 1)" build/emu/out.log
     }
     expect_site first
-    sed -i 's/41u32/42u32/;s/while nds_ipc.result() is .None {}/while !nds_ipc.Port.pending() { nds_ipc.Port.wait() }/' receiver/main.blood
+    sed -i 's/41u32/42u32/;s/while nds_ipc.result() is .None {}/while (try nds_ipc.receive<u32>()) is .Ok(.None) { nds_ipc.wait() }/' receiver/main.blood
     expect_site second
     printf 'namespace receiver\npub fn main() -> u8 { 0u8 }\n' > receiver/main.blood
     expect_site first
@@ -234,11 +268,11 @@ pub fn main() -> u8 {
         if nds7.Timer.start(7u32) || nds7.Timer.start(1001u32) { return 1u8 }
         if !nds7.Timer.start(100u32) || nds7.Timer.start(10u32) { return 2u8 }
         if !nds_ipc.send(1u32) { return 3u8 }
-        while nds_ipc.receive() is .None && nds7.System.running() { nds_ipc.Port.wait() }
+        while (try nds_ipc.receive<u32>()) is .Ok(.None) && nds7.System.running() { nds_ipc.wait() }
         if nds7.Timer.next(0u32) == 0u32 { return 4u8 }
         nds7.Timer.stop()
         if !nds_ipc.send(2u32) { return 5u8 }
-        while nds_ipc.receive() is .None && nds7.System.running() { nds_ipc.Port.wait() }
+        while (try nds_ipc.receive<u32>()) is .Ok(.None) && nds7.System.running() { nds_ipc.wait() }
         if nds7.Timer.start(10u32) { return 6u8 }
     }
     0u8
@@ -248,14 +282,14 @@ cat > receiver/main.blood <<'BLOOD'
 namespace receiver
 pub fn main() -> u8 {
     provide { nds.Console, nds_ipc.Console } {
-        while nds_ipc.receive() is .None { nds_ipc.Port.wait() }
+        while (try nds_ipc.receive<u32>()) is .Ok(.None) { nds_ipc.wait() }
         if nds.Mic.start(8000u32) { return 1u8 }
         nds.Mic.stop()
         if !nds_ipc.send(1u32) { return 2u8 }
-        while nds_ipc.receive() is .None { nds_ipc.Port.wait() }
+        while (try nds_ipc.receive<u32>()) is .Ok(.None) { nds_ipc.wait() }
         if !nds.Mic.start(8000u32) { return 3u8 }
         if !nds_ipc.send(2u32) { return 4u8 }
-        while nds_ipc.result() is .None { nds_ipc.Port.wait() }
+        while nds_ipc.result() is .None { nds_ipc.wait() }
         nds.Mic.stop()
         if nds_ipc.result() != .Some(0u8) { return 5u8 }
         nds.Log.line("timer handoff ok")
@@ -277,7 +311,7 @@ cat > receiver/main.blood <<'BLOOD'
 namespace receiver
 pub fn main() -> u8 {
     provide { nds.Console, nds_ipc.Console } {
-        while nds_ipc.result() is .None { nds_ipc.Port.wait() }
+        while nds_ipc.result() is .None { nds_ipc.wait() }
         if nds_ipc.result() != .Some(255u8) { return 1u8 }
         if nds.Mic.start(8000u32) || nds.Wifi.connect(1u32) { return 2u8 }
         nds.Mic.stop()

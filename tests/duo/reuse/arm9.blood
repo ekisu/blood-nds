@@ -1,6 +1,5 @@
-/// Cycle through all four slots 160 times. A word follows the block it
-/// identifies. Vary the lengths around cache-line boundaries on the last
-/// 32 passes, after using each slot for full-size blocks.
+/// Four outstanding requests at a time. A batch is 1408 bytes at full size,
+/// so records straddle the physical end of the ring in both directions.
 namespace receiver
 
 priv fn size(i: u64) -> u64 {
@@ -15,39 +14,38 @@ priv fn sample(i: u64, j: u64) -> u8 {
 
 pub fn main() -> u8 {
     provide { nds.Console, nds_ipc.Console } {
-        let block: [u8; 320] = [0u8; 320]
-        let small: [u8; 30] = [0u8; 30]
         let total = 0u32
         for batch in 0..160u64 {
             for k in 0..4u64 {
                 let i = batch * 4u64 + k
-                let n = size(i)
-                for j in 0..n { block[j] = sample(i, j) }
-                if !nds_ipc.write(block[0..n]) || !nds_ipc.send(410000u32 + i.to_u32()) { return 11u8 }
+                let data = Vec.filled<u8>(size(i), 0u8)
+                for j in 0..data.len() { data[j] = sample(i, j) }
+                if !nds_ipc.send(wire.Request.Check { id: 410000u32 + i.to_u32(), data }) { return 11u8 }
             }
             for k in 0..4u64 {
                 let i = batch * 4u64 + k
-                let n = size(i)
                 loop {
                     let done = nds_ipc.result()
-                    if nds_ipc.receive() is .Some(id) {
-                        if id != 510000u32 + i.to_u32() { return 12u8 }
+                    let .Ok(next) = try nds_ipc.receive<wire.Reply>() else { return 12u8 }
+                    if next is .Some(reply) {
+                        let .Checked { id, data } = reply else { return 13u8 }
+                        if id != 510000u32 + i.to_u32() || data.len() != size(i) { return 14u8 }
+                        for j in 0..data.len() {
+                            if data[j] != 255u8 - sample(i, j) { return 15u8 }
+                        }
+                        total += data.len().to_u32()
                         break
                     }
-                    if done is .Some(code) { nds.Log.line("early $i: $code"); return 13u8 }
-                    nds_ipc.Port.wait()
+                    if done is .Some(code) { nds.Log.line("early $i: $code"); return 16u8 }
+                    nds_ipc.wait()
                 }
-                if n > 30u64 && nds_ipc.read(mut small) != 0u32 { return 14u8 }
-                if nds_ipc.Port.size() != n.to_u32() || nds_ipc.read(mut block) != n.to_u32() { return 15u8 }
-                for j in 0..n {
-                    if block[j] != 255u8 - sample(i, j) { return 16u8 }
-                }
-                total += n.to_u32()
             }
         }
-        while nds_ipc.result() is .None { nds_ipc.Port.wait() }
-        if nds_ipc.result() != .Some(0u8) || nds_ipc.receive() is .Some(_) ||
-           nds_ipc.Port.size() != 0u32 || total != 173568u32 || nds_ipc.send(0u32) { return 17u8 }
+        if !nds_ipc.send(wire.Request.Stop) { return 17u8 }
+        while nds_ipc.result() is .None { nds_ipc.wait() }
+        let .Ok(.Some(.Stopped)) = try nds_ipc.receive<wire.Reply>() else { return 18u8 }
+        let .Ok(.None) = try nds_ipc.receive<wire.Reply>() else { return 19u8 }
+        if nds_ipc.result() != .Some(0u8) || total != 173568u32 || nds_ipc.send(wire.Request.Stop) { return 20u8 }
         let _ = nds.Machine.battery()
         nds.Log.line("640 pairs $total bytes each heap and battery ok")
     }

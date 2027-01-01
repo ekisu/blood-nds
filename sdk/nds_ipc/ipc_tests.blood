@@ -1,31 +1,84 @@
 namespace nds_ipc
 
-test "both directions have independent word and block capacity" {
+@derive(Eq, bind.Pack)
+struct Event { id: u32, time: u64, name: str, data: Vec<u8> }
+
+@derive(Eq, bind.Pack)
+enum Command { Stop, Run { event: Event } }
+
+test "the same typed API works from both ends and preserves send order" {
     provide { Fake } {
-        assert !Port.pending() && receive() is .None
-        assert !write(b"") && !write([0u8; 321])
-        for i in 0..16u32 { assert send(i) && FakeControl.push_word(20u32 + i) }
-        for i in 0..4u32 { assert write(b"x") && FakeControl.push_block(b"abc") }
-        assert !send(16u32) && !FakeControl.push_word(36u32) && !write(b"y") && !FakeControl.push_block(b"d")
-        Port.wait()
-        assert FakeControl.waits() == 1u32 && FakeControl.pop_word() == .Some(0u32)
-        assert send(16u32) && Port.pending() && receive() == .Some(20u32)
-        assert FakeControl.pop_block() == .Some(b"x".to_vec()) && write(b"y")
-        for i in 1..17u32 { assert FakeControl.pop_word() == .Some(i) }
-        assert FakeControl.pop_word() is .None
+        assert receive<Command>()? is .None && result() is .None
+        let e = Event { id: 7u32, time: 0xfedcba9876543210u64, name: "café\x00λ", data: [5u8, 0u8, 255u8] }
+        assert send(Command.Run { event: e.clone() }) && send(Command.Stop)
+        e.data[0] = 42u8
+        FakeControl.swap()
+        assert send(120u64) && send(0xffffffffffffffffu64)
+        e.data[0] = 5u8
+        assert receive<Command>()? == .Some(Command.Run { event: e.clone() })
+        assert receive<Command>()? == .Some(Command.Stop)
+        assert receive<Command>()? is .None
+        assert send(e.clone())
+        FakeControl.finish(255u8)
+        FakeControl.swap()
+        assert result() == .Some(255u8) && !send(Command.Stop)
+        assert receive<u64>()? == .Some(120u64)
+        assert receive<u64>()? == .Some(0xffffffffffffffffu64)
+        assert receive<Event>()? == .Some(e)
+        assert receive<Event>()? is .None
     }
 }
 
-test "a final word and a copied block survive a short read and normal exit 255" {
+test "full byte rings are independent; failed sends leave no records" {
     provide { Fake } {
-        let data: [u8; 320] = [42u8; 320]
-        assert result() is .None && FakeControl.push_word(0xffffffffu32) && FakeControl.push_block(data)
-        data[0] = 0u8
-        FakeControl.finish(255u8)
-        assert result() == .Some(255u8) && !send(0u32) && !write(b"x")
-        assert receive() == .Some(0xffffffffu32) && !Port.pending()
-        let short: [u8; 1] = [9u8]
-        assert read(mut short) == 0u32 && short[0] == 9u8 && Port.size() == 320u32
-        assert read(mut data) == 320u32 && data[0] == 42u8 && Port.size() == 0u32
+        // 2042 bytes plus two bytes of vector length and the four-byte header.
+        let max = Vec.filled<u8>(2042, 29u8)
+        assert !send(Vec.filled<u8>(2043, 1u8))
+        assert send(max.clone()) && !send(0u32)
+        FakeControl.swap()
+        for i in 0..64u32 { assert send(i) }
+        assert !send(64u32)
+        assert receive<Vec<u8>>()? == .Some(max)
+        assert receive<Vec<u8>>()? is .None
+        wait()
+        assert FakeControl.waits() == 1u32
+        FakeControl.swap()
+        for i in 0..64u32 { assert receive<u32>()? == .Some(i) }
+        assert receive<u32>()? is .None
+    }
+}
+
+test "a partial release need not make a larger send fit" {
+    provide { Fake } {
+        // 27 bytes plus a one-byte length and four-byte header fit in 32.
+        let small = Vec.filled<u8>(27, 1u8)
+        let big = Vec.filled<u8>(60, 2u8)
+        for _ in 0..63u32 { assert send(small.clone()) }
+        assert !send(big.clone())
+        FakeControl.swap()
+        assert receive<Vec<u8>>()? == .Some(small.clone())
+        FakeControl.swap()
+        assert !send(big.clone())
+        FakeControl.swap()
+        assert receive<Vec<u8>>()? == .Some(small.clone())
+        FakeControl.swap()
+        assert send(big.clone()) && !send(0u32)
+        FakeControl.swap()
+        for _ in 0..61u32 { assert receive<Vec<u8>>()? == .Some(small.clone()) }
+        assert receive<Vec<u8>>()? == .Some(big)
+    }
+}
+
+test "malformed data is an error and discards just that record" {
+    provide { Fake } {
+        assert Port.offer(Packet { data: [128u8] })
+        assert Port.offer(Packet { data: [120u8, 0u8] })
+        assert Port.offer(Packet { data: [128u8, 0u8] })
+        assert Port.offer(Packet { data: [] })
+        assert send(120u64)
+        FakeControl.swap()
+        for _ in 0..4u32 { assert (try receive<u64>()) is .Err(_) }
+        assert receive<u64>()? == .Some(120u64)
+        assert receive<u64>()? is .None
     }
 }

@@ -2,26 +2,23 @@
 namespace nds_ipc
 
 priv extern service Shim {
-    fn send_word(value: u32) -> u32 = "nds_ipc_send";
-    fn pending() -> u32 = "nds_ipc_pending";
-    fn take() -> u32 = "nds_ipc_take";
-    fn send_block(data: [u8]) -> u32 = "nds_ipc_write";
-    fn size() -> u32 = "nds_ipc_size";
-    fn read(mut into: [u8]) -> u32 = "nds_ipc_read";
+    fn offer(data: [u8]) -> u32 = "nds_ipc_offer";
+    fn peek() -> i32 = "nds_ipc_peek";
+    fn consume(mut data: [u8]) -> u32 = "nds_ipc_consume";
     fn wait() = "nds_ipc_wait";
     fn result() -> u32 = "nds_ipc_result";
 }
 
 priv layer Hardware: Port needs { Shim } {
-    fn send_word(value: u32) -> bool { Shim.send_word(value) != 0u32 }
-    fn pending() -> bool { Shim.pending() != 0u32 }
-    fn take() -> Option<u32> {
-        if Shim.pending() == 0u32 { return .None }
-        .Some(Shim.take())
+    fn offer(packet: Packet) -> bool { Shim.offer(packet.data.view_of()) != 0u32 }
+    fn take() -> Option<Packet> fails { Malformed } {
+        let n = Shim.peek()
+        if n == -1i32 { return .None }
+        if n < 0i32 { fail Malformed { at: 0 } }
+        let data = Vec.filled<u8>(n.to_u64(), 0u8)
+        if Shim.consume(mut data) == 0u32 { fail Malformed { at: 0 } }
+        .Some(Packet { data })
     }
-    fn send_block(data: [u8]) -> bool { Shim.send_block(data) != 0u32 }
-    fn size() -> u32 { Shim.size() }
-    fn read(mut into: [u8]) -> u32 { Shim.read(mut into) }
     fn wait() { Shim.wait() }
     fn result() -> Option<u8> {
         let value = Shim.result()

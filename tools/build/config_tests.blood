@@ -47,3 +47,24 @@ test "reject ambiguous ARM7 configurations and linker options disguised as symbo
         assert (try parse_config(bad, "demo")) is .Err(_)
     }
 }
+
+test "only a pair of Blood entries reserves two equally sized byte rings" {
+    let pair = "entry = 'view.main'\narm7_entry = 'music.main'\n"
+    let settings = parse_config(pair, "demo")?
+    assert settings.ipc_bytes == 2048
+    assert header(settings, .Game, "", "", false).contains("#define NDS_IPC_BYTES 2048\n")
+    for n in [32i64, 128i64, 4096i64, 1048576i64] {
+        let c = parse_config("${pair}ipc_bytes = $n", "demo")?
+        assert c.ipc_bytes == n
+        assert header(c, .Emulated, "", "", false).contains("#define NDS_IPC_BYTES $n\n")
+    }
+    for value in ["0", "-1", "16", "48", "96", "'2048'", "true", "2097152", "9223372036854775807"] {
+        assert (try parse_config("${pair}ipc_bytes = $value", "demo")) is .Err(_)
+    }
+    assert parse_config("${pair}dsi = true\nipc_bytes = 2097152", "demo")?.ipc_bytes == 2097152
+    for base in ["", "arm7_entry = 'rec.main'\n", "entry = 'view.main'\n"] {
+        let c = parse_config(base, "demo")?
+        assert c.ipc_bytes == 0 && !header(c, .Game, "", "", false).contains("NDS_IPC_BYTES")
+        assert (try parse_config("${base}ipc_bytes = 128", "demo")) is .Err(_)
+    }
+}

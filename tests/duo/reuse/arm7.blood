@@ -1,31 +1,35 @@
 /// Check every byte on ARM7, then send the complement back to ARM9.
-/// Keeping the expected values in a Vec also exercises the ARM7 allocator
-/// with all the managed services, including DSi Wi-Fi, enabled.
+/// Keep the seeds live while the codec uses the ARM7 allocator.
 namespace sender
 
 pub fn main() -> u8 {
     provide { nds7.Console, nds_ipc.Console } {
         let seeds: Vec<u32> = []
         for i in 0..640u32 { seeds.push(i * 41u32 + (i >> 8u32) * 101u32 + 13u32) }
-        let block: [u8; 320] = [0u8; 320]
-        for i in 0..seeds.len() {
-            loop {
-                if nds_ipc.receive() is .Some(id) {
-                    if id != 410000u32 + i.to_u32() { return 1u8 }
-                    break
-                }
-                if !nds7.System.running() { return 2u8 }
-                nds_ipc.Port.wait()
+        let i = 0u64
+        while nds7.System.running() {
+            let .Ok(next) = try nds_ipc.receive<wire.Request>() else { return 1u8 }
+            let .Some(request) = next else {
+                nds_ipc.wait()
+                continue
             }
-            let n = nds_ipc.read(mut block)
-            if n == 0u32 { return 3u8 }
-            for j in 0..n.to_u64() {
-                let expected = ((seeds[i] + j.to_u32() * 29u32) & 255u32).to_u8()
-                if block[j] != expected { return 4u8 }
-                block[j] = 255u8 - block[j]
+            match request {
+                .Check { id, data } => {
+                    if i >= seeds.len() || id != 410000u32 + i.to_u32() { return 2u8 }
+                    for j in 0..data.len() {
+                        let expected = ((seeds[i] + j.to_u32() * 29u32) & 255u32).to_u8()
+                        if data[j] != expected { return 3u8 }
+                        data[j] = 255u8 - data[j]
+                    }
+                    if !nds_ipc.send(wire.Reply.Checked { id: id + 100000u32, data }) { return 4u8 }
+                    i += 1
+                },
+                .Stop => {
+                    if i != seeds.len() || !nds_ipc.send(wire.Reply.Stopped) { return 5u8 }
+                    return 0u8
+                },
             }
-            if !nds_ipc.write(block[0..n.to_u64()]) || !nds_ipc.send(510000u32 + i.to_u32()) { return 5u8 }
         }
+        6u8
     }
-    0u8
 }

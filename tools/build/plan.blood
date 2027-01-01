@@ -23,6 +23,7 @@ pub fn header(c: Config, mode: Mode, build_id: str, lab_seconds: str, lab_play: 
     let s = "#define NDS_HEAP_KB $heap\n#define NDS_SAVE_NAME \"$name\"\n#define NDS_DSI ${c.dsi}\n"
     if c.arm7 is .Blood { custom, .. } {
         s.push("#define NDS_ARM7\n")
+        if c.ipc_bytes != 0 { s.push("#define NDS_IPC_BYTES ${c.ipc_bytes}\n") }
         if custom { s.push("#define NDS_ARM7_CUSTOM\n") }
     }
     if c.entry == "" {

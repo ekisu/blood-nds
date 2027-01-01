@@ -2,22 +2,28 @@ namespace receiver
 
 pub fn main() -> u8 {
     provide { nds.Console, nds_ipc.Console } {
-        let block: [u8; 320] = [42u8; 320]
-        if nds_ipc.write(b"") || !nds_ipc.write(block) { return 10u8 }
-        if !nds_ipc.send(0xffffffffu32) { return 11u8 }
+        // Four header bytes + a two-byte vector length + 2042 payload bytes.
+        if nds_ipc.send(Vec.filled<u8>(2043, 42u8)) { return 10u8 }
+        let max = Vec.filled<u8>(2042, 42u8)
+        max[2041] = 43u8
+        if !nds_ipc.send(max) { return 11u8 }
         while nds_ipc.result() is .None { let _ = nds.Frame.next() }
         if nds_ipc.result() != .Some(0u8) || nds_ipc.send(1u32) { return 12u8 }
-        for i in 0..16u32 {
-            if nds_ipc.receive() != .Some(i) { return 13u8 }
-        }
-        if nds_ipc.receive() is .Some(_) { return 14u8 }
-        let short: [u8; 3] = [0u8; 3]
-        if nds_ipc.read(mut short) != 0u32 { return 15u8 }
         for i in 0..4u32 {
-            if nds_ipc.read(mut block) != 320u32 { return 16u8 }
-            if block[0] != i.to_u8() || block[319] != (i + 1u32).to_u8() { return 17u8 }
+            let .Ok(.Some(data)) = try nds_ipc.receive<Vec<u8>>() else { return 13u8 }
+            if data.len() != 320 || data[0] != i.to_u8() || data[319] != (i + 1u32).to_u8() { return 14u8 }
         }
-        if nds_ipc.read(mut block) != 0u32 { return 18u8 }
+        for i in 0..16u64 {
+            let .Ok(.Some(n)) = try nds_ipc.receive<u64>() else { return 15u8 }
+            if n != (0xffffffffffffffffu64 >> (4u64 * i)) { return 16u8 }
+        }
+        let .Ok(.Some(120u64)) = try nds_ipc.receive<u64>() else { return 17u8 }
+        let .Ok(.Some(empty)) = try nds_ipc.receive<Vec<u8>>() else { return 18u8 }
+        if !empty.is_empty() { return 19u8 }
+        // A truncated vector, then one trailing byte. Neither means empty.
+        let .Err(_) = try nds_ipc.receive<Vec<u8>>() else { return 20u8 }
+        let .Err(_) = try nds_ipc.receive<u32>() else { return 21u8 }
+        let .Ok(.None) = try nds_ipc.receive<u32>() else { return 22u8 }
         let _ = nds.Machine.battery()
         nds.Log.line("queues and battery ok")
     }

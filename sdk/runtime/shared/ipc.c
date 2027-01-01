@@ -4,15 +4,22 @@
 #include "ipc.h"
 #include <string.h>
 
-enum { CHANNEL = FIFO_USER_01, HELLO = 0x701, TRAPPED = 512, WORDS = 16, BLOCKS = 4, BYTES = 320 };
-typedef struct __attribute__((aligned(32))) {
-    u8 data[BYTES];
-} Block;
+enum { CHANNEL = FIFO_USER_01, HELLO = 0x701, TRAPPED = 512 };
+
+#ifndef NDS_ARM9_SERVICES
+// Counters count bytes, including record padding. Their unsigned difference
+// distinguishes full from empty even when both offsets are the same. The
+// power-of-two capacity divides 2^32, so the mask also works across overflow.
+enum { LINE = 32, HEADER = sizeof(u32), CAPACITY = NDS_IPC_BYTES };
+_Static_assert(CAPACITY >= LINE && !(CAPACITY & (CAPACITY - 1)), "invalid IPC capacity");
 typedef struct {
-    volatile u32 word_in, word_out, block_in, block_out;
-    volatile u32 words[WORDS], lengths[BLOCKS];
-    Block blocks[BLOCKS];
+    volatile u32 in, out;
+    u8 data[CAPACITY] __attribute__((aligned(LINE)));
 } Queue;
+_Static_assert(sizeof(Queue) == LINE + CAPACITY, "indices must not share a payload cache line");
+static Queue *tx, *rx;
+#endif
+
 typedef struct __attribute__((aligned(32))) {
     volatile u32 services, result, stop, timer, mic;
     // ARM7 faults have their own result, outside all 256 normal exit codes.
@@ -22,16 +29,13 @@ typedef struct __attribute__((aligned(32))) {
     Queue to7, to9;
 #endif
 } Shared;
-_Static_assert(sizeof(Block) == BYTES && _Alignof(Shared) == 32, "whole cache lines");
-
 #ifdef NDS_ARM9_SERVICES
 _Static_assert(sizeof(Shared) == 96, "three cache lines for control and trap data");
 #else
-_Static_assert(sizeof(Shared) == 2848, "control data and two queues");
+_Static_assert(sizeof(Shared) == 96 + 2 * (LINE + CAPACITY), "control data and two byte rings");
 #endif
 
 static Shared *shared;
-static Queue *tx, *rx;
 static inline void fence(void) { __asm__ volatile("" ::: "memory"); }
 
 #ifdef ARM9
@@ -52,6 +56,9 @@ u8 nds7_heap[65536] __attribute__((aligned(65536)));
 static void bell(u32 value, void *unused) { (void)value; (void)unused; }
 static void notify(void) {
     fence();
+#ifdef ARM9
+    CP15_DrainWriteBuffer(); // Publish control words before the interrupt.
+#endif
     fifoSendValue32(CHANNEL, 1);
 }
 void nds_ipc_wait(void) {
@@ -181,7 +188,9 @@ void nds_ipc_finish(u32 code) {
     shared->result = 256 + (code & 255);
     notify();
 }
+#ifndef NDS_ARM9_SERVICES
 static bool closed(void) { return nds_ipc_stopping(); }
+#endif
 #else
 bool nds7_has(u32 services) { return shared && (shared->services & services) == services; }
 bool nds7_claim_mic(void) {
@@ -198,80 +207,87 @@ void nds_ipc_stop(void) {
     shared->stop = 1;
     notify();
 }
+#ifndef NDS_ARM9_SERVICES
 static bool closed(void) { return nds_ipc_result() != 0 || shared->stop != 0; }
 #endif
+#endif
 
-u32 nds_ipc_send(u32 value) {
-    if (!tx || closed()) return 0;
-    u32 i = tx->word_in;
-    if (i - tx->word_out >= WORDS) return 0;
-    tx->words[i % WORDS] = value;
+#ifdef NDS_ARM9_SERVICES
+// No application on ARM9: only the startup, shutdown and fault record exist.
+u32 nds_ipc_offer(const u8 *data, u32 len) { return 0; }
+s32 nds_ipc_peek(void) { return -1; }
+u32 nds_ipc_consume(u8 *data, u32 len) { return 0; }
+#else
+
+static u32 span(u32 len) { return (HEADER + len + LINE - 1) & ~(LINE - 1); }
+
+static u8 *payload(Queue *q) {
+#ifdef ARM9
+    return memCached(q->data);
+#else
+    return q->data;
+#endif
+}
+
+// A record starts on a cache line. The header always fits; only the payload
+// can wrap. Neither half shares a line with any other live record.
+u32 nds_ipc_offer(const u8 *data, u32 len) {
+    if (!tx || closed() || len > CAPACITY - HEADER) return 0;
+    u32 in = tx->in, bytes = span(len);
+    if (in - tx->out > CAPACITY - bytes) return 0;
     fence();
-    tx->word_in = i + 1;
+    u32 pos = in & (CAPACITY - 1), tail = CAPACITY - pos;
+    u32 first = len < tail - HEADER ? len : tail - HEADER;
+    u8 *base = payload(tx);
+    memcpy(base + pos, &len, HEADER);
+    if (first) memcpy(base + pos + HEADER, data, first);
+    if (first < len) memcpy(base, data + first, len - first);
+#ifdef ARM9
+    DC_FlushRange(base + pos, bytes < tail ? bytes : tail);
+    if (bytes > tail) DC_FlushRange(base, bytes - tail);
+    CP15_DrainWriteBuffer();
+#endif
+    fence();
+    tx->in = in + bytes;
     notify();
     return 1;
 }
 
-// A producer may fill the last slot while we copy. Publish the consumed
-// index first, then sample the producer's index. If it has already refilled
-// this slot, the producer has seen the space and needs no wakeup.
-static void release_slot(volatile u32 *out, const volatile u32 *in, u32 old, u32 capacity) {
-    fence();
-    *out = old + 1;
-    if (*in - old == capacity) notify();
-}
-u32 nds_ipc_pending(void) {
+// Private to Shim. A zero-byte encoding is a real message. Read the length
+// through the uncached alias and validate it before Blood allocates memory.
+// Only this CPU advances out, so the record stays ours until consume.
+s32 nds_ipc_peek(void) {
 #ifdef ARM9
     (void)nds_ipc_result();
 #endif
-    return rx && rx->word_in != rx->word_out;
-}
-u32 nds_ipc_take(void) {
-    if (!rx) return 0;
-    u32 i = rx->word_out;
-    if (i == rx->word_in) return 0;
-    u32 value = rx->words[i % WORDS];
-    release_slot(&rx->word_out, &rx->word_in, i, WORDS);
-    return value;
+    if (!rx) return -1;
+    u32 out = rx->out, used = rx->in - out;
+    if (!used) return -1;
+    if (used > CAPACITY || ((out | used) & (LINE - 1))) return -2;
+    fence();
+    u32 len;
+    memcpy(&len, rx->data + (out & (CAPACITY - 1)), HEADER);
+    if (len > CAPACITY - HEADER || span(len) > used) return -2;
+    return (s32)len;
 }
 
-u32 nds_ipc_write(const u8 *data, u32 len) {
-    if (!tx || closed() || !len || len > BYTES) return 0;
-    u32 i = tx->block_in;
-    if (i - tx->block_out >= BLOCKS) return 0;
-    Block *slot = &tx->blocks[i % BLOCKS];
+u32 nds_ipc_consume(u8 *data, u32 len) {
+    if (len > CAPACITY - HEADER || nds_ipc_peek() != (s32)len) return 0;
+    u32 out = rx->out, bytes = span(len);
+    u32 pos = out & (CAPACITY - 1), tail = CAPACITY - pos;
+    u32 first = len < tail - HEADER ? len : tail - HEADER;
+    u8 *base = payload(rx);
 #ifdef ARM9
-    slot = memCached(slot);
+    DC_InvalidateRange(base + pos, bytes < tail ? bytes : tail);
+    if (bytes > tail) DC_InvalidateRange(base, bytes - tail);
 #endif
-    memcpy(slot->data, data, len);
-#ifdef ARM9
-    DC_FlushRange(slot, sizeof(*slot));
-#endif
-    tx->lengths[i % BLOCKS] = len;
+    if (first) memcpy(data, base + pos + HEADER, first);
+    if (first < len) memcpy(data + first, base, len - first);
     fence();
-    tx->block_in = i + 1;
+    rx->out = out + bytes;
+    // A producer may be waiting for a larger record even if the ring was
+    // never full. Each release can be the one that makes its request fit.
     notify();
     return 1;
 }
-
-u32 nds_ipc_size(void) {
-#ifdef ARM9
-    (void)nds_ipc_result();
 #endif
-    if (!rx) return 0;
-    u32 i = rx->block_out;
-    return i == rx->block_in ? 0 : rx->lengths[i % BLOCKS];
-}
-u32 nds_ipc_read(u8 *data, u32 room) {
-    u32 len = nds_ipc_size();
-    if (!len || len > room || len > BYTES) return 0;
-    u32 i = rx->block_out;
-    Block *slot = &rx->blocks[i % BLOCKS];
-#ifdef ARM9
-    slot = memCached(slot);
-    DC_InvalidateRange(slot, sizeof(*slot));
-#endif
-    memcpy(data, slot->data, len);
-    release_slot(&rx->block_out, &rx->block_in, i, BLOCKS);
-    return len;
-}

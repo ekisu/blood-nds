@@ -7,6 +7,7 @@ priv fn sync_package(home: str, root: str, name: str)
     std.sys.Fs.make_dir_all(dest)?
     for entry in std.sys.Fs.list(src)? {
         let file = entry.name
+        if name == "nds_ipc" && file == "capacity.blood" { continue }
         let source = file.ends_with(".blood") && !file.ends_with("_tests.blood")
         let native = name == "nds" && (file.ends_with(".h") || file.ends_with(".c"))
         if source || native {
@@ -29,6 +30,8 @@ pub fn sync(home: str, project: Project)
     if project.config.arm7 is .Blood { .. } {
         sync_package(home, root, "nds7")?
         sync_package(home, root, "nds_ipc")?
+        let capacity = project.config.ipc_bytes
+        nds_host.put("$root/.nds/nds_ipc/capacity.blood", "namespace nds_ipc\n\nconst CAPACITY: u64 = $capacity\n")?
     }
     if project.config.https { sync_package(home, root, "nds_tls")? }
     if project.config.ui { sync_package(home, root, "nds_ui")? }

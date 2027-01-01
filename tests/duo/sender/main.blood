@@ -1,28 +1,32 @@
-/// Exercise both rings at capacity, then return while ARM9 still needs
-/// the system FIFO. No timing assumption about how fast either CPU starts.
+/// Return with a full ring. ARM9 can still drain it and use system services.
 namespace sender
 
 pub fn main() -> u8 {
     provide { nds7.Console, nds_ipc.Console } {
-        let block: [u8; 320] = [0u8; 320]
-        while nds7.System.running() {
-            if nds_ipc.receive() is .Some(command) {
-                if command != 0xffffffffu32 { return 1u8 }
+        loop {
+            let .Ok(next) = try nds_ipc.receive<Vec<u8>>() else { return 1u8 }
+            if next is .Some(bytes) {
+                if bytes.len() != 2042 || bytes[0] != 42u8 || bytes[2041] != 43u8 { return 2u8 }
                 break
             }
-            nds_ipc.Port.wait()
+            if !nds7.System.running() { return 3u8 }
+            nds_ipc.wait()
         }
-        for i in 0..16u32 {
-            if !nds_ipc.send(i) { return 2u8 }
-        }
-        if nds_ipc.send(16u32) { return 3u8 }
+        // Four 352-byte records and twenty 32-byte ones take exactly 2048.
         for i in 0..4u32 {
-            block[0] = i.to_u8()
-            block[319] = (i + 1u32).to_u8()
-            if !nds_ipc.write(block) { return 4u8 }
+            let data = Vec.filled<u8>(320, i.to_u8())
+            data[319] = (i + 1u32).to_u8()
+            if !nds_ipc.send(data) { return 4u8 }
         }
-        if nds_ipc.write(block) { return 5u8 }
-        if nds_ipc.read(mut block) != 320u32 || block[7] != 42u8 { return 6u8 }
+        // Cross the full range of the Thumb writer and ARM decoder.
+        for i in 0..16u64 {
+            if !nds_ipc.send(0xffffffffffffffffu64 >> (4u64 * i)) { return 5u8 }
+        }
+        let empty: Vec<u8> = []
+        if !nds_ipc.send(120u64) || !nds_ipc.send(empty) { return 6u8 }
+        // The receiver will deliberately request the wrong type on these two.
+        if !nds_ipc.send(7u32) || !nds_ipc.send(Vec.filled<u8>(1, 15u8)) { return 7u8 }
+        if nds_ipc.send(0u32) { return 8u8 }
     }
     0u8
 }

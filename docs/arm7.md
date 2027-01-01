@@ -62,7 +62,7 @@ libnds until the count changes or a stop is requested. A jump of more than one
 means multiple ticks elapsed. The loop decides whether to catch up or skip work.
 The timer runs independently of the display, with no per-tick messages required.
 IRQ latency and foreground work still affect when Blood runs. Yield regularly
-(`Timer.next`, `System.frame` or `nds_ipc.Port.wait`) so FIFO and network threads
+(`Timer.next`, `System.frame` or `nds_ipc.wait`) so FIFO and network threads
 get a turn. Never run the Blood loop in an interrupt handler.
 
 ## Test the application on a computer
@@ -70,7 +70,7 @@ get a turn. Never run the Blood loop in an interrupt handler.
 Keep application logic in a function that asks for the services it uses.
 Provide `nds7.Console` and, for the transport, `nds_ipc.Console` at the entry.
 Choosing the hardware layers does not install drivers. In custom mode call
-`init()` and `System.ready()` as above.
+`init()` and `System.ready()` as described below.
 
 The [sequencer test](../examples/sequencer/beat/sequence_tests.blood) runs
 the same `sequence` function on the host with `provide { nds7.Fake, nds_ipc.Fake }`.
@@ -81,10 +81,12 @@ Run `blood-nds sync` then `blood test --offline` in `examples/sequencer`.
   counts calls; `Timer.next()` advances a running timer by one if needed.
   Use `advance_timer` to simulate missed ticks and `set_timer_busy` to model
   another owner.
-* `nds_ipc.FakeControl` plays the other end: push a word or block for the
-  application, pop what it sent, or publish an exit code with `finish`.
-  `Port.wait()` counts calls and returns immediately. Supply the expected
-  inputs or bound the loop in tests.
+* `nds_ipc.Fake` starts on ARM9. `nds_ipc.FakeControl.swap()` selects the
+  other side of the same link. Send and receive through the regular API.
+  `finish(code)` publishes the ARM7 result. `nds_ipc.wait()` increments
+  `FakeControl.waits()` and returns immediately. Supply inputs or bound
+  loops in tests. Run `sync` after changing `ipc_bytes` so the fake uses
+  the same capacity as the console.
 
 These tests use memory only. Use `blood-nds emu run 8` for both processors,
 emulated FIFO interrupts and the C runtime.
@@ -161,45 +163,120 @@ startup, LCD power and interrupt wakeups still cost power. The recorder sample
 does not record audio or write a file. ARM7 libc does not offer the ARM9
 filesystem. To save blocks using `nds.Fs`, add an ARM9 consumer.
 
-## Messages and streams
+## Typed messages
 
-Use `provide { nds_ipc.Console }` on both sides. There is one foreground writer
-and reader per direction. The [two-way test](../tests/duo) fills both kinds of
-queue, checks a short read and drains the data after the ARM7 entry returns.
-The [wake test](../tests/duo/wake) verifies that removing the first item
-from a full queue sends a notification, even if VBlank wakes the writer.
-The [DSi test](../tests/duo/reuse) sends 640 blocks in each direction and checks
-every byte as both processors reuse the slots. Run these with `tests/arm7`
-from the SDK checkout after building the CLI.
+With both entries, each direction has one byte ring, one foreground writer
+and one foreground reader. Provide `nds_ipc.Console` on each CPU. Call
+`nds_ipc.send(value)`, `nds_ipc.receive<T>()` and `nds_ipc.wait()` from code
+that `needs { nds_ipc.Port }`. The same functions work in a host test:
 
-* `nds_ipc.send(value)` and `nds_ipc.receive()` use a 16-word queue.
-  `receive` returns `Option<u32>`; every bit pattern is valid.
-* `nds_ipc.write(bytes)` copies 1–320 bytes into one of four slots.
-  `nds_ipc.Port.size()` gives the next length. `nds_ipc.read(mut buffer)`
-  copies a whole block and returns its length. Zero means empty or insufficient
-  room. A short buffer leaves the block in place.
-* A failed send or write leaves the queue unchanged. A full queue, a closed
-  peer, a missing ARM9 application or an invalid length can cause failure.
-  Drop telemetry, retry with a deadline, or stop a lossless recording and
-  report overrun. No call waits for a reply or overwrites unread data.
-* `nds_ipc.Port.wait()` yields until a FIFO interrupt or VBlank. A successful
-  send wakes the reader. Reading from a full queue also wakes the writer when
-  a slot becomes available. Check the queue or result again on wake. Apply a
-  deadline to your own requests; the runtime cannot tell how long a job should take.
-* On ARM9, read `nds_ipc.result()` **before** checking the queues. Once it
-  returns `.Some(code)`, drain any remaining words and blocks. An empty queue
-  observed earlier could have received a final item just before ARM7 returned.
+```blood
+test "one value crosses the link" {
+    provide { nds_ipc.Fake } {
+        assert nds_ipc.send(120u64)
+        nds_ipc.FakeControl.swap()
+        assert nds_ipc.receive<u64>()? == .Some(120u64)
+        assert nds_ipc.receive<u64>()? is .None
+    }
+}
+```
 
-ARM9 owns a 2,848-byte allocation in main RAM for the entire run (96 bytes
-for the service-only ARM9). These figures include 64 extra bytes to preserve
-an ARM7 trap, even when its name is in ARM7-only memory. ARM9 flushes the
-area before passing its address via `FIFO_USER_01`. Indices and words use the
-uncached alias. Each payload occupies
-whole 32-byte cache lines. ARM9 flushes a written slot before publishing it and
-invalidates a received slot before copying it out. Each direction copies once
-on write and once on read. Neither side retains the caller's buffer. The FIFO
-only carries startup and wakeups. A missed wakeup costs at most another VBlank
-for a normally scheduled waiter. No IPCSYNC bits or DSP resources are reserved.
+`T` must implement `bind.Pack`. Scalars, `Vec<u8>` and types with
+`@derive(bind.Pack)` use the same API. **Define one enum per direction in a
+shared package** when several kinds of message can arrive. Import that package
+on both CPUs. Put a command and its data in the same variant. The encoding
+carries the variant but no type ID: two unrelated types can accept exactly
+the same bytes. Both sides must agree on the type and variant order. See the
+[wire package](../tests/duo/wire) and its [two callers](../tests/duo/reuse).
+
+* `send` encodes one value and never waits for the reader. `false` means the
+  record did not fit, the peer closed or there is no other application. The
+  ring is unchanged. Choose a policy: skip an update, retry with a deadline,
+  or report an overrun. An oversized record will never fit, even after a wait.
+* `receive<T>()` returns `Option<T>` and can fail with `Malformed`. Only an
+  empty ring gives `.None`. A complete record is consumed before decoding.
+  Invalid or truncated data fails, and `bind.finished` rejects trailing bytes.
+  A damaged length that would exceed the published data fails before allocation;
+  stop using that link because its next boundary is unknown.
+* `wait()` yields to libnds until a FIFO interrupt or VBlank. Check your
+  condition again. Each publication notifies the reader. Each removal
+  notifies the writer: the first read might free too little space, and
+  even a ring with some space left can have a waiting writer.
+* On ARM9 check `result()` **before** `receive`. Once `result()` returns
+  `.Some(code)`, drain any final messages. ARM7 could still publish a message
+  between an earlier empty read and its return. The stop flag, return code and
+  trap record have their own storage, so a full ring cannot block completion.
+
+A game entry returns `u8`. Use `try` there to handle decoding errors explicitly.
+For example, to wait on ARM9 for the next beat or the end of the sequencer:
+
+```blood
+fn listen() -> u8 needs { nds_ipc.Port } {
+    loop {
+        let done = nds_ipc.result()
+        let .Ok(next) = try nds_ipc.receive<u32>() else { return 1u8 }
+        if next is .Some(beat) {
+            // Process the beat here.
+            if beat == 0u32 { return 2u8 }
+        } else if done is .Some(code) {
+            return code
+        } else {
+            nds_ipc.wait()
+        }
+    }
+}
+```
+
+### Sizing the rings
+
+`ipc_bytes` in `nds.toml` is the capacity **in bytes per direction**. It is
+optional and requires both entries. The default is 2048. Use a power of two
+of at least 32, strictly less than half of main RAM. Both rings, the heaps,
+code, assets and stacks must still fit. A power of two lets 32-bit producer
+and consumer counters wrap without changing the ring offsets.
+
+A record occupies `round_up(4 + encoded_length, 32)` bytes. Its little-endian
+`u32` header holds the encoded length, excluding padding. A record can cross
+the end of the ring. Even a zero-byte encoding occupies one line. The largest
+encoding is `ipc_bytes - 4`; there is no separate message limit. For example,
+a 2042-byte `Vec<u8>` has a two-byte length and fits exactly in an empty
+default ring. Packing, the receive buffer and the decoded value still need
+space in the sending or receiving CPU's heap. An allocation failure is a
+Blood trap. Plan for live values as well as the bytes on the wire.
+
+The default is the smallest power of two that fits four 320-byte `Vec<u8>`
+messages and sixteen small commands at once: `4 * 352 + 16 * 32 = 1920`.
+Space is shared by all messages in that direction. An idle reader on the
+other CPU cannot take space from the return path.
+
+| Value | `bind.Pack` bytes | Ring bytes |
+| --- | ---: | ---: |
+| `120u64` | 1 | 32 |
+| `Vec<u8>` of length 27 | 28 | 32 |
+| `Vec<u8>` of length 28 | 29 | 64 |
+| `Vec<u8>` of length 320 | 322 | 352 |
+| `Vec<u8>` of length 2042 | 2044 | 2048 |
+
+The sender packs the value into a temporary vector and copies its encoding
+into the ring. The receiver copies it into a private vector before unpacking.
+This also applies to raw bytes: `Vec<u8>` adds a variable-length count and
+the same four-byte record header as any other value.
+
+ARM9 owns `96 + 2 * (32 + ipc_bytes)` bytes of main RAM throughout the run:
+4,256 by default. With only an ARM7 application the control area is 96 bytes
+and there are no rings. ARM9 flushes the area before publishing its address.
+It accesses indices through the uncached alias on a line separate from the
+payload. The writer copies both parts of a wrapped record before publishing
+the index. ARM9 flushes outgoing lines before publication and invalidates
+incoming lines before copying. The reader releases the space only after
+copying. No application pointer crosses CPUs. `FIFO_USER_01` carries startup
+and wakeups. IPCSYNC bits and the DSP remain available.
+
+Run `tests/arm7` after building the CLI. The [two-way test](../tests/duo)
+checks exact fit, oversize, malformed values and draining after return.
+The [wake test](../tests/duo/wake) counts actual FIFO notifications on ARM9
+so a VBlank alone cannot pass. The [reuse test](../tests/duo/reuse) checks
+every byte through 640 round trips on both DS and DSi.
 
 ## Why entries first?
 
@@ -210,15 +287,15 @@ beat stops as soon as it runs out of queued requests. The SDK leaves that
 choice to the two programs. It creates no pool and schedules no periodic jobs
 on behalf of the application.
 
-For example, mono 16-bit PCM at 16 kHz needs one 320-byte block every 10 ms.
-Four free slots cover just 40 ms. A 100 ms pause on the consumer will overrun
-this queue even if the producer meets every deadline. Buffer more data in
-the application or supply a native ring for that workload. A word command
-and a block use independent queues; include a sequence number in both if
-one identifies the other.
+For example, mono 16-bit PCM at 16 kHz needs 320 bytes every 10 ms. Sending
+each chunk as a `Vec<u8>` costs 352 bytes including its length, header and
+padding. The default ring holds five chunks (50 ms) if empty. A 100 ms
+consumer pause would overrun it. `ipc_bytes = 4096` holds eleven such records.
+Allow room for other messages and measure the time spent encoding and decoding
+on the target console.
 
 For timing measurements, use one CPU's clock for both ends of a round trip.
-Count dropped blocks and missed periods separately. Record maximum service
+Count dropped messages and missed periods separately. Record maximum service
 time, queue occupancy, stack use and the time spent asleep and polling under
 the same load. Compare DS and DSi on hardware. Emulator runs can check the
 protocol and the generated code, but their timings don't predict radio IRQs
@@ -229,7 +306,7 @@ or deadlines on a console.
 * Startup waits up to five seconds for the peer. A custom entry must call
   `ready()` within that window. Returning without it is a startup error.
 * An ARM7 return publishes the result **before** the notification. ARM9 can
-  read `nds_ipc.result()` (`None` while running), then drain the queues. All
+  read `nds_ipc.result()` (`None` while running), then drain the incoming ring. All
   256 values, including `255`, are ordinary application return codes. The ARM7
   keeps servicing libnds until reset. Returning before `ready()` is a startup
   failure (code 254 on the service-only ARM9).
@@ -251,6 +328,13 @@ or deadlines on a console.
   checks for 8 KiB of main stack and a 2 KiB user IRQ stack (8 KiB with
   `dsi = true`). Keep locals small: the compiler checks large frames, but
   recursion and native code can still exhaust the stack.
+* On DS, ARM7 Blood uses Thumb-1. The compiler shares integer codecs, loops
+  over the one-byte `bind.Pack` write, uses byte comparison for `u8` slices
+  and sizes the allocator's lookup tables for one 64 KiB page. The ARM7
+  code, drivers and native heap share 96 KiB with the stacks. A managed DS
+  link must leave at least 1 KiB for libc before the main stack: Maxmod
+  allocates its worker at startup. Allow more for your own C allocations.
+  In custom mode you budget for the drivers you enable.
 * With `dsi = true`, the SDK links the ARM7 Blood object as `blood.twl.o`.
   BlocksDS loads the application's code and globals in the DSi's extra 256 KiB
   of ARM7 RAM (NWRAM A), shared with DSi drivers and the native heap. Keep that
