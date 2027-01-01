@@ -521,8 +521,6 @@ pub service Wifi {
     fn online() -> bool;
     /// Close the game's sockets before leaving.
     fn leave();
-    /// The console's IPv4 address, or empty when offline or on an IPv6-only network.
-    fn address() -> str;
     /// The console's IPv4 address and subnet mask, or None when it has no IPv4 address.
     fn ipv4() -> Option<WifiIpv4>;
 }
