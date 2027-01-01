@@ -180,9 +180,10 @@ from the SDK checkout after building the CLI.
   peer, a missing ARM9 application or an invalid length can cause failure.
   Drop telemetry, retry with a deadline, or stop a lossless recording and
   report overrun. No call waits for a reply or overwrites unread data.
-* `nds_ipc.Port.wait()` yields until a FIFO interrupt or VBlank. Check the
-  queue or result again on wake. Apply a deadline to your own requests; the
-  runtime cannot tell how long a job should take.
+* `nds_ipc.Port.wait()` yields until a FIFO interrupt or VBlank. A successful
+  send wakes the reader. Reading from a full queue also wakes the writer when
+  a slot becomes available. Check the queue or result again on wake. Apply a
+  deadline to your own requests; the runtime cannot tell how long a job should take.
 * On ARM9, read `nds_ipc.result()` **before** checking the queues. Once it
   returns `.Some(code)`, drain any remaining words and blocks. An empty queue
   observed earlier could have received a final item just before ARM7 returned.

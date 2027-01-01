@@ -1,0 +1,35 @@
+namespace sender
+
+priv extern service Probe {
+    fn bells() -> u32 = "notifications";
+}
+
+pub fn main() -> u8 {
+    provide { nds7.Console, nds_ipc.Console, Probe } {
+        nds7.System.ready()
+        // The producer uses the other queue as a marker after failing to enqueue.
+        let data: [u8; 2] = [0u8; 2]
+        while nds_ipc.read(mut data) == 0u32 { nds_ipc.Port.wait() }
+        nds7.System.frame()
+        let before = Probe.bells()
+        if nds_ipc.receive() != .Some(0u32) || Probe.bells() != before + 1u32 { return 1u8 }
+        for i in 1..17u32 {
+            while !nds_ipc.Port.pending() { nds_ipc.Port.wait() }
+            if nds_ipc.receive() != .Some(i) { return 2u8 }
+        }
+        if !nds_ipc.send(17u32) { return 3u8 }
+
+        while !nds_ipc.Port.pending() { nds_ipc.Port.wait() }
+        nds7.System.frame()
+        let prior = Probe.bells()
+        if nds_ipc.receive() != .Some(4u32) { return 4u8 }
+        let short: [u8; 1] = [0u8]
+        if nds_ipc.read(mut short) != 0u32 || Probe.bells() != prior { return 5u8 }
+        if nds_ipc.read(mut data) != 2u32 || Probe.bells() != prior + 1u32 { return 6u8 }
+        for _ in 0..4u32 {
+            while nds_ipc.Port.size() == 0u32 { nds_ipc.Port.wait() }
+            if nds_ipc.read(mut data) != 2u32 { return 7u8 }
+        }
+    }
+    0u8
+}

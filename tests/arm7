@@ -45,6 +45,23 @@ grep -q ' installWifiFIFO$' symbols
 grep -q ' __heap_base$' symbols
 cp dual nds.toml
 
+# Fill each queue, block the producer and release one slot. Count real
+# FIFO notifications on ARM7 so the VBlank fallback cannot mask a missing one.
+(
+    mkdir wake-test
+    cd wake-test
+    cp -R ../sender ../receiver ../workspace.blood ../nds.toml .
+    cp ../wake/arm7.blood sender/main.blood
+    cp ../wake/arm9.blood receiver/main.blood
+    mkdir c7
+    cp ../wake/count.c c7/
+    sed -i '/entry:/a\    ffi: Ffi { symbols: ["notifications"] }' sender/package.blood
+    printf "arm7_mode = 'custom'\narm7_wrap = ['fifoSendValue32']\n" >> nds.toml
+    "$tool" emu run 8
+    grep -Fxq 'full queues wake the producer' build/emu/out.log
+    grep -Fxq 'end: 0' build/emu/out.log
+)
+
 # Timer 1 belongs either to the ARM7 clock or to libnds microphone capture.
 # An unavailable service must return without sending into an empty FIFO.
 cat > sender/main.blood <<'BLOOD'

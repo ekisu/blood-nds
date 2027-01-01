@@ -148,14 +148,21 @@ u32 nds_ipc_send(u32 value) {
     return 1;
 }
 
+// A producer may fill the last slot while we copy. Publish the consumed
+// index first, then sample the producer's index. If it has already refilled
+// this slot, the producer has seen the space and needs no wakeup.
+static void release_slot(volatile u32 *out, const volatile u32 *in, u32 old, u32 capacity) {
+    fence();
+    *out = old + 1;
+    if (*in - old == capacity) notify();
+}
 u32 nds_ipc_pending(void) { return rx && rx->word_in != rx->word_out; }
 u32 nds_ipc_take(void) {
     if (!rx) return 0;
     u32 i = rx->word_out;
     if (i == rx->word_in) return 0;
     u32 value = rx->words[i % WORDS];
-    fence();
-    rx->word_out = i + 1;
+    release_slot(&rx->word_out, &rx->word_in, i, WORDS);
     return value;
 }
 
@@ -193,7 +200,6 @@ u32 nds_ipc_read(u8 *data, u32 room) {
     DC_InvalidateRange(slot, sizeof(*slot));
 #endif
     memcpy(data, slot->data, len);
-    fence();
-    rx->block_out = i + 1;
+    release_slot(&rx->block_out, &rx->block_in, i, BLOCKS);
     return len;
 }

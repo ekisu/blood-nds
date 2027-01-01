@@ -1,0 +1,30 @@
+namespace receiver
+
+pub fn main() -> u8 {
+    provide { nds.Console, nds_ipc.Console } {
+        for i in 0..16u32 { if !nds_ipc.send(i) { return 10u8 } }
+        if nds_ipc.send(16u32) || !nds_ipc.write(b"w") { return 11u8 }
+        loop {
+            nds_ipc.Port.wait()
+            if nds_ipc.result() is .Some(_) { return 12u8 }
+            if nds_ipc.send(16u32) { break }
+        }
+        while !nds_ipc.Port.pending() {
+            if nds_ipc.result() is .Some(_) { return 13u8 }
+            nds_ipc.Port.wait()
+        }
+        if nds_ipc.receive() != .Some(17u32) { return 14u8 }
+
+        for _ in 0..4u32 { if !nds_ipc.write(b"ok") { return 15u8 } }
+        if nds_ipc.write(b"no") || !nds_ipc.send(4u32) { return 16u8 }
+        loop {
+            nds_ipc.Port.wait()
+            if nds_ipc.result() is .Some(_) { return 17u8 }
+            if nds_ipc.write(b"ok") { break }
+        }
+        while nds_ipc.result() is .None { nds_ipc.Port.wait() }
+        if nds_ipc.result() != .Some(0u8) { return 18u8 }
+        nds.Log.line("full queues wake the producer")
+    }
+    0u8
+}
