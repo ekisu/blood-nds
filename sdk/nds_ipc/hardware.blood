@@ -1,0 +1,33 @@
+/// Bindings for sdk/runtime/shared/ipc.c on either processor.
+namespace nds_ipc
+
+priv extern service Shim {
+    fn send_word(value: u32) -> u32 = "nds_ipc_send";
+    fn pending() -> u32 = "nds_ipc_pending";
+    fn take() -> u32 = "nds_ipc_take";
+    fn send_block(data: [u8]) -> u32 = "nds_ipc_write";
+    fn size() -> u32 = "nds_ipc_size";
+    fn read(mut into: [u8]) -> u32 = "nds_ipc_read";
+    fn wait() = "nds_ipc_wait";
+    fn result() -> u32 = "nds_ipc_result";
+}
+
+priv layer Hardware: Port needs { Shim } {
+    fn send_word(value: u32) -> bool { Shim.send_word(value) != 0u32 }
+    fn pending() -> bool { Shim.pending() != 0u32 }
+    fn take() -> Option<u32> {
+        if Shim.pending() == 0u32 { return .None }
+        .Some(Shim.take())
+    }
+    fn send_block(data: [u8]) -> bool { Shim.send_block(data) != 0u32 }
+    fn size() -> u32 { Shim.size() }
+    fn read(mut into: [u8]) -> u32 { Shim.read(mut into) }
+    fn wait() { Shim.wait() }
+    fn result() -> Option<u8> {
+        let value = Shim.result()
+        if value == 0u32 { return .None }
+        .Some((value - 256u32).to_u8())
+    }
+}
+
+pub layer Console = { Shim, Hardware }

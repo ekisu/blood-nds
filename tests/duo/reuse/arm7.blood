@@ -4,7 +4,7 @@
 namespace sender
 
 pub fn main() -> u8 {
-    provide { nds7.System, nds_ipc.Port } {
+    provide { nds7.Console, nds_ipc.Console } {
         let seeds: Vec<u32> = []
         for i in 0..640u32 { seeds.push(i * 41u32 + (i >> 8u32) * 101u32 + 13u32) }
         let block: [u8; 320] = [0u8; 320]
@@ -14,7 +14,7 @@ pub fn main() -> u8 {
                     if id != 410000u32 + i.to_u32() { return 1u8 }
                     break
                 }
-                if nds7.System.running() == 0u32 { return 2u8 }
+                if !nds7.System.running() { return 2u8 }
                 nds_ipc.Port.wait()
             }
             let n = nds_ipc.read(mut block)

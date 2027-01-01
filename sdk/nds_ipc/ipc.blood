@@ -2,27 +2,25 @@
 /// per CPU. No IRQ handlers, pointers or shared Blood objects.
 namespace nds_ipc
 
-pub extern service Port {
-    fn send_word(value: u32) -> u32 = "nds_ipc_send";
-    fn pending() -> u32 = "nds_ipc_pending";
-    fn take() -> u32 = "nds_ipc_take";
-    fn send_block(data: [u8]) -> u32 = "nds_ipc_write";
-    fn size() -> u32 = "nds_ipc_size";
-    fn read(mut into: [u8]) -> u32 = "nds_ipc_read";
-    fn wait() = "nds_ipc_wait";
-    fn result() -> u32 = "nds_ipc_result";
+pub service Port {
+    fn send_word(value: u32) -> bool;
+    fn pending() -> bool;
+    fn take() -> Option<u32>;
+    fn send_block(data: [u8]) -> bool;
+    fn size() -> u32;
+    fn read(mut into: [u8]) -> u32;
+    /// Yield until a notification or VBlank, then check the condition again.
+    fn wait();
+    fn result() -> Option<u8>;
 }
 
 /// False when the 16-word queue is full or the other side has closed.
-pub fn send(value: u32) -> bool needs { Port } { Port.send_word(value) != 0u32 }
+pub fn send(value: u32) -> bool needs { Port } { Port.send_word(value) }
 
-pub fn receive() -> Option<u32> needs { Port } {
-    if Port.pending() == 0u32 { return .None }
-    .Some(Port.take())
-}
+pub fn receive() -> Option<u32> needs { Port } { Port.take() }
 
 /// Copies 1..320 bytes. False leaves the four-slot queue unchanged.
-pub fn write(data: [u8]) -> bool needs { Port } { Port.send_block(data) != 0u32 }
+pub fn write(data: [u8]) -> bool needs { Port } { Port.send_block(data) }
 
 /// Zero means empty or too little room; a short read never consumes a block.
 pub fn read(mut into: [u8]) -> u32 needs { Port } { Port.read(mut into) }
@@ -30,8 +28,4 @@ pub fn read(mut into: [u8]) -> u32 needs { Port } { Port.read(mut into) }
 /// On ARM9, check the result first, then drain the queues. A queue that was
 /// empty before the result became visible may now contain one last item.
 /// The ARM7 services still run after the application ends.
-pub fn result() -> Option<u8> needs { Port } {
-    let value = Port.result()
-    if value == 0u32 { return .None }
-    .Some((value - 256u32).to_u8())
-}
+pub fn result() -> Option<u8> needs { Port } { Port.result() }

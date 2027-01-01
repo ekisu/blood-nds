@@ -1,7 +1,7 @@
 namespace receiver
 
 pub fn main() -> u8 {
-    provide { nds.Console, nds_ipc.Port } {
+    provide { nds.Console, nds_ipc.Console } {
         let block: [u8; 320] = [42u8; 320]
         if nds_ipc.write(b"") || !nds_ipc.write(block) { return 10u8 }
         if !nds_ipc.send(0xffffffffu32) { return 11u8 }

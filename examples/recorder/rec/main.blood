@@ -3,13 +3,13 @@
 namespace rec
 
 pub fn main() -> u8 {
-    provide { nds7.System, nds7.Input } {
+    provide { nds7.Console } {
         nds7.System.init()
         nds7.Input.init()
         nds7.System.ready()
         let keys: [u32; 60] = [0u32; 60]
         for i in 0..60u64 {
-            if nds7.System.running() == 0u32 { return 0u8 }
+            if !nds7.System.running() { return 0u8 }
             nds7.System.frame()
             keys[i] = nds7.Input.keys()
         }

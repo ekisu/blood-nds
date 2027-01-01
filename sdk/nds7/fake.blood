@@ -1,0 +1,95 @@
+/// A deterministic ARM7 for host tests. Time advances only when the test or
+/// the program asks for it. No real interrupts, radio or microphone are used.
+namespace nds7
+
+@derive(Copy, Eq)
+pub enum Driver { System, Input, Wifi, Sound, Music, Camera }
+
+pub service FakeControl {
+    fn installed(driver: Driver) -> bool;
+    fn is_ready() -> bool;
+    fn set_keys(mask: u32);
+    fn set_ticks(value: u32);
+    fn frames() -> u32;
+    fn request_stop();
+    fn set_timer_busy(busy: bool);
+    /// Inject missed timer interrupts before the next call to Timer.next.
+    fn advance_timer(count: u32);
+}
+
+priv service Devices {
+    fn install(driver: Driver);
+    fn keypad() -> u32;
+}
+
+priv struct State {
+    drivers: Vec<Driver>,
+    ready: bool = false,
+    running: bool = true,
+    keys: u32 = 0u32,
+    ticks: u32 = 0u32,
+    frames: u32 = 0u32,
+    busy: bool = false,
+    active: bool = false,
+    count: u32 = 0u32,
+}
+
+priv fn install_driver(mut s: State, driver: Driver) {
+    if !s.ready && !s.drivers.contains(driver) { s.drivers.push(driver) }
+}
+
+priv layer FakeSystem: System, Timer, Devices, FakeControl {
+    let state: std.sync.Shared<std.sync.Mutex<State>> = std.sync.Shared.new_mutex<State>(State { drivers: [] })
+
+    fn init() { state.with_mutex<State, ()>(|mut s: State| { install_driver(mut s, .System) }) }
+    fn ready() {
+        state.with_mutex<State, ()>(|mut s: State| {
+            install_driver(mut s, .System)
+            s.ready = true
+        })
+    }
+    fn running() -> bool { state.with_mutex<State, bool>(|mut s: State| { s.running }) }
+    fn frame() { state.with_mutex<State, ()>(|mut s: State| { s.frames += 1u32 }) }
+    fn ticks() -> u32 { state.with_mutex<State, u32>(|mut s: State| { s.ticks }) }
+    fn install(driver: Driver) { state.with_mutex<State, ()>(|mut s: State| { install_driver(mut s, driver) }) }
+    fn keypad() -> u32 { state.with_mutex<State, u32>(|mut s: State| { s.keys }) }
+
+    fn start(hz: u32) -> bool {
+        state.with_mutex<State, bool>(|mut s: State| {
+            if s.busy || s.active || hz < 8u32 || hz > 1000u32 { return false }
+            s.active = true
+            s.count = 0u32
+            true
+        })
+    }
+    fn next(previous: u32) -> u32 {
+        state.with_mutex<State, u32>(|mut s: State| {
+            if s.active && s.running && previous == s.count { s.count = s.count.wrapping_add(1u32) }
+            s.count
+        })
+    }
+    fn stop() { state.with_mutex<State, ()>(|mut s: State| { s.active = false }) }
+
+    fn installed(driver: Driver) -> bool { state.with_mutex<State, bool>(|mut s: State| { s.drivers.contains(driver) }) }
+    fn is_ready() -> bool { state.with_mutex<State, bool>(|mut s: State| { s.ready }) }
+    fn set_keys(mask: u32) { state.with_mutex<State, ()>(|mut s: State| { s.keys = mask & 1023u32 }) }
+    fn set_ticks(value: u32) { state.with_mutex<State, ()>(|mut s: State| { s.ticks = value }) }
+    fn frames() -> u32 { state.with_mutex<State, u32>(|mut s: State| { s.frames }) }
+    fn request_stop() { state.with_mutex<State, ()>(|mut s: State| { s.running = false }) }
+    fn set_timer_busy(busy: bool) { state.with_mutex<State, ()>(|mut s: State| { s.busy = busy }) }
+    fn advance_timer(count: u32) {
+        state.with_mutex<State, ()>(|mut s: State| { if s.active { s.count = s.count.wrapping_add(count) } })
+    }
+}
+
+priv layer FakeInput: Input needs { Devices } {
+    fn init() { Devices.install(.Input) }
+    fn keys() -> u32 { Devices.keypad() }
+}
+priv layer FakeWifi: Wifi needs { Devices } { fn init() { Devices.install(.Wifi) } }
+priv layer FakeSound: Sound needs { Devices } { fn init() { Devices.install(.Sound) } }
+priv layer FakeMusic: Music needs { Devices } { fn init() { Devices.install(.Music) } }
+priv layer FakeCamera: Camera needs { Devices } { fn init() { Devices.install(.Camera) } }
+
+/// Starts before custom initialization. Call System.ready to freeze the driver set.
+pub layer Fake = { FakeSystem, FakeInput, FakeWifi, FakeSound, FakeMusic, FakeCamera }

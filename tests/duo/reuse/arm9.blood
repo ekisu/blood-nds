@@ -14,7 +14,7 @@ priv fn sample(i: u64, j: u64) -> u8 {
 }
 
 pub fn main() -> u8 {
-    provide { nds.Console, nds_ipc.Port } {
+    provide { nds.Console, nds_ipc.Console } {
         let block: [u8; 320] = [0u8; 320]
         let small: [u8; 30] = [0u8; 30]
         let total = 0u32

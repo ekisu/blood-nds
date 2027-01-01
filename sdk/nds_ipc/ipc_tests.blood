@@ -1,0 +1,31 @@
+namespace nds_ipc
+
+test "both directions have independent word and block capacity" {
+    provide { Fake } {
+        assert !Port.pending() && receive() is .None
+        assert !write(b"") && !write([0u8; 321])
+        for i in 0..16u32 { assert send(i) && FakeControl.push_word(20u32 + i) }
+        for i in 0..4u32 { assert write(b"x") && FakeControl.push_block(b"abc") }
+        assert !send(16u32) && !FakeControl.push_word(36u32) && !write(b"y") && !FakeControl.push_block(b"d")
+        Port.wait()
+        assert FakeControl.waits() == 1u32 && FakeControl.pop_word() == .Some(0u32)
+        assert send(16u32) && Port.pending() && receive() == .Some(20u32)
+        assert FakeControl.pop_block() == .Some(b"x".to_vec()) && write(b"y")
+        for i in 1..17u32 { assert FakeControl.pop_word() == .Some(i) }
+        assert FakeControl.pop_word() is .None
+    }
+}
+
+test "a final word and a copied block survive a short read and normal exit 255" {
+    provide { Fake } {
+        let data: [u8; 320] = [42u8; 320]
+        assert result() is .None && FakeControl.push_word(0xffffffffu32) && FakeControl.push_block(data)
+        data[0] = 0u8
+        FakeControl.finish(255u8)
+        assert result() == .Some(255u8) && !send(0u32) && !write(b"x")
+        assert receive() == .Some(0xffffffffu32) && !Port.pending()
+        let short: [u8; 1] = [9u8]
+        assert read(mut short) == 0u32 && short[0] == 9u8 && Port.size() == 320u32
+        assert read(mut data) == 320u32 && data[0] == 42u8 && Port.size() == 0u32
+    }
+}

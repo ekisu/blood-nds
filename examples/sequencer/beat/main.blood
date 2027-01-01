@@ -2,15 +2,17 @@
 /// next step. This example sends the beat number, without playing any sound.
 namespace beat
 
-pub fn main() -> u8 {
-    provide { nds7.System, nds7.Timer, nds_ipc.Port } {
-        if nds7.Timer.start(20u32) == 0u32 { return 1u8 }
-        let beat = 0u32
-        while beat < 40u32 && nds7.System.running() != 0u32 {
-            beat = nds7.Timer.next(beat)
-            let _ = nds_ipc.send(beat)
-        }
-        nds7.Timer.stop()
+fn sequence(last: u32) -> u8 needs { nds7.System, nds7.Timer, nds_ipc.Port } {
+    if !nds7.Timer.start(20u32) { return 1u8 }
+    let beat = 0u32
+    while beat < last && nds7.System.running() {
+        beat = nds7.Timer.next(beat)
+        let _ = nds_ipc.send(beat)
     }
+    nds7.Timer.stop()
     0u8
+}
+
+pub fn main() -> u8 {
+    provide { nds7.Console, nds_ipc.Console } { sequence(40u32) }
 }

@@ -41,17 +41,19 @@ both programs; each has its own globals, stack and allocator.
 ```blood
 namespace beat
 
-pub fn main() -> u8 {
-    provide { nds7.System, nds7.Timer, nds_ipc.Port } {
-        if nds7.Timer.start(20u32) == 0u32 { return 1u8 }
-        let beat = 0u32
-        while beat < 40u32 && nds7.System.running() != 0u32 {
-            beat = nds7.Timer.next(beat)
-            let _ = nds_ipc.send(beat)
-        }
-        nds7.Timer.stop()
+fn sequence(last: u32) -> u8 needs { nds7.System, nds7.Timer, nds_ipc.Port } {
+    if !nds7.Timer.start(20u32) { return 1u8 }
+    let beat = 0u32
+    while beat < last && nds7.System.running() {
+        beat = nds7.Timer.next(beat)
+        let _ = nds_ipc.send(beat)
     }
+    nds7.Timer.stop()
     0u8
+}
+
+pub fn main() -> u8 {
+    provide { nds7.Console, nds_ipc.Console } { sequence(40u32) }
 }
 ```
 
@@ -62,6 +64,30 @@ The timer runs independently of the display, with no per-tick messages required.
 IRQ latency and foreground work still affect when Blood runs. Yield regularly
 (`Timer.next`, `System.frame` or `nds_ipc.Port.wait`) so FIFO and network threads
 get a turn. Never run the Blood loop in an interrupt handler.
+
+## Test the application on a computer
+
+Keep application logic in a function that asks for the services it uses.
+Provide `nds7.Console` and, for the transport, `nds_ipc.Console` at the entry.
+Choosing the hardware layers does not install drivers. In custom mode call
+`init()` and `System.ready()` as above.
+
+The [sequencer test](../examples/sequencer/beat/sequence_tests.blood) runs
+the same `sequence` function on the host with `provide { nds7.Fake, nds_ipc.Fake }`.
+Run `blood-nds sync` then `blood test --offline` in `examples/sequencer`.
+
+* `nds7.FakeControl` sets the keypad and system counter, inspects startup
+  and requests a stop. The fake starts before `ready()`. `System.frame()`
+  counts calls; `Timer.next()` advances a running timer by one if needed.
+  Use `advance_timer` to simulate missed ticks and `set_timer_busy` to model
+  another owner.
+* `nds_ipc.FakeControl` plays the other end: push a word or block for the
+  application, pop what it sent, or publish an exit code with `finish`.
+  `Port.wait()` counts calls and returns immediately. Supply the expected
+  inputs or bound the loop in tests.
+
+These tests use memory only. Use `blood-nds emu run 8` for both processors,
+emulated FIFO interrupts and the C runtime.
 
 ## Choose services
 
@@ -79,12 +105,12 @@ arm7_mode = "custom"
 namespace rec
 
 pub fn main() -> u8 {
-    provide { nds7.System, nds7.Input } {
+    provide { nds7.Console } {
         nds7.System.init()
         nds7.Input.init()
         nds7.System.ready()
         for i in 0..60u64 {
-            if nds7.System.running() == 0u32 { break }
+            if !nds7.System.running() { break }
             nds7.System.frame()
             let _ = nds7.Input.keys()
         }
@@ -137,7 +163,7 @@ filesystem. To save blocks using `nds.Fs`, add an ARM9 consumer.
 
 ## Messages and streams
 
-Use `provide { nds_ipc.Port }` on both sides. There is one foreground writer
+Use `provide { nds_ipc.Console }` on both sides. There is one foreground writer
 and reader per direction. The [two-way test](../tests/duo) fills both kinds of
 queue, checks a short read and drains the data after the ARM7 entry returns.
 The [DSi test](../tests/duo/reuse) sends 640 blocks in each direction and checks

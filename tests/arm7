@@ -50,16 +50,16 @@ cp dual nds.toml
 cat > sender/main.blood <<'BLOOD'
 namespace sender
 pub fn main() -> u8 {
-    provide { nds7.System, nds7.Timer, nds_ipc.Port } {
-        if nds7.Timer.start(7u32) != 0u32 || nds7.Timer.start(1001u32) != 0u32 { return 1u8 }
-        if nds7.Timer.start(100u32) == 0u32 || nds7.Timer.start(10u32) != 0u32 { return 2u8 }
+    provide { nds7.Console, nds_ipc.Console } {
+        if nds7.Timer.start(7u32) || nds7.Timer.start(1001u32) { return 1u8 }
+        if !nds7.Timer.start(100u32) || nds7.Timer.start(10u32) { return 2u8 }
         if !nds_ipc.send(1u32) { return 3u8 }
-        while nds_ipc.receive() is .None && nds7.System.running() != 0u32 { nds_ipc.Port.wait() }
+        while nds_ipc.receive() is .None && nds7.System.running() { nds_ipc.Port.wait() }
         if nds7.Timer.next(0u32) == 0u32 { return 4u8 }
         nds7.Timer.stop()
         if !nds_ipc.send(2u32) { return 5u8 }
-        while nds_ipc.receive() is .None && nds7.System.running() != 0u32 { nds_ipc.Port.wait() }
-        if nds7.Timer.start(10u32) != 0u32 { return 6u8 }
+        while nds_ipc.receive() is .None && nds7.System.running() { nds_ipc.Port.wait() }
+        if nds7.Timer.start(10u32) { return 6u8 }
     }
     0u8
 }
@@ -67,7 +67,7 @@ BLOOD
 cat > receiver/main.blood <<'BLOOD'
 namespace receiver
 pub fn main() -> u8 {
-    provide { nds.Console, nds_ipc.Port } {
+    provide { nds.Console, nds_ipc.Console } {
         while nds_ipc.receive() is .None { nds_ipc.Port.wait() }
         if nds.Mic.start(8000u32) { return 1u8 }
         nds.Mic.stop()
@@ -89,14 +89,14 @@ echo "arm7_mode = 'custom'" >> nds.toml
 cat > sender/main.blood <<'BLOOD'
 namespace sender
 pub fn main() -> u8 {
-    provide { nds7.System } { nds7.System.ready() }
+    provide { nds7.Console } { nds7.System.ready() }
     42u8
 }
 BLOOD
 cat > receiver/main.blood <<'BLOOD'
 namespace receiver
 pub fn main() -> u8 {
-    provide { nds.Console, nds_ipc.Port } {
+    provide { nds.Console, nds_ipc.Console } {
         while nds_ipc.result() is .None { nds_ipc.Port.wait() }
         if nds_ipc.result() != .Some(42u8) { return 1u8 }
         if nds.Mic.start(8000u32) || nds.Wifi.connect(1u32) { return 2u8 }
@@ -111,6 +111,8 @@ BLOOD
 grep -Fxq 'custom services ok' build/emu/out.log
 
 cd "$root/examples/sequencer"
+"$tool" sync
+blood test --offline
 "$tool" emu run 8
 grep -Fxq 'sequence complete' build/emu/out.log
 cd "$root/examples/recorder"
@@ -135,7 +137,7 @@ pub extern service Native {
     fn probe() -> u32 = "probe";
 }
 pub fn main() -> u8 {
-    provide { nds7.System, Native } {
+    provide { nds7.Console, Native } {
         nds7.System.ready()
         let values: Vec<u32> = []
         for i in 0..64u32 { values.push(i + Native.probe()) }

@@ -19,7 +19,9 @@ echo "== host tools"
   blood test --offline --frozen
   blood build blood_nds.main --offline --frozen --release -o "$tool"
 )
-echo "== nds package"; (cd "$root/sdk/nds" && blood test)
+for pkg in nds nds7 nds_ipc; do
+  echo "== $pkg package"; (cd "$root/sdk/$pkg" && blood test)
+done
 echo "== ARM9 file handles and read errors"
 cc -std=c11 -Wall -Wextra -Werror "$root/tests/fs-reader.c" -o "$tmp/fs-reader"
 "$tmp/fs-reader"

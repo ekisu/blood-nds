@@ -3,9 +3,9 @@
 namespace sender
 
 pub fn main() -> u8 {
-    provide { nds7.System, nds_ipc.Port } {
+    provide { nds7.Console, nds_ipc.Console } {
         let block: [u8; 320] = [0u8; 320]
-        while nds7.System.running() != 0u32 {
+        while nds7.System.running() {
             if nds_ipc.receive() is .Some(command) {
                 if command != 0xffffffffu32 { return 1u8 }
                 break

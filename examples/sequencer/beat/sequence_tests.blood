@@ -1,0 +1,12 @@
+namespace beat
+
+test "the ARM7 sequencer runs on a host without the display or a console" {
+    provide { nds7.Fake, nds_ipc.Fake } {
+        assert sequence(4u32) == 0u8
+        for i in 1..5u32 { assert nds_ipc.FakeControl.pop_word() == .Some(i) }
+        nds7.FakeControl.request_stop()
+        assert sequence(4u32) == 0u8
+        assert nds_ipc.FakeControl.pop_word() is .None
+        assert nds7.Timer.start(20u32)
+    }
+}

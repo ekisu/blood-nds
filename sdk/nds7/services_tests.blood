@@ -1,0 +1,52 @@
+namespace nds7
+
+priv fn setup() needs { System, Input, Wifi, Sound } {
+    Input.init()
+    Input.init()
+    Wifi.init()
+    Sound.init()
+    System.ready()
+}
+
+test "custom ARM7 startup publishes a fixed service set" {
+    provide { Fake } {
+        assert !FakeControl.is_ready()
+        setup()
+        Music.init()
+        Camera.init()
+        System.ready()
+        assert FakeControl.is_ready()
+        assert FakeControl.installed(.System) && FakeControl.installed(.Input)
+        assert FakeControl.installed(.Wifi) && FakeControl.installed(.Sound)
+        assert !FakeControl.installed(.Music) && !FakeControl.installed(.Camera)
+    }
+}
+
+test "ARM7 code samples the keypad, clock and stop request with no console" {
+    provide { Fake } {
+        FakeControl.set_keys(0x401u32)
+        FakeControl.set_ticks(0xffffffffu32)
+        assert System.running() && System.ticks() == 0xffffffffu32
+        System.frame()
+        assert FakeControl.frames() == 1u32 && Input.keys() == 1u32
+        FakeControl.request_stop()
+        assert !System.running()
+    }
+}
+
+test "timer ownership, missed ticks and cooperative shutdown" {
+    provide { Fake } {
+        assert !Timer.start(7u32) && !Timer.start(1001u32)
+        FakeControl.set_timer_busy(true)
+        assert !Timer.start(8u32)
+        FakeControl.set_timer_busy(false)
+        assert Timer.start(8u32) && !Timer.start(1000u32)
+        assert Timer.next(0u32) == 1u32
+        FakeControl.advance_timer(4u32)
+        assert Timer.next(1u32) == 5u32
+        Timer.stop()
+        assert Timer.next(5u32) == 5u32 && Timer.start(1000u32)
+        FakeControl.request_stop()
+        assert Timer.next(0u32) == 0u32
+    }
+}
