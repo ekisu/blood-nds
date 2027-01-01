@@ -168,13 +168,18 @@
         default = pkgs.mkShellNoCC {
           packages = [ self.packages.${system}.blood-nds self.packages.${system}.blood pkgs.clang pkgs.desmume pkgs.util-linux ]; # unshare, for offline servers
           BLOOD_CC = "${self.packages.${system}.clang}/bin/clang"; # links the tests that run on this computer
+          # Blood looks for the libraries itself, in the folders of other distributions and here. When it does not
+          # find them, it runs again the tests that passed.
+          LIBRARY_PATH = "${pkgs.stdenv.cc.libc}/lib";
           shellHook = "unset NIX_CFLAGS_COMPILE NIX_LDFLAGS"; # headers of other packages in the shell stop the build of `ui`
         };
         # For tests/run in this repository: the tool from the checkout.
         dev = pkgs.mkShellNoCC {
-          inputsFrom = [ self.devShells.${system}.default ];
-          packages = [ pkgs.llvmPackages_21.llvm pkgs.imagemagick pkgs.perl ];
+          # Without the installed blood-nds, which would be built again for each commit. `nix build` checks it.
+          packages = [ self.packages.${system}.blood pkgs.clang pkgs.desmume pkgs.util-linux pkgs.llvmPackages_21.llvm pkgs.imagemagick pkgs.curl pkgs.git pkgs.perl ];
+          shellHook = "unset NIX_CFLAGS_COMPILE NIX_LDFLAGS";
           BLOOD_CC = "${self.packages.${system}.hostClang}/bin/clang";
+          LIBRARY_PATH = pkgs.lib.makeLibraryPath [ pkgs.stdenv.cc.libc pkgs.llvmPackages_21.llvm.lib pkgs.stdenv.cc.cc.lib ];
           BLOOD_NDS_HOST_DEPS = self.packages.${system}.hostDeps;
           inherit (self.packages.${system}.blocksds.variables) BLOCKSDS WONDERFUL_TOOLCHAIN;
           BLOOD_NDS_WIFI = self.packages.${system}.dswifi;

@@ -1,14 +1,17 @@
 #!/usr/bin/env bash
 # Every check: packages and games on this computer, then their tests and the suite on an emulated DS.
+#   tests/run            all the parts below, several at a time
+#   tests/run quick      the ones for each change: packages, models, lab and games
+#   tests/run PART...    only these
+#   tests/run list       their names
+# TEST_JOBS is how many run at a time, half the processors when not given. Parts share no folders.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 tool=$root/build/blood-nds
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 
-echo "== host tools"
-(
-  cd "$root"
-  # Keep the host package cache local to this build. Games have their own dependencies.
+# Keep the host package cache local to this run. Games have their own dependencies.
+host_packages() {
   if [ -n "${BLOOD_NDS_HOST_DEPS:-}" ]; then
     export BLOOD_PKG_CACHE="$tmp/host-pkgs"
     cp -r "$BLOOD_NDS_HOST_DEPS" "$BLOOD_PKG_CACHE"
@@ -16,20 +19,41 @@ echo "== host tools"
   else
     blood pkg fetch
   fi
+}
+says() { # WHAT IT SAYS, THEN THE COMMAND
+  local says=$1; shift
+  "$@" > "$tmp/said" 2>&1 && grep -q "$says" "$tmp/said" || { echo "not \"$says\": $*" >&2; cat "$tmp/said" >&2; exit 1; }
+}
+silent() { # WHAT IT MUST NOT SAY, THEN THE COMMAND
+  local says=$1; shift
+  "$@" > "$tmp/said" 2>&1 && ! grep -q "$says" "$tmp/said" || { echo "\"$says\": $*" >&2; cat "$tmp/said" >&2; exit 1; }
+}
+must_fail() { # WHAT IT SAYS, THEN THE COMMAND
+  local says=$1; shift
+  if "$@" > "$tmp/said" 2>&1; then echo "it passed: $*" >&2; exit 1; fi
+  grep -q "$says" "$tmp/said" || { cat "$tmp/said" >&2; exit 1; }
+}
+
+# The tests of the host tools and of the packages for games
+part_packages() {
+(
+  cd "$root"
+  host_packages
   blood test --offline --frozen
-  blood build blood_nds.main --offline --frozen --release -o "$tool"
 )
 for pkg in nds nds7 nds_ipc; do
   echo "== $pkg package"; (cd "$root/sdk/$pkg" && blood test)
 done
+}
+
+# The C of the console on this computer, with a made-up card, router or clock
+part_models() {
 echo "== ARM9 file handles and read errors"
 cc -std=c11 -Wall -Wextra -Werror "$root/tests/fs-reader.c" -o "$tmp/fs-reader"
 "$tmp/fs-reader"
 echo "== DS system counter"
 cc -std=c11 -Wall -Wextra "$root/tests/counter.c" -o "$tmp/counter"
 "$tmp/counter"
-echo "== the computer's side of the lab"; "$root/tests/lab"; "$root/tests/lab-old"
-echo "== the lab on an emulated DSi"; "$root/tests/lab-emu"
 echo "== joining a network"; "$root/tests/join"
 echo "== the connections saved on the console"; "$root/tests/saved"
 echo "== an access point that lets go"; "$root/tests/loose"
@@ -45,6 +69,20 @@ echo "== random numbers for HTTPS"; "$root/tests/random"
 echo "== DNS with a simulated resolver"; "$root/tests/dns"
 echo "== TCP and UDP on IPv4 and IPv6 loopback"; "$root/tests/sockets"
 echo "== what TCP does on bad networks"; "$root/tests/tcp"
+}
+
+# The computer's side of the lab
+part_lab() {
+echo "== the computer's side of the lab"; "$root/tests/lab"; "$root/tests/lab-old"
+}
+
+# The lab on an emulated DSi
+part_lab_emu() {
+echo "== the lab on an emulated DSi"; "$root/tests/lab-emu"
+}
+
+# Small examples
+part_games() {
 echo "== structured events and a literal script marker"
 (
   cd "$root/examples/logging"
@@ -55,9 +93,17 @@ echo "== structured events and a literal script marker"
   if grep -Fq 'opening the level' build/emu/out.log; then exit 1; fi
   test -s build/emu/shot-1.png
 )
-echo "== ARM7 entries"; "$root/tests/arm7"
 echo "== stopwatch"; (cd "$root/examples/stopwatch" && "$tool" test && "$tool" build)
 echo "== breakout"; (cd "$root/examples/breakout" && "$tool" test && "$tool" test --rom && "$tool" build)
+}
+
+# Programs for the ARM7
+part_arm7() {
+echo "== ARM7 entries"; "$root/tests/arm7"
+}
+
+# The HTTP and HTTPS examples
+part_https() {
 echo "== HTTP/1.1 over sockets"
 (cd "$root/examples/http" && "$tool" sync && blood pkg fetch && "$tool" test && "$tool" build)
 echo "== HTTPS with the Mbed TLS client"
@@ -82,12 +128,19 @@ if grep -E ' (nds_clock_seconds|nds_http[^ ]*|tls_(open|send|receive|close))$' "
     echo "unexpected RTC or native HTTP dependency in the SNTP example" >&2; exit 1
 fi
 grep -q ' nds_mbed_time$' "$tmp/sntp-names"
+}
+
+# The example with ui
+part_timer() {
 echo "== timer, with ui"; cd "$root/examples/timer"; "$tool" sync; blood pkg fetch; "$tool" test; "$tool" test --rom; "$tool" build; "$tool" emu run 8
 # Its Start button is green.
 color=$(magick build/emu/end.png -crop 1x1+30+330 +repage -format '%[fx:r<0.3&&g>0.5&&b<0.5]' info:)
 [ "$color" = 1 ] || { echo "timer failed: see examples/timer/build/emu/end.png" >&2; exit 1; }
-# Remove the temporary games' stores with them, including the workspaces under build/rom.
-export BLOOD_CACHE_DIR=$tmp/blood
+}
+
+# A new game, and which of its tests run again
+part_cache() {
+export BLOOD_CACHE_DIR=$tmp/blood # remove the temporary games' stores with them
 echo "== new game"; "$tool" new "$tmp/fresh" --from "path:$root"; cd "$tmp/fresh"; "$tool" test; "$tool" test --rom; "$tool" build
 # A live/replay controller writes to the emulator's stdin and signals it by PID.
 # Start below the game to exercise the working directory and paths with spaces.
@@ -118,14 +171,6 @@ echo "== tests that passed are not run again"
 old_cache=${XDG_CACHE_HOME:-}
 export XDG_CACHE_HOME=$tmp/cache # start without other games' verdicts
 all=${BLOOD_NO_VERDICT_CACHE:-}; unset BLOOD_NO_VERDICT_CACHE # this part is about what it turns off
-says() { # WHAT IT SAYS, THEN THE COMMAND
-  local says=$1; shift
-  "$@" > "$tmp/said" 2>&1 && grep -q "$says" "$tmp/said" || { echo "not \"$says\": $*" >&2; cat "$tmp/said" >&2; exit 1; }
-}
-silent() { # WHAT IT MUST NOT SAY, THEN THE COMMAND
-  local says=$1; shift
-  "$@" > "$tmp/said" 2>&1 && ! grep -q "$says" "$tmp/said" || { echo "\"$says\": $*" >&2; cat "$tmp/said" >&2; exit 1; }
-}
 sed -i '/nds.Console.EmulatedControl.hold/a\        assert nds.Transfer.copied() is .None\n        nds.Log.shot()' game/main_tests.blood
 "$tool" test; "$tool" test --rom
 # Another checkout has its own Blood store and no build/. A space in the kit's
@@ -291,6 +336,12 @@ sed -i '/^    ffi: /d' game/package.blood
 rm game/kept_tests.blood game/more.blood told.txt
 [ -z "$all" ] || export BLOOD_NO_VERDICT_CACHE=$all
 if [ -n "$old_cache" ]; then export XDG_CACHE_HOME=$old_cache; else unset XDG_CACHE_HOME; fi
+}
+
+# Tests that must fail, and how they say it
+part_failures() {
+export BLOOD_CACHE_DIR=$tmp/blood # remove the temporary games' stores with them
+"$tool" new "$tmp/fresh" --from "path:$root" > /dev/null; cd "$tmp/fresh"
 echo "== tests that must fail"
 cat > game/wrong_tests.blood <<'END'
 namespace game
@@ -334,11 +385,6 @@ test "wide, too deep" { assert wide(6u32) == 7u32 }
 test "small, with room" { assert small(100u32) != 7u32 }
 test "small, too deep" { assert small(400u32) != 7u32 }
 END
-must_fail() { # WHAT IT SAYS, THEN THE COMMAND
-  local says=$1; shift
-  if "$@" > "$tmp/said" 2>&1; then echo "it passed: $*" >&2; exit 1; fi
-  grep -q "$says" "$tmp/said" || { cat "$tmp/said" >&2; exit 1; }
-}
 echo "== a type error stops every test, even one in another file"
 printf 'namespace game\n\ntest "bad type" { assert 1u32 }\n' > game/broken_tests.blood
 for args in "" "-k wrong"; do
@@ -407,6 +453,11 @@ END
 must_fail "stack overflow" "$tool" test --rom -k deep
 echo 'stack_kb = 64' >> nds.toml; "$tool" test --rom -k deep
 sed -i 's/stack_kb = 64/stack_kb = 13/' nds.toml; must_fail "multiple of 8" "$tool" build
+}
+
+# What a game links of the network, and losing it
+part_network() {
+export BLOOD_CACHE_DIR=$tmp/blood # remove the temporary games' stores with them
 echo "== a local copy leaves Wi-Fi out of the ROM"
 "$tool" new "$tmp/offline" --from "path:$root" > /dev/null; cd "$tmp/offline"; rm -f game/*_tests.blood
 cat > game/main.blood <<'END'
@@ -479,6 +530,10 @@ pub fn main() -> u8 {
 }
 END
 echo '"cut" offline 3600' > script.txt; "$tool" emu run 180 script.txt
+}
+
+# Files, scripts, threads and memory in ROMs
+part_roms() {
 echo "== self-test on the DS"; cd "$root/tests/selftest"; "$tool" test; "$tool" test --rom
 # Blood's own check of UTF-8 takes 75 KB on ARM; the one of tools/llvm/rewrite.blood, not 1.
 size=$((16#$(llvm-nm -S build/rom/build/blood.o | awk '/std\.validate_utf8_slow\$/ { print $2 }')))
@@ -514,6 +569,11 @@ pub fn main() -> u8 {
 }
 END
 "$tool" emu run 10
+}
+
+# The card of a game: folders, crashes and replays
+part_cards() {
+export BLOOD_CACHE_DIR=$tmp/blood # remove the temporary games' stores with them
 echo "== the folder of a card, on a DS and on a DSi"
 "$tool" new "$tmp/card-game" --from "path:$root" > /dev/null; cd "$tmp/card-game"; rm game/*_tests.blood
 mkdir -p assets/files "$tmp/card/in"; printf rom > assets/files/mine; printf card > "$tmp/card/in/it"
@@ -585,7 +645,55 @@ must_fail 'waiting for the controller' timeout 6 env NDS_EMU_PROGRESS_TIMEOUT=1 
   printf edit > "$tmp/card/in/it"; touch -d @1000000000 "$tmp/card/in/it"
   must_fail 'waiting for another process' timeout 6 env NDS_EMU_QUEUE_TIMEOUT=1 "${replay[@]}" </dev/null
 ) 8<build/emu-cards
+}
+
+# Every service
+part_suite() {
 echo "== every feature on the DS"; cd "$root/tests/suite"; "$tool" test; "$tool" emu run
 "$root/tests/suite/against-dsi" build/emu
 grep -qF "the log keeps 100% %s %n %r0%" build/emu/out.log || { echo "the log changed a percent sign" >&2; exit 1; }
-echo "all passed"
+}
+
+# The long ones first, so that none is left alone at the end.
+parts=(cache packages arm7 lab-emu timer failures network roms cards lab models suite https games)
+# A part runs in a process of its own: in a condition, set -e would not stop its function.
+if [ "${1:-}" = --part ]; then "part_${2//-/_}"; exit; fi
+case "${1:-}" in
+  list) printf '%s\n' "${parts[@]}"; exit ;;
+  quick) picked=(packages models lab games) ;;
+  "") picked=("${parts[@]}") ;;
+  *) picked=("$@") ;;
+esac
+for part in "${picked[@]}"; do
+  [[ " ${parts[*]} " == *" $part "* ]] || { echo "no part $part: tests/run list" >&2; exit 2; }
+done
+echo "== the tool"
+(cd "$root"; host_packages; blood build blood_nds.main --offline --frozen --release -o "$tool")
+# Several emulators at a time take longer than the usual 30 seconds.
+export BLOOD_TEST_TIMEOUT_MS=${BLOOD_TEST_TIMEOUT_MS:-180000}
+if [ ${#picked[@]} = 1 ]; then "$0" --part "${picked[0]}"; echo "all passed"; exit; fi
+jobs=${TEST_JOBS:-$((($(nproc) + 1) / 2))}
+declare -A names
+failed=() running=0
+finish() { # the next one to end, and all it said
+  local pid code=0
+  wait -n -p pid || code=$?
+  running=$((running - 1))
+  echo "######## ${names[$pid]}: $([ $code = 0 ] && echo passed || echo "FAILED, $code"), $(cat "$tmp/${names[$pid]}.time")"
+  cat "$tmp/${names[$pid]}.log"
+  [ $code = 0 ] || failed+=("${names[$pid]}")
+}
+for part in "${picked[@]}"; do
+  while ((running >= jobs)); do finish; done
+  (
+    code=0 SECONDS=0
+    "$0" --part "$part" > "$tmp/$part.log" 2>&1 < /dev/null || code=$?
+    echo "$SECONDS s" > "$tmp/$part.time"
+    exit $code
+  ) &
+  names[$!]=$part
+  running=$((running + 1))
+done
+while ((running)); do finish; done
+[ ${#failed[@]} = 0 ] || { echo "FAILED: ${failed[*]}" >&2; exit 1; }
+echo "all passed in $SECONDS s"

@@ -151,13 +151,14 @@ static bool hear_steps(void) {
 }
 
 // Wait until this frame's moment. A computer that fell behind does not run after the lost time.
+static double speed = 1; // times a console's
 static void keep_pace(void) {
     static struct timespec next;
     struct timespec now;
     clock_gettime(CLOCK_MONOTONIC, &now);
     double late = (now.tv_sec - next.tv_sec) + (now.tv_nsec - next.tv_nsec) / 1e9;
     if (late > 0.25) next = now;
-    next.tv_nsec += (long)(1e9 / RATE);
+    next.tv_nsec += (long)(1e9 / RATE / speed);
     if (next.tv_nsec >= 1000000000) { next.tv_nsec -= 1000000000; next.tv_sec++; }
     clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &next, NULL);
 }
@@ -219,6 +220,7 @@ int main(int argc, char **argv) {
     bool controlled = live || replay;
     const char *pace = getenv("NDS_EMU_PACE");
     bool paced = live || (pace && (!replay || !strcmp(pace, "1")));
+    if (live && pace && !((speed = atof(pace)) >= 1 && speed <= 100)) return fail("in live, NDS_EMU_PACE is how many times faster than a console, from 1 to 100");
     bool testing = argc > 4 && !controlled && strcmp(argv[4], "-");
     if (argc > 5 && !controlled && !read_script(argv[5])) return 2;
     char path[1024];

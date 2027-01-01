@@ -164,7 +164,8 @@ fn reconnect(named: str, last: str, seconds: u64, restart: bool, message: str) -
     needs { std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio }
     fails { nds_host.Error, std.sys.IoError } {
     let start = std.time.Timer.start()
-    if restart { std.time.sleep(std.time.seconds(6)) }
+    // The old program still answers until the DSi restarts. The made-up lab of tests/lab does not restart.
+    if restart && nds_host.env("BLOOD_NDS_LAB_NO_RESTART") == "" { std.time.sleep(std.time.seconds(6)) }
     while start.elapsed_ns() / SECOND < seconds {
         if restart {
             for _ in 0..8 {

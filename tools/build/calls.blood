@@ -69,7 +69,7 @@ priv fn call(mut code: Calls, id: u64, name: str, takes: str, gives: str) fails 
     let wait = if name == "nds_file_at" || name == "nds_file_pixels" || name == "nds_fs_read" {
         "finish_filled(a_$fills, r_$fills, sizeof *a_$fills)"
     } else if fills != "" { "finish(a_$fills, r_$fills * sizeof *a_$fills)" } else { "finish(NULL, 0)" }
-    let signature = if name == "nds_canvas_paste" { "static $result send_$name" } else { "$result $name" }
+    let signature = if name == "nds_canvas_paste" || name == "nds_emu_pixel" { "static $result send_$name" } else { "$result $name" }
     // One critical section from the first queue word through copying the reply.
     code.pc.push("$signature(${prototype(params)}) {\n    lock_console();\n    begin($id);\n$send")
     if gives != "" { code.pc.push("    $result answer = ($result)$wait;\n") }
