@@ -479,7 +479,7 @@ blood-nds lab install 192.168.0.7:5000   # once, with an FTP server open on the 
 blood-nds lab run
 ```
 
-`lab run` builds the game, sends it, restarts the DSi into it and waits for `main` to return. Then it prints what `nds.Log.line` wrote, saves each `nds.Log.shot` as a PNG in `build/lab/`, and exits with 1 if the game crashed or returned anything but 0. A game that shows no frame for 60 seconds is stopped.
+`lab run` builds the game, sends it, restarts the DSi into it and waits for `main` to return. Then it prints what `nds.Log.line` wrote, saves each `nds.Log.shot` as a PNG in `build/lab/`, and exits with 1 if the game crashed or returned anything but 0. A game that shows no frame for 60 seconds is stopped. One that the processor stops, as with a bad address in your own C, goes back to the lab at once, and the log ends without saying why.
 
 `blood-nds lab find [HOST]` checks that the Lab answers and prints its address. It leaves the files on the card alone. Without a host, `lab find`, `lab run`, `lab play`, `lab send` and `lab update` try the last address and then look on your local network. With one, as in `lab run 192.168.0.7`, they call only that address and fail if no Lab answers there.
 

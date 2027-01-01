@@ -490,6 +490,10 @@ echo "== a program played by scripts"; cd "$root/tests/play"
 if "$tool" emu run 60 limit.txt 2> "$tmp/said"; then exit 1; fi; grep -qF "over the script's limit of 8 s" "$tmp/said"
 if "$tool" emu run 60 late.txt 2> "$tmp/said"; then exit 1; fi; grep -qF '2 s without "never"' "$tmp/said"
 echo "== two threads in the log of the lab"; cd "$root/tests/lines"; lab_seconds=30 "$tool" emu run 60
+echo "== a processor exception goes back to the lab"; cd "$root/tests/faults"
+for script in instruction address; do
+  must_fail "crash: processor exception" env lab_seconds=30 NDS_EMU_JIT=0 timeout 120 "$tool" emu run 25 "$script.txt"
+done
 echo "== all of malloc in use"; cd "$root/tests/memory"; "$tool" emu run 20
 echo "== self-test on a DSi"
 cp -r "$root/tests/selftest" "$tmp/selftest"; cd "$tmp/selftest"; rm -rf build .nds; echo 'dsi = true' >> nds.toml

@@ -1,0 +1,2 @@
+wait "ready" 20
+10 B 6

@@ -2,6 +2,7 @@
 // looks for this request at 0x02000800 when the console restarts.
 #pragma once
 #include <nds.h>
+#include <string.h>
 
 // The request lands on top of this program's own code, so from the first write on everything must
 // run from ITCM, use the stack (DTCM) and call nothing.
@@ -19,16 +20,21 @@ ITCM_CODE static void unlaunch_write_and_reset(const u8 *request) {
     while (1) {}
 }
 
-// path is like "sdmc:/lab/lab.nds". Returns only when this is not a DSi.
-__attribute__((unused)) static void unlaunch_boot(const char *path) {
-    if (!isDSiMode()) return;
-    u8 request[0x400] = "AutoLoadInfo"; // on the stack, which is in DTCM
+// path is like "sdmc:/lab/lab.nds". request is 0x400 zeros, aligned to 2 bytes.
+static void unlaunch_request(u8 *request, const char *path) {
+    memcpy(request, "AutoLoadInfo", 12);
     u16 *half = (u16 *)request;
     half[0x0C / 2] = 0x3F0;  // length the checksum covers
-    half[0x10 / 2] = 1 | 2;  // use the path and the colors below
-    half[0x14 / 2] = half[0x16 / 2] = 0;
+    half[0x10 / 2] = 1 | 2;  // use the path and the colors, which stay 0
     for (int i = 0; path[i] && i < 0x103; i++) half[0x38 / 2 + i] = path[i];
     half[0x0E / 2] = swiCRC16(0xFFFF, request + 0x10, 0x3F0);
+}
+
+// Returns only when this is not a DSi.
+__attribute__((unused)) static void unlaunch_boot(const char *path) {
+    if (!isDSiMode()) return;
+    __attribute__((aligned(4))) u8 request[0x400] = {0}; // on the stack, which is in DTCM
+    unlaunch_request(request, path);
     enterCriticalSection();
     unlaunch_write_and_reset(request);
 }
