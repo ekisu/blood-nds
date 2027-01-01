@@ -159,6 +159,19 @@ priv fn rules_of_pasting() needs { nds.Pixels } {
     assert to == same
 }
 
+priv fn rules_of_path_reads() needs { nds.Files } {
+    let empty: Vec<u8> = []
+    assert nds.Files.write("/range", empty)
+    assert nds.Files.read("/range") == .Some(empty)
+    assert nds.Files.write("/range", b"hello world")
+    assert nds.Files.read_part("/range", 0u32, 5u32) == b"hello".to_vec()
+    assert nds.Files.read_part("/range", 8u32, 9u32) == b"rld".to_vec()
+    assert nds.Files.read_part("/range", 11u32, 2u32).is_empty()
+    assert nds.Files.read_part("/range", 0u32, 0u32).is_empty()
+    assert nds.Files.remove("/range")
+    assert nds.Files.read_part("/range", 0u32, 2u32).is_empty()
+}
+
 test "the fake console keeps the rules" {
     provide { nds.Fake([FIRST]) } {
         provide { nds.FakeDevice } {
@@ -166,6 +179,7 @@ test "the fake console keeps the rules" {
             rules_of_input(first, nds.Frame.next())
             rules_of_saves()
             rules_of_files()
+            rules_of_path_reads()
             rules_of_copying()
             offline_transfer()
             rules_of_open_files()
@@ -183,6 +197,7 @@ test "an emulated DS keeps the rules" {
         rules_of_input(first, nds.Frame.next())
         rules_of_saves()
         rules_of_files()
+        rules_of_path_reads()
         rules_of_copying()
         offline_transfer()
         rules_of_open_files()

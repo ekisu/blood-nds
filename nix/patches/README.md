@@ -55,9 +55,61 @@ the `INADDR_NONE` result when lwIP is disabled.
 for user interrupt handlers ([#15](https://github.com/ekisu/blood-nds/pull/15)).
 A streaming prototype used 2,064 bytes during WPA2 association; the SDK
 default is 2,048. `dswifi.nix` checks the distance between `__sp_irq_user`
-and `__sp_svc` in the linked ELF. This verifies the reservation. Measure
-peak use on hardware before reducing it. The BIOS System stack is a
-[separate investigation](https://github.com/ekisu/blood-nds/issues/14).
+and `__sp_svc` in the linked ELF. [tests/arm7-stacks](../../tests/arm7-stacks)
+also prints the main System stack top, static thread stacks and direct calls
+to SHA-1 BIOS routines. To inspect an unstripped ELF in the development shell:
+
+```sh
+nix build .#dswifi
+bash tests/arm7-stacks result/arm7.elf
+```
+
+### Which stack can the BIOS use? [#14](https://github.com/ekisu/blood-nds/issues/14)
+
+On ARM7 the [dispatcher](https://github.com/blocksds/libnds/blob/0a32e336bf76f08b1e8dfd55d7fda7365d031dff/source/common/interruptDispatcher.s#L196-L216)
+runs the card handler in Undefined mode. Its 8 KiB stack is separate from
+the System stack of the interrupted thread. During WPA2, `data_handle_auth`
+in `wmi.twl.c` checks the message through `wpa.twl.c`. Mbed TLS routes SHA-1
+through `mbedtls/library/sha1_alt.twl.c` to `swiSHA1Init`, `swiSHA1Update`
+and `swiSHA1Final`. The report can also show `swiSHA1Calc` from
+`nandCrypt_Init`, which is unrelated to WPA2. Branches through linker
+veneers identify callers but cannot measure stack use inside the BIOS.
+
+| System context | Bounds in the pinned sources |
+| --- | --- |
+| Main | `getHeapLimit()` to `__sp_usr` at initialization, in libnds `source/common/cothread/threads.c`. Do not use the end of BSS as the lower bound. |
+| Sleep | `sleep_stack`, 192 bytes in the same file. |
+| FIFO | `fifo_thread_stack`, 1,024 bytes in libnds `source/common/fifosystem.c`. |
+| Wi-Fi update | `Wifi_Update_Thread` requests 4,096 bytes in DSWifi `source/arm7/setup.c`; its allocation has no fixed ELF address. |
+
+For a DSi comparison, record the active thread, its actual stack bounds and
+minimum remaining space separately from handler stack use during association
+and group rekey. Compare like workloads, with and without #15, stopping at
+the first guard violation. Never paint live frames. An emulator's replacement
+BIOS cannot establish a hardware margin. Keep the normal BIOS calls until
+measurements justify a change.
+
+### Comparing DSi access point selection
+
+[The private Blood policy](../../sdk/nds/wifi.blood) takes a scan, per-BSSID
+history and elapsed seconds. [tests/loose](../../tests/loose) runs the patched
+driver on simulated inputs, then [generates assertions](../../tests/wifi-choice.h)
+for the same inputs in a temporary package with the workspace's Blood version.
+The comparison covers scan freshness, profile preference, signal strength,
+retry delays and failure counts. Cancellation and expiry belong to the
+caller and are tested [in Blood](../../sdk/nds/wifi_tests.blood).
+
+Games and the Lab still call `Wifi_AutoConnect`. The driver's `wifi_judge`
+checks for an IPv4 address when scoring a voluntary disconnect. The game
+runtime also accepts IPv6-only links in `nds.Wifi.online`. Keep that distinction
+visible when comparing results. Radio association is independent of
+`nds.Sockets`, [nds.Dns](../../docs/dns.md) and [nds.Poll](../../docs/poll.md),
+which provide `std.sys.Net`, `std.sys.Dns` and `std.sys.Poll` respectively.
+
+Before switching either caller, preserve SSID matching, saved IP settings,
+fresh scan detection, cancellation and progress while the game is busy.
+Use [monotonic time](../../docs/system-clock.md) for retry delays. Repeat
+join, loss and recovery on a DSi, including an IPv6-only network.
 
 ### A card that does not start
 

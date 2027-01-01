@@ -1,0 +1,15 @@
+/// Rules for path reads. The device opens once, seeks, fills as much as it
+/// can and closes. A short result is final: retrying by path could combine
+/// two different versions of a file.
+namespace nds
+
+priv fn file_bytes(count: u32, whole: bool, read: |mut [u8]| -> u32) -> Option<Vec<u8>> {
+    let bytes = Vec.filled<u8>(count.to_u64(), 0u8)
+    let used = read(mut bytes).to_u64()
+    if used == bytes.len() { return .Some(bytes) }
+    if whole || used > bytes.len() { return .None }
+    if used == 0 { return .Some(Vec.new()) }
+    // Keep the requested capacity to avoid allocating a second buffer on ARM9.
+    bytes.truncate(used)
+    .Some(bytes)
+}

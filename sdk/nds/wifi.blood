@@ -1,0 +1,65 @@
+/// The DSi access point policy, exercised against DSWifi in tests/loose.
+/// The caller matches SSID bytes to saved profiles and looks up each BSSID's
+/// history. No credentials, radio operations or system clock are needed here.
+namespace nds
+
+@derive(Copy)
+priv struct HeardAp {
+    saved: bool
+    last_network: bool
+    dbm: i32
+    strikes: u32
+    failed_at: u32
+}
+
+@derive(Copy, std.Eq)
+priv enum WifiStep { Wait, Try(u64), Stop }
+
+/// Score an attempt once, when leaving it. Times are seconds. Match
+/// DSWifi's `wifi_judge`: it treats a voluntary leave as successful when
+/// still associated with an IPv4 address. `nds.Wifi.online` also accepts IPv6.
+priv fn wifi_strikes(previous: u32, elapsed: u32, held: Option<u32>, refused: bool, connected_with_ipv4: bool) -> u32 {
+    let extra = match held {
+        .Some(seconds) => {
+            if seconds >= 60u32 || connected_with_ipv4 { return 0u32 }
+            1u32
+        }
+        .None => {
+            if !refused && elapsed < 5u32 { return previous }
+            if elapsed < 3u32 { 1u32 } else { 2u32 }
+        }
+    }
+    if previous >= 5u32 - extra { 5u32 } else { previous + extra }
+}
+
+/// Return the scan index, so the caller can keep the matching saved IP
+/// settings. Only consider a fresh scan. Ties keep the first AP heard.
+priv fn wifi_step(heard: [HeardAp], now: u32, laps: u32, scanning: bool, cancelled: bool, expired: bool) -> WifiStep {
+    if cancelled || expired { return .Stop }
+    if !scanning || laps == 0u32 { return .Wait }
+    let avoid: [u32; 6] = [0u32, 0u32, 30u32, 60u32, 120u32, 300u32]
+    let wait: [u32; 6] = [0u32, 0u32, 2u32, 4u32, 8u32, 15u32]
+    let best = heard.len()
+    let penalty = 0u32
+    let waiting = false
+    for i in 0..heard.len() {
+        let ap = heard[i]
+        if !ap.saved { continue }
+        let n = if ap.strikes > 5u32 { 5u32 } else { ap.strikes }
+        let age = now.wrapping_sub(ap.failed_at)
+        let strikes = if age < avoid[n.to_u64()] { n } else { 0u32 }
+        if best != heard.len() {
+            let other = heard[best]
+            if ap.last_network != other.last_network {
+                if !ap.last_network { continue }
+            } else if strikes != penalty {
+                if strikes > penalty { continue }
+            } else if ap.dbm <= other.dbm { continue }
+        }
+        best = i
+        penalty = strikes
+        waiting = age < wait[strikes.to_u64()]
+    }
+    if best == heard.len() || waiting || (heard[best].dbm < -60i32 && laps < 4u32) { return .Wait }
+    .Try(best)
+}

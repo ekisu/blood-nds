@@ -76,6 +76,7 @@ u32 Wifi_GetStats(int k) { return WifiData->stats[k]; }
 u32 Wifi_GetIP(void) { return with_address > 6 ? 0x0201a8c0 : 0; }
 void wifi_netif_set_up(void) {}
 bool wifi_using_dhcp(void) { return true; }
+void sim_address(bool present) { with_address = present ? 7 : 0; }
 u32 wifi_get_ip(void) { return Wifi_GetIP(); }
 u32 wifi_get_dns(int i) { return Wifi_GetIP(); }
 bool wifi_get_ip6(void *a) { return false; }
@@ -260,7 +261,9 @@ static void both_go_and_return(void) {
     if (now == 60 * 60) end_of_link(1);
 }
 
-int main(void) {
+void compare_choices(void);
+int main(int argc, char **argv) {
+    if (argc == 2 && !strcmp(argv[1], "--compare")) { compare_choices(); return 0; }
     const Point weak = {{2, 0, 0, 0, 0, 1}, 1, -70, true, HOLDS}, good = {{2, 0, 0, 0, 0, 11}, 11, -45, true, HOLDS};
     Point none = good, bad = weak, near = weak, late = good;
     none.there = false;

@@ -1,0 +1,31 @@
+namespace nds
+
+test "only a fresh scan can pick a saved access point" {
+    let aps = [
+        HeardAp { saved: false, last_network: false, dbm: -20i32, strikes: 0u32, failed_at: 0u32 },
+        HeardAp { saved: true, last_network: false, dbm: -60i32, strikes: 0u32, failed_at: 0u32 },
+    ]
+    assert wifi_step(aps, 0u32, 4u32, false, false, false) == .Wait
+    assert wifi_step(aps, 0u32, 0u32, true, false, false) == .Wait
+    assert wifi_step(aps, 0u32, 1u32, true, false, false) == .Try(1)
+    assert wifi_step(aps, 0u32, 1u32, true, true, false) == .Stop
+    assert wifi_step(aps, 0u32, 1u32, true, false, true) == .Stop
+}
+
+test "a quick refusal gets one more try and a good link clears the history" {
+    assert wifi_strikes(0u32, 2u32, .None, true, false) == 1u32
+    assert wifi_strikes(1u32, 2u32, .None, true, false) == 2u32
+    assert wifi_strikes(0u32, 3u32, .None, true, false) == 2u32
+    assert wifi_strikes(3u32, 4u32, .None, false, false) == 3u32
+    assert wifi_strikes(4u32, 5u32, .None, false, false) == 5u32
+    assert wifi_strikes(1u32, 8u32, .Some(6u32), false, true) == 0u32
+    assert wifi_strikes(2u32, 63u32, .Some(59u32), false, false) == 3u32
+    assert wifi_strikes(2u32, 64u32, .Some(60u32), false, false) == 0u32
+}
+
+test "a weak network needs four passes and the delay survives clock rollover" {
+    let aps = [HeardAp { saved: true, last_network: true, dbm: -70i32, strikes: 2u32, failed_at: 4294967295u32 }]
+    assert wifi_step(aps, 0u32, 4u32, true, false, false) == .Wait
+    assert wifi_step(aps, 1u32, 3u32, true, false, false) == .Wait
+    assert wifi_step(aps, 1u32, 4u32, true, false, false) == .Try(0)
+}
