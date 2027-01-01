@@ -1,0 +1,11 @@
+Package {
+    name: "helper"
+    entry: "helper.main"
+    caps: []
+    ffi: Ffi { symbols: ["small", "large"] }
+    deps: [
+        Dep { name: "wire", caps: [], allow_ffi: true }
+        Dep { name: "nds7", caps: [], allow_ffi: true }
+        Dep { name: "nds_ipc", caps: [], allow_ffi: true }
+    ]
+}

@@ -97,7 +97,7 @@ fn link_arm7(home: str, plan: Link, dsi: bool, custom: bool, wraps: Vec<str>, he
         for entry in std.sys.Fs.list("$dir/../../c7")? {
             let file = "../../c7/${entry.name}"
             if entry.name.starts_with(".") || !nds_host.is_file("$dir/$file") { continue }
-            if file.ends_with(".c") { sources.push(file.clone()) }
+            if is_native(entry.name) { sources.push(file.clone()) }
             if file.ends_with(".a") { archives.push(file.clone()) }
         }
         sources.sort()

@@ -19,7 +19,7 @@ mygame/
   nds.toml        name, title in the DS menu, memory
   assets/         pictures, models, sounds and music: hero.png becomes assets.HERO
   game/           your code and tests
-  c/              optional C files of your own
+  c/              optional C and assembly files of your own
   icon.bmp        optional menu icon, 32x32 with 16 colors
   flake.nix       pins the blood-nds version
 ```
@@ -369,6 +369,21 @@ pub fn main() -> u8 {
     0u8
 }
 ```
+
+`c/` also takes assembly: `.S` goes through the C preprocessor first, so it can use `#include` and `#define`, and `.s` goes straight to the assembler. It gets the flags of the C files. Say which syntax and instruction set you write in, and that a name is a function, so the linker knows how to call it:
+
+```asm
+    .syntax unified
+    .arm
+    .section .text.mygame_double, "ax", %progbits
+    .global mygame_double
+    .type mygame_double, %function
+mygame_double:
+    add r0, r0, r0
+    bx lr
+```
+
+`.include` and `.incbin` look for files in `c/`. Keep what they name there: the tests only run again for changes in the game's folders. Assembly is assembled on every build, as C is when its own `asm` has one of these two; other C is kept between builds.
 
 `game/package.blood` lists the names: `ffi: Ffi { symbols: ["mygame_sum"] }`. Start them with your game's, so they do not clash with the console's. Blood does not check C: a wrong pointer can corrupt anything, and code that sets up video, sound or interrupts by itself can get in the way of `nds`.
 

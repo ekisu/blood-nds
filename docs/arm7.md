@@ -410,8 +410,10 @@ or deadlines on a console.
 
 ## Native extensions
 
-Put ARM7 C files or static libraries directly in `c7/`. The SDK compiles `.c`
-as Thumb for ARM7TDMI. Use a prebuilt `.a` to control optimization, instruction
+Put ARM7 C files, assembly or static libraries directly in `c7/`. The SDK compiles `.c`
+as Thumb for ARM7TDMI. `.S` and `.s` work as [in `c/`](../README.md#your-own-c): state `.thumb` or
+`.arm` in each file, since the flags for Thumb do not choose one for the assembler.
+Use a prebuilt `.a` to control optimization, instruction
 set or DSi `.twl.o` placement. `arm7_wrap = ["function_name"]` passes explicit
 C symbols to the ARM7 linker's `--wrap`. Declare the corresponding FFI symbols
 in your application package. Keep ARM9 native code in `c/`.

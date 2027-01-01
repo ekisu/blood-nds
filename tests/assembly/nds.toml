@@ -1,0 +1,5 @@
+name = "assembly"
+title = "Blood assembly"
+entry = "game.main"
+arm7_entry = "helper.main"
+heap_kb = 512

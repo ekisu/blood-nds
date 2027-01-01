@@ -95,3 +95,27 @@ test "check the intervals in the final ARM7 image including the DSi IRQ stack" {
     check_arm7(ds.replace("1808", "1176"), false, true)?
     check_arm7(ds.replace("12048", "18192"), true, false)?
 }
+
+test "C that the assembler completes from other files is not kept" {
+    for source in ["asm(\".include \\\"t.s\\\"\")", "asm(\".INCLUDE \\\"t.s\\\"\")", "asm(\".IncBin \\\"t\\\"\")"] {
+        assert object_key("cc", [], source) == ""
+    }
+    for source in ["", "included", "x.inc", "incbi"] { assert object_key("cc", [], source).len == 64 }
+}
+
+test "c/ takes C and assembly, and leaves the rest alone" {
+    for name in ["a.c", "a.s", "a.S", "a.b.S"] { assert is_native(name) }
+    for name in [".a.S", "a.h", "a.inc", "a.o", "a.cs", "as", "S"] { assert !is_native(name) }
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Fs.make_dir_all("/game/build/gen")?
+        std.sys.Fs.make_dir_all("/game/c/folder.S")?
+        std.sys.Fs.write_atomic("/game/build/gen/config.h", "")?
+        std.sys.Fs.write_atomic("/game/build/gen/banner.txt", "Title")?
+        for name in ["one.c", "two.s", "three.S", "table.inc", ".four.S"] { std.sys.Fs.write_atomic("/game/c/$name", "")? }
+        let game = link_plan("/kit", "/game/build", .Game { dsi: false, tls: "", arm7: .Stock, services: false })?
+        let own: Vec<str> = []
+        for file in game.inputs { if file.starts_with("../c/") { own.push(file.clone()) } }
+        own.sort()
+        assert own == ["../c/one.c", "../c/three.S", "../c/two.s"]
+    }
+}

@@ -1,0 +1,5 @@
+Package {
+    name: "wire"
+    caps: []
+    deps: [Dep { name: "nds_ipc", caps: [], allow_ffi: true }]
+}

@@ -1,0 +1,14 @@
+namespace helper
+
+pub extern service Native {
+    fn small() -> u32 = "small";
+    fn large() -> u32 = "large";
+}
+
+pub fn main() -> u8 {
+    provide { nds7.Console, nds_ipc.Arm7.Console, Native } {
+        let io = wire.words().arm7()
+        if !io.send(Native.small()) || !io.send(Native.large()) { return 1u8 }
+    }
+    0u8
+}
