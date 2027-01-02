@@ -590,7 +590,7 @@ priv fn link() -> bool needs { nds.Wifi, nds.Machine } {
         .Some(.Raw(_)) => !dsi,
         .None => false,
     }
-    signal && l.channel is .Some(c) && c >= 1u32 && c <= 14u32 && l.rx_packets > 0u32 && l.tx_packets > 0u32 && l.disconnects.is_some() == dsi
+    signal && l.channel.is_some() && l.rx_packets > 0u32 && l.tx_packets > 0u32 && l.disconnects.is_some() == dsi
 }
 
 @inline(never)
