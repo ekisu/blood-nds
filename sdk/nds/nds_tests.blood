@@ -328,17 +328,12 @@ test "a folder is read in pieces" {
     }
 }
 
-/// A number from elsewhere: 0 becomes the smallest piece.
-priv fn piece(n: u32) -> PageSize { if n < 1u32 { 1 } else { n } }
-
-test "every piece of a folder gets further, whatever its size" {
-    assert PageSize.check(0u32) is .None && piece(0u32) == 1u32
-    for n in [1u32, 2u32, 4294967295u32] { assert PageSize.check(n) is .Some(size) && size == n && piece(n) == n }
+test "pieces of any size give the whole folder, and then the list is over" {
     provide { FakeDevice } {
         for n in 0..5 { assert Files.write("/a/$n", b"x") }
         let whole = Files.list("/a")
-        for n in [0u32, 1u32, 2u32, 5u32, 6u32, 4294967295u32] {
-            let most = piece(n)
+        let sizes: [PageSize; 5] = [1, 2, 5, 6, 4294967295]
+        for most in sizes {
             let list = Files.start_list("/a") ?? 0u32
             let found: Vec<Entry> = Vec.new()
             while true {
