@@ -25,6 +25,20 @@ test "the fake console shows sprites and text" {
     }
 }
 
+test "only the bottom screen's sprites are counted, each slot once" {
+    provide { Fake(Vec.new()) } {
+        let ship = Image { id: 1u32, w: 16i32, h: 16i32 }
+        Video.sprite(0u32, Sprite { image: ship, x: 0i32, y: 0i32, screen: .Top })
+        assert FakeControl.sprite_count() == 0
+        Video.draw(0u32, ship, 0i32, 0i32)
+        Video.draw(127u32, ship, 0i32, 0i32)
+        Video.draw(0u32, ship, 9i32, 9i32)
+        assert FakeControl.sprite_count() == 2
+        Video.hide(127u32)
+        assert FakeControl.sprite_count() == 1
+    }
+}
+
 test "a save survives and an oversized one is refused" {
     provide { Fake(Vec.new()) } {
         assert Save.read().is_empty()
@@ -116,6 +130,15 @@ test "levels hold their range and nothing else" {
     for n in [-2147483648i32, -17i32] { assert FadeLevel.check(n) is .None && nearest_fade(n) == -16i32 }
     for n in [17i32, 2147483647i32] { assert FadeLevel.check(n) is .None && nearest_fade(n) == 16i32 }
 }
+test "each row of text is apart from the others and from the other screen's" {
+    provide { Fake(Vec.new()) } {
+        for n in 0u32..TEXT_ROWS { Text.print(TextRow(n), 0u32, "up $n") }
+        for n in 0u32..TEXT_ROWS { assert FakeControl.row(TextRow(n)) == "up $n" && FakeControl.row_on(.Bottom, TextRow(n)) == "" }
+        Text.print_on(.Bottom, 23, 0u32, "down")
+        assert FakeControl.row_on(.Bottom, 23) == "down" && FakeControl.row(23) == "up 23"
+    }
+}
+
 test "each screen has its own text" {
     provide { Fake(Vec.new()) } {
         Text.print(2u32, 0u32, "up")
@@ -389,6 +412,17 @@ test "the fake surface keeps the last picture shown" {
     }
 }
 
+test "a box or text at alpha 0 is left out" {
+    provide { FakeDevice } {
+        let red = Color { r: 31u32, g: 0u32, b: 0u32 }
+        Surface.box(0i32, 0i32, 20i32, 20i32, 0i32, red, 0)
+        Surface.text(0i32, 0i32, red, 0, "hidden")
+        Surface.text(0i32, 0i32, red, 1, "faint")
+        let _ = Surface.show()
+        assert FakeSurfaceControl.color_at(5i32, 5i32) is .None && FakeSurfaceControl.texts() == ["faint"]
+    }
+}
+
 test "a font measures text" {
     let f = Font { id: 0u32, tall: 9i32, base: 8i32, wide: [5u8; 95] }
     assert f.width("abc") == 15i32 && f.width("") == 0i32
@@ -509,6 +543,13 @@ test "a Wi-Fi link keeps the units of each radio and tells unknown from zero" {
         channel: .Some(6u32), signal: .Some(.Dbm(-72i32)),
         rx_packets: 0xffffffffu32, rx_dropped: 0u32, tx_packets: 3u32, tx_dropped: 0u32, disconnects: .Some(0u32),
     })
+}
+
+test "a beacon's number that is not a Wi-Fi channel is unknown" {
+    for (n, known) in [(0u32, false), (1u32, true), (14u32, true), (15u32, false), (200u32, false)] {
+        let .Some(link) = wifi_link(1u32, [n, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32]) else { assert false; return }
+        if known { assert link.channel is .Some(c) && c == n } else { assert link.channel is .None }
+    }
 }
 
 test "the fake Wi-Fi link follows the connection and what the test sets" {

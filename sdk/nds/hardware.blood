@@ -159,7 +159,7 @@ pub layer HardwareVideo: Frame, Video, Text, Log needs { Shim } {
     }
     fn draw(slot: u32, image: Image, x: i32, y: i32) { Shim.sprite(0u32, slot, image.id, x, y, 0u32, 0i32, 256u32) }
     fn sprite(slot: u32, s: Sprite) {
-        let flags = bit(s.flip_x, 1u32) | bit(s.flip_y, 2u32) | bit(s.ghost, 4u32) | (s.behind & 3u32) << 4u32
+        let flags = bit(s.flip_x, 1u32) | bit(s.flip_y, 2u32) | bit(s.ghost, 4u32) | s.behind << 4u32
         Shim.sprite(s.screen.id(), slot, s.image.id, s.x, s.y, flags, s.angle, s.scale)
     }
     fn hide(slot: u32) { Shim.hide(0u32, slot) }
@@ -169,8 +169,8 @@ pub layer HardwareVideo: Frame, Video, Text, Log needs { Shim } {
     fn backdrop_rows(screen: Screen, colors: [u16]) { Shim.backdrop_rows(screen.id(), colors) }
     fn fade(screen: Screen, level: FadeLevel) { Shim.fade(screen.id(), level) }
     fn ghost_alpha(screen: Screen, level: GhostLevel) { Shim.ghost_alpha(screen.id(), level) }
-    fn print(row: u32, col: u32, text: str) { Shim.print(1u32, row, col, std.bytes.of_str(text)) }
-    fn print_on(screen: Screen, row: u32, col: u32, text: str) { Shim.print(screen.id(), row, col, std.bytes.of_str(text)) }
+    fn print(row: TextRow, col: u32, text: str) { Shim.print(1u32, row, col, std.bytes.of_str(text)) }
+    fn print_on(screen: Screen, row: TextRow, col: u32, text: str) { Shim.print(screen.id(), row, col, std.bytes.of_str(text)) }
     fn clear() { Shim.clear(1u32) }
     fn clear_on(screen: Screen) { Shim.clear(screen.id()) }
     fn line(text: str) { Shim.log(std.bytes.of_str(text)) }
@@ -217,9 +217,9 @@ pub layer HardwareSurface: Surface needs { Shim } {
     fn open_low() { Shim.ui_open(1u32) }
     fn close() { Shim.ui_close() }
     fn clip(x: i32, y: i32, w: i32, h: i32) { Shim.ui_clip(x, y, w, h) }
-    fn box(x: i32, y: i32, w: i32, h: i32, radius: i32, color: Color, alpha: u32) { Shim.ui_box(x, y, w, h, radius, color.bits(), alpha) }
-    fn text(x: i32, y: i32, color: Color, alpha: u32, text: str) { Shim.ui_text(x, y, color.bits(), alpha, std.bytes.of_str(text)) }
-    fn words(font: Font, x: i32, y: i32, color: Color, alpha: u32, text: str) { Shim.ui_words(font.id, x, y, color.bits(), alpha, std.bytes.of_str(text)) }
+    fn box(x: i32, y: i32, w: i32, h: i32, radius: i32, color: Color, alpha: SurfaceAlpha) { Shim.ui_box(x, y, w, h, radius, color.bits(), alpha) }
+    fn text(x: i32, y: i32, color: Color, alpha: SurfaceAlpha, text: str) { Shim.ui_text(x, y, color.bits(), alpha, std.bytes.of_str(text)) }
+    fn words(font: Font, x: i32, y: i32, color: Color, alpha: SurfaceAlpha, text: str) { Shim.ui_words(font.id, x, y, color.bits(), alpha, std.bytes.of_str(text)) }
     // The parts it draws again are cut to their screen and never overlap: see change in ui.c.
     fn show() -> RedrawnPixels { RedrawnPixels(Shim.ui_show()) }
 }
@@ -234,7 +234,7 @@ pub layer HardwareSpace: Space needs { Shim } {
         let at: [f32; 7] = [t.at.x, t.at.y, t.at.z, t.turn.x, t.turn.y, t.turn.z, t.scale]
         Shim.space_model(t.model.id, texture, at, t.color.bits(), t.alpha)
     }
-    fn triangles(corners: [f32], color: Color, alpha: u32) { Shim.space_triangles(corners, color.bits(), alpha) }
+    fn triangles(corners: [f32], color: Color, alpha: PolygonAlpha) { Shim.space_triangles(corners, color.bits(), alpha) }
 }
 
 pub layer HardwareSound: Sound, Audio needs { Shim } {
@@ -248,14 +248,14 @@ pub layer HardwareSound: Sound, Audio needs { Shim } {
 }
 
 pub layer HardwareStream: Stream needs { Shim } {
-    fn begin(rate: u32) { Shim.stream_start(rate) }
+    fn begin(rate: StreamRate) { Shim.stream_start(rate) }
     fn room() -> u32 { Shim.stream_room() }
     fn feed(samples: [i16]) -> u32 { Shim.stream_write(samples) }
     fn end() { Shim.stream_stop() }
 }
 
 pub layer HardwareMic: Mic needs { Shim } {
-    fn start(rate: u32) -> bool { Shim.mic_start(rate) != 0u32 }
+    fn start(rate: MicRate) -> bool { Shim.mic_start(rate) != 0u32 }
     fn stop() { Shim.mic_stop() }
     fn level() -> u32 { Shim.mic_level() }
     fn samples() -> Vec<i16> {
@@ -435,7 +435,8 @@ priv fn wifi_ipv4(pair: u64) -> Option<WifiIpv4> {
     .Some(WifiIpv4 { address, mask })
 }
 
-// What nds_net_link in net.c writes. Zero is an unknown channel or signal.
+// What nds_net_link in net.c writes. Zero is an unknown signal. The channel comes from a beacon, so it is
+// unknown when it is not one, such as zero.
 // Known signals come as value + 65536, since those of a DSi are negative.
 priv fn wifi_link(radio: u32, out: [u32]) -> Option<WifiLink> {
     if radio == 0u32 { return .None }
@@ -444,7 +445,7 @@ priv fn wifi_link(radio: u32, out: [u32]) -> Option<WifiLink> {
         else if dsi { .Some(.Dbm(out[1].to_i32() - 65536i32)) }
         else { .Some(.Raw(out[1] - 65536u32)) }
     .Some(WifiLink {
-        channel: if out[0] == 0u32 { .None } else { .Some(out[0]) },
+        channel: WifiChannel.check(out[0]),
         signal,
         rx_packets: out[2], rx_dropped: out[3], tx_packets: out[4], tx_dropped: out[5],
         disconnects: if dsi { .Some(out[6]) } else { .None },
