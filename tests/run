@@ -343,6 +343,14 @@ if [ -n "$old_cache" ]; then export XDG_CACHE_HOME=$old_cache; else unset XDG_CA
 part_failures() {
 export BLOOD_CACHE_DIR=$tmp/blood # remove the temporary games' stores with them
 "$tool" new "$tmp/fresh" --from "path:$root" > /dev/null; cd "$tmp/fresh"
+echo "== a sprite behind more layers than can cover it, or that may be"
+for depth in 3 n; do
+  printf 'namespace game\n\npriv fn hidden(n: u32) -> nds.Sprite { let _ = n; nds.Sprite { image: assets.HERO, x: 0i32, y: 0i32, behind: %s } }\ntest "a depth" { assert hidden(1u32).behind < 3u32 }\n' "$depth" > game/depth_tests.blood
+  case $depth in 3) why="contract_violation_static" ;; *) why="cannot prove" ;; esac
+  must_fail "$why" "$tool" test -k "a depth"
+  grep -q "depth_tests.blood:3" "$tmp/said" || { cat "$tmp/said" >&2; exit 1; }
+done
+rm game/depth_tests.blood
 echo "== tests that must fail"
 cat > game/wrong_tests.blood <<'END'
 namespace game
