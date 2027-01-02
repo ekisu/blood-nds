@@ -405,7 +405,8 @@ priv fn noise() needs { nds.Game, nds.Device, Tally } {
     nds.Audio.music_stop()
     wait(5u32)
     check("music stops", !nds.Audio.music_playing())
-    nds.Log.line("mic level ${nds.Mic.level()}")
+    let level: u32 = nds.Mic.level()
+    nds.Log.line("mic level ${level}")
     nds.Mic.stop()
 }
 

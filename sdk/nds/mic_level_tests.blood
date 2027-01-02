@@ -1,0 +1,16 @@
+namespace nds
+
+test "the microphone level includes the magnitude of the lowest sample" {
+    provide { FakeMic } {
+        assert Mic.start(8000u32)
+        assert Mic.level() == 0u32
+        FakeMicControl.hear([32767i16, -32768i16])
+        let peak: MicLevel = Mic.level()
+        let level: u32 = peak
+        assert peak == 32768u32 && "${level}" == "32768"
+        FakeMicControl.hear([0i16])
+        assert Mic.level() == 0u32
+    }
+    for n in [0u32, 32768u32] { assert MicLevel.check(n) is .Some(level) && level == n }
+    for n in [32769u32, 4294967295u32] { assert MicLevel.check(n) is .None && mic_level(n) == 32768u32 }
+}
