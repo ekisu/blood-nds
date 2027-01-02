@@ -107,8 +107,11 @@ priv layer ConsoleFramePoll: FramePoll needs { PollShim } {
     }
 }
 
-/// Set a simulated screen's VBlank counter and scanline (0 to 262).
-pub service FakeFramePollControl { fn scan(frame: u32, line: u32); }
+/// A line of the screen as it is drawn, 0 to 262. The picture ends at 191 and VBlank starts at 192. Made
+/// like [[nds.GhostLevel]].
+pub type Scanline = u32 where self <= 262
+/// Set a simulated screen's VBlank counter and scanline.
+pub service FakeFramePollControl { fn scan(frame: u32, line: Scanline); }
 
 priv fn initial_scan() -> std.cell.Cell<(u32, u32)> {
     std.cell.Cell.new<(u32, u32)>((0u32, 0u32))
@@ -118,7 +121,8 @@ priv fn initial_scan() -> std.cell.Cell<(u32, u32)> {
 pub layer FakeFramePoll: FramePoll, FakeFramePollControl {
     let previous: std.cell.Cell<Option<u32>> = frame_history()
     let screen: std.cell.Cell<(u32, u32)> = initial_scan()
-    fn scan(frame: u32, line: u32) {
+    fn scan(frame: u32, line: Scanline) {
+        let line: u32 = line
         screen.set((frame, line))
     }
     fn wait(mut p: std.sys.Poller, mut out: Vec<std.sys.PollEvent>) -> u64 fails { std.sys.IoError } {

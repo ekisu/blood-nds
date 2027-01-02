@@ -29,6 +29,24 @@ test "frame wait rounds down before drawing and resumes in VBlank" {
     assert frame_timeout(.Some(4294967295u32), 0u32, 192u32) is .None
 }
 
+/// A number from elsewhere, which comparing makes a scanline.
+priv fn nearest_line(n: u32) -> Scanline { if n > 262u32 { 262 } else { n } }
+
+test "a simulated screen has 263 scanlines, 0 to 262" {
+    for n in 0u32..263u32 { assert Scanline.check(n) is .Some(l) && l == n && nearest_line(n) == n }
+    for n in [263u32, 4294967295u32] { assert Scanline.check(n) is .None && nearest_line(n) == 262u32 }
+    provide { std.sys.Poll.Test, FakeFramePoll } {
+        let p = std.sys.Poll.open()?
+        defer { let _ = try std.sys.Poll.close(mut p) }
+        let events: Vec<std.sys.PollEvent> = []
+        for (line, ns) in [(0u32, 9000000u64), (192u32, 13000000u64), (262u32, 9000000u64), (999u32, 9000000u64)] {
+            FakeFramePollControl.scan(1u32, nearest_line(line))
+            assert FramePoll.wait(mut p, mut events)? == 0u64
+            assert std.sys.test_poll_last_timeout(p) == .Some(ns)
+        }
+    }
+}
+
 test "frame wait yields under continuous readiness without consuming queued events" {
     provide { std.sys.Poll.Test, FakeFramePoll } {
         let p = std.sys.Poll.open()?

@@ -58,7 +58,8 @@ delays and emulator round trips can overrun the budget.
 
 For deterministic tests provide `std.sys.Poll.Test` and `nds.FakeFramePoll`.
 Use `nds.FakeFramePollControl.scan(frame, line)` to set the VBlank count
-and scanline, then post readiness with `std.sys.test_poll_ready`. To simulate peers
+and scanline, 0 to 262, then post readiness with
+`std.sys.test_poll_ready`. To simulate peers
 provide `nds.FakeSocketInfo(move peers)`, where `peers` maps raw descriptor
 numbers to `std.sys.SocketAddr` values for connected streams only.
 
