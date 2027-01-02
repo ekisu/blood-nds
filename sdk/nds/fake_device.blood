@@ -141,7 +141,7 @@ pub layer FakeCanvas: Canvas, Space, FakeScreen {
     fn paste(from: [u16], cut: Cut, x: i32, y: i32) { state.with_mutex<CanvasState, ()>(|mut s: CanvasState| { fake_paste(from, cut, mut s.cells[Screen.Bottom.id().to_u64()], SCREEN_W, x, y) }) }
     fn paste_on(screen: Screen, from: [u16], cut: Cut, x: i32, y: i32) { state.with_mutex<CanvasState, ()>(|mut s: CanvasState| { fake_paste(from, cut, mut s.cells[screen.id().to_u64()], SCREEN_W, x, y) }) }
     fn camera(eye: Vec3, target: Vec3, degrees: f32) { let _ = (eye, target, degrees) }
-    fn light(n: u32, direction: Vec3, color: Color) { let _ = (n, direction, color) }
+    fn light(n: LightIndex, direction: Vec3, color: Color) { let _ = (n, direction, color) }
     fn model(t: Thing) {
         let _ = t
         state.with_mutex<CanvasState, ()>(|mut s: CanvasState| { s.things += 1 })

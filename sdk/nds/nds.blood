@@ -322,13 +322,14 @@ pub struct Thing {
     pub alpha: PolygonAlpha = 31
 }
 
+pub type LightIndex = u32 where self <= 3
 /// 3D on the bottom screen, behind its sprites and layers. Each new picture is drawn whole, after
 /// the camera: up to 2,048 triangles. With nothing drawn in a frame, the last picture stays.
 pub service Space {
     /// Look from `eye` to `target`, seeing `degrees` from top to bottom.
     fn camera(eye: Vec3, target: Vec3, degrees: f32);
-    /// Shine light `n` (0 to 3) in a direction; black turns it off. Light 0 starts on.
-    fn light(n: u32, direction: Vec3, color: Color);
+    /// Shine light `n` in a direction; black turns it off. Light 0 starts on.
+    fn light(n: LightIndex, direction: Vec3, color: Color);
     fn model(t: Thing);
     /// Plain triangles, three numbers per corner, within 127 units of the center.
     fn triangles(corners: [f32], color: Color, alpha: PolygonAlpha);

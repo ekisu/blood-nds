@@ -227,7 +227,7 @@ pub layer HardwareSpace: Space needs { Shim } {
     fn camera(eye: Vec3, target: Vec3, degrees: f32) {
         Shim.space_camera(eye.x, eye.y, eye.z, target.x, target.y, target.z, degrees)
     }
-    fn light(n: u32, direction: Vec3, color: Color) { Shim.space_light(n, direction.x, direction.y, direction.z, color.bits()) }
+    fn light(n: LightIndex, direction: Vec3, color: Color) { Shim.space_light(n, direction.x, direction.y, direction.z, color.bits()) }
     fn model(t: Thing) {
         let texture = match t.texture { .Some(p) => p.id, .None => NO_TEXTURE }
         let at: [f32; 7] = [t.at.x, t.at.y, t.at.z, t.turn.x, t.turn.y, t.turn.z, t.scale]
