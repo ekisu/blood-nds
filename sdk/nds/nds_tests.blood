@@ -25,6 +25,26 @@ test "the fake console shows sprites and text" {
     }
 }
 
+test "the bottom screen's sprites are counted, from 0 to 128" {
+    provide { Fake(Vec.new()) } {
+        let ship = Image { id: 1u32, w: 16i32, h: 16i32 }
+        let none: SpriteCount = FakeControl.sprite_count()
+        assert none == 0
+        Video.sprite(0u32, Sprite { image: ship, x: 0i32, y: 0i32, screen: .Top })
+        assert FakeControl.sprite_count() == 0
+        for slot in 0u32..SPRITES {
+            Video.draw(slot, ship, 0i32, 0i32)
+            let n: u64 = FakeControl.sprite_count()
+            assert n == slot.to_u64() + 1
+        }
+        Video.draw(0u32, ship, 9i32, 9i32)
+        assert FakeControl.sprite_count() == 128
+        Video.hide(127u32)
+        assert FakeControl.sprite_count() == 127
+    }
+    assert SpriteCount.check(128) is .Some(_) && SpriteCount.check(129) is .None && SpriteCount.check(18446744073709551615) is .None
+}
+
 test "a save survives and an oversized one is refused" {
     provide { Fake(Vec.new()) } {
         assert Save.read().is_empty()
