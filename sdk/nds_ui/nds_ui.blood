@@ -125,7 +125,7 @@ impl ui.engine.TextSystem for Faces {
 /// A box, or a line of text when `to` is past `from`: part of `Shell.text`.
 @derive(Copy)
 struct Shape {
-    x: i32, y: i32, w: i32, h: i32, clip: ui.Rect, radius: i32 = 0, color: nds.Color, alpha: u32
+    x: i32, y: i32, w: i32, h: i32, clip: ui.Rect, radius: i32 = 0, color: nds.Color, alpha: nds.SurfaceAlpha
     face: Option<u64> = Option.None, from: u64 = 0, to: u64 = 0
 }
 /// A color of the interface and the screen's color for it.
@@ -153,7 +153,11 @@ fn fine(v: f32) -> i32 {
 }
 fn near(n: i32) -> i32 { if n < 0i32 { 0i32 - ((128i32 - n) >> 8i32) } else { (n + 128i32) >> 8i32 } }
 const ONE: u32 = 0x3F800000
-fn cover(a: f32, b: f32) -> u32 { if a.to_bits() == ONE && b.to_bits() == ONE { 32u32 } else { (a * b * 32.0 + 0.5).to_u32() } }
+fn cover(a: f32, b: f32) -> nds.SurfaceAlpha {
+    if a.to_bits() == ONE && b.to_bits() == ONE { return 32 }
+    let n = (a * b * 32.0 + 0.5).to_u32()
+    if n > 32u32 { 32 } else { n }
+}
 
 /// Linear light to the 0 to 31 steps of the screen.
 fn five(v: f32) -> u32 {

@@ -136,7 +136,7 @@ pub fn main() -> u8 {
             let ok = got[i] == WANT[i]
             if ok { good += 1u32 }
             let line = "${got[i]} ${if ok { "ok" } else { "WRONG" }}"
-            nds.Text.print(3u32 + i.to_u32(), 1u32, line)
+            nds.Text.print(nds.TextRow(3u32 + i.to_u32()), 1u32, line)
             nds.Log.line(line)
         }
         nds.Text.print(1u32, 1u32, "passed $good of 4")
