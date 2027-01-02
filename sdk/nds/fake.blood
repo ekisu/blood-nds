@@ -27,8 +27,8 @@ pub service FakeControl {
     fn layer(screen: Screen, layer: u32) -> Option<Shown>;
     /// What a picture's `color` shows as on `screen`, after [[nds.Palette.replace]].
     fn color_on(screen: Screen, color: Color) -> Color;
-    /// The level of the ghosts on `screen`, 0 to 16, after [[nds.Video.ghost_alpha]].
-    fn ghost_on(screen: Screen) -> u32;
+    /// The level of the ghosts on `screen`, after [[nds.Video.ghost_alpha]].
+    fn ghost_on(screen: Screen) -> GhostLevel;
     /// The text of a row of the top screen, without trailing spaces.
     fn row(row: u32) -> str;
     fn row_on(screen: Screen, row: u32) -> str;
@@ -52,7 +52,7 @@ priv struct FakeState {
     layers: Vec<Option<Shown>>,
     tiles: Map<u64, u32>,
     swaps: Vec<Vec<(u32, u32)>>,
-    ghosts: [u32; 2],
+    ghosts: [GhostLevel; 2],
     tones: u64,
     played: Vec<Clip>,
     song: Option<Song>,
@@ -68,7 +68,7 @@ priv fn fake_state(move script: Vec<Input>) -> std.sync.Shared<std.sync.Mutex<Fa
     let layers: Vec<Option<Shown>> = Vec.new()
     for _ in 0u32..2u32 * LAYERS { layers.push(.None) }
     std.sync.Shared.new_mutex<FakeState>(FakeState {
-        script, frames: 0, slots, text: blank_text(), layers, tiles: Map.new(), swaps: [Vec.new(), Vec.new()], ghosts: [8u32; 2],
+        script, frames: 0, slots, text: blank_text(), layers, tiles: Map.new(), swaps: [Vec.new(), Vec.new()], ghosts: [8; 2],
         tones: 0, played: Vec.new(), song: .None, save: Vec.new(), log: Vec.new()
     })
 }
@@ -136,9 +136,9 @@ pub layer Fake(move script: Vec<Input>): Frame, Video, Layer, Palette, Text, Sou
     fn backdrop(color: Color) { let _ = color }
     fn backdrop_on(screen: Screen, color: Color) { let _ = (screen, color) }
     fn backdrop_rows(screen: Screen, colors: [u16]) { let _ = (screen, colors) }
-    fn fade(screen: Screen, level: i32) { let _ = (screen, level) }
-    fn ghost_alpha(screen: Screen, level: u32) {
-        state.with_mutex<FakeState, ()>(|mut s: FakeState| { s.ghosts[screen.id().to_u64()] = if level > 16u32 { 16u32 } else { level } })
+    fn fade(screen: Screen, level: FadeLevel) { let _ = (screen, level) }
+    fn ghost_alpha(screen: Screen, level: GhostLevel) {
+        state.with_mutex<FakeState, ()>(|mut s: FakeState| { s.ghosts[screen.id().to_u64()] = level })
     }
 
     fn show(screen: Screen, layer: u32, picture: Background) {
@@ -251,7 +251,7 @@ pub layer Fake(move script: Vec<Input>): Frame, Video, Layer, Palette, Text, Sou
             color
         })
     }
-    fn ghost_on(screen: Screen) -> u32 { state.with_mutex<FakeState, u32>(|mut s: FakeState| { s.ghosts[screen.id().to_u64()] }) }
+    fn ghost_on(screen: Screen) -> GhostLevel { state.with_mutex<FakeState, GhostLevel>(|mut s: FakeState| { s.ghosts[screen.id().to_u64()] }) }
     fn row(row: u32) -> str { state.with_mutex<FakeState, str>(|mut s: FakeState| { fake_row(s, .Top, row) }) }
     fn row_on(screen: Screen, row: u32) -> str { state.with_mutex<FakeState, str>(|mut s: FakeState| { fake_row(s, screen, row) }) }
     fn tones() -> u64 { state.with_mutex<FakeState, u64>(|mut s: FakeState| { s.tones }) }

@@ -167,8 +167,8 @@ pub layer HardwareVideo: Frame, Video, Text, Log needs { Shim } {
     fn backdrop(color: Color) { Shim.backdrop(0u32, color.bits()) }
     fn backdrop_on(screen: Screen, color: Color) { Shim.backdrop(screen.id(), color.bits()) }
     fn backdrop_rows(screen: Screen, colors: [u16]) { Shim.backdrop_rows(screen.id(), colors) }
-    fn fade(screen: Screen, level: i32) { Shim.fade(screen.id(), level) }
-    fn ghost_alpha(screen: Screen, level: u32) { Shim.ghost_alpha(screen.id(), level) }
+    fn fade(screen: Screen, level: FadeLevel) { Shim.fade(screen.id(), level) }
+    fn ghost_alpha(screen: Screen, level: GhostLevel) { Shim.ghost_alpha(screen.id(), level) }
     fn print(row: u32, col: u32, text: str) { Shim.print(1u32, row, col, std.bytes.of_str(text)) }
     fn print_on(screen: Screen, row: u32, col: u32, text: str) { Shim.print(screen.id(), row, col, std.bytes.of_str(text)) }
     fn clear() { Shim.clear(1u32) }

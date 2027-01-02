@@ -88,21 +88,33 @@ priv layer OldVideo: Video {
     fn backdrop(color: Color) { let _ = color }
     fn backdrop_on(screen: Screen, color: Color) { let _ = (screen, color) }
     fn backdrop_rows(screen: Screen, colors: [u16]) { let _ = (screen, colors) }
-    fn fade(screen: Screen, level: i32) { let _ = (screen, level) }
+    fn fade(screen: Screen, level: FadeLevel) { let _ = (screen, level) }
 }
 
-test "ghosts start half and half, and each screen has its own level up to 16" {
+test "ghosts start half and half, and each screen has its own level" {
     provide { Fake(Vec.new()) } {
         assert FakeControl.ghost_on(.Bottom) == 8u32 && FakeControl.ghost_on(.Top) == 8u32
-        for (level, shows) in [(0u32, 0u32), (1u32, 1u32), (16u32, 16u32), (17u32, 16u32), (4294967295u32, 16u32)] {
-            Video.ghost_alpha(.Bottom, level)
-            assert FakeControl.ghost_on(.Bottom) == shows && FakeControl.ghost_on(.Top) == 8u32
+        for n in 0u32..17u32 {
+            Video.ghost_alpha(.Bottom, GhostLevel(n))
+            assert FakeControl.ghost_on(.Bottom) == n && FakeControl.ghost_on(.Top) == 8u32
         }
-        Video.ghost_alpha(.Top, 3u32)
+        Video.ghost_alpha(.Top, 3)
         assert FakeControl.ghost_on(.Bottom) == 16u32 && FakeControl.ghost_on(.Top) == 3u32
     }
     provide { Fake(Vec.new()) } { assert FakeControl.ghost_on(.Bottom) == 8u32 && FakeControl.ghost_on(.Top) == 8u32 }
-    provide { OldVideo } { Video.ghost_alpha(.Top, 3u32) }
+    provide { OldVideo } { Video.ghost_alpha(.Top, 3) }
+}
+
+/// A number from elsewhere, which comparing makes a level.
+priv fn nearest(n: u32) -> GhostLevel { if n > 16u32 { 16 } else { n } }
+priv fn nearest_fade(n: i32) -> FadeLevel { if n < -16i32 { -16 } else if n > 16i32 { 16 } else { n } }
+
+test "levels hold their range and nothing else" {
+    for n in 0u32..17u32 { assert GhostLevel.check(n) is .Some(l) && l == n && nearest(n) == n }
+    for n in [17u32, 255u32, 4294967295u32] { assert GhostLevel.check(n) is .None && nearest(n) == 16u32 }
+    for n in -16i32..17i32 { assert FadeLevel.check(n) is .Some(l) && l == n && nearest_fade(n) == n }
+    for n in [-2147483648i32, -17i32] { assert FadeLevel.check(n) is .None && nearest_fade(n) == -16i32 }
+    for n in [17i32, 2147483647i32] { assert FadeLevel.check(n) is .None && nearest_fade(n) == 16i32 }
 }
 test "each screen has its own text" {
     provide { Fake(Vec.new()) } {

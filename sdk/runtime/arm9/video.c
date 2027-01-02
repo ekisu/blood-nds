@@ -219,7 +219,7 @@ void nds_sprite(u32 screen, u32 slot, u32 image, s32 x, s32 y, u32 flags, s32 de
 
 void nds_fade(u32 screen, s32 level) { setBrightness(screen == BOTTOM ? 1 : 2, level < -16 ? -16 : level > 16 ? 16 : level); }
 
-// How much of the ghosts shows, of 16. The sprites of 15-bit colors have theirs in nds_sprite instead.
+// How much of the ghosts shows, of 16; more counts as 16, as C does not have nds.GhostLevel. The sprites of 15-bit colors have theirs in nds_sprite instead.
 void nds_ghost_alpha(u32 screen, u32 level) {
     if (screen > 1) return;
     if (level > 16) level = 16;
