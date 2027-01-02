@@ -489,9 +489,14 @@ pub service Memory {
     fn give_back(move kept: Kept);
 }
 
-/// The console's date and time. `weekday` counts from Sunday, 0.
+/// Counts from Sunday, 0.
+pub type Weekday = u32 where self <= 6
+impl std.Eq for Weekday { fn eq(a: Weekday, b: Weekday) -> bool { a.to_u64() == b.to_u64() } }
+impl std.Show for Weekday { fn show(day: Weekday, mut s: str) { std.text.push_u64(mut s, day.to_u64()) } }
+
+/// The console's date and time.
 @derive(Copy, Eq)
-pub struct Time { pub year: u32, pub month: u32, pub day: u32, pub hour: u32, pub minute: u32, pub second: u32, pub weekday: u32 }
+pub struct Time { pub year: u32, pub month: u32, pub day: u32, pub hour: u32, pub minute: u32, pub second: u32, pub weekday: Weekday }
 
 pub service Clock {
     fn now() -> Time;
