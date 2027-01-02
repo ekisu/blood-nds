@@ -12,14 +12,14 @@ pub service System {
     fn ticks() -> u32;
 }
 
-/// Any combination of the ten buttons wired to the ARM7 keypad.
+/// The ARM7 keypad leaves out X and Y.
 pub type KeyMask = u32 where self <= 1023
 
 priv fn keypad_bits(raw: u32) -> KeyMask { KeyMask(raw & 1023u32) }
 
 pub service Input {
     fn init();
-    /// The ten keypad bits, set when pressed.
+    /// A set bit means the button is down.
     fn keys() -> KeyMask;
 }
 
