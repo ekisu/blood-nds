@@ -389,7 +389,7 @@ pub layer HardwareMachine: Clock, Machine needs { Shim } {
     }
     fn micros() -> u64 { Shim.micros() }
     fn is_dsi() -> bool { Shim.is_dsi() != 0u32 }
-    fn battery() -> u32 { Shim.battery() & 15u32 }
+    fn battery() -> BatteryLevel { Shim.battery() % 16u32 }
     fn stack_used() -> u32 { Shim.stack_used() }
     fn fast(on: bool) { Shim.fast(bit(on, 1u32)) }
     fn user() -> str {

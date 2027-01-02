@@ -480,11 +480,15 @@ pub service Clock {
     fn micros() -> u64;
 }
 
+/// How full the battery is: 15 is full and 0 empty.
+pub type BatteryLevel = u32 where self <= 15
+impl std.Eq for BatteryLevel { fn eq(a: BatteryLevel, b: BatteryLevel) -> bool { a.to_u64() == b.to_u64() } }
+impl std.Show for BatteryLevel { fn show(level: BatteryLevel, mut s: str) { std.text.push_u64(mut s, level.to_u64()) } }
+
 pub service Machine {
     /// Whether this is a DSi (or 3DS) in DSi mode.
     fn is_dsi() -> bool;
-    /// 0 to 15.
-    fn battery() -> u32;
+    fn battery() -> BatteryLevel;
     /// The most bytes of stack the program has used so far. The first 11 KB are fast memory, past
     /// 27 KB the game stops with "stack overflow". It counts them, so ask once in a while and
     /// not in every frame. 0 with nds.Fake.

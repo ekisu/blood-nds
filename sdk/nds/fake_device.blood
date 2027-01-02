@@ -398,7 +398,7 @@ pub layer FakeMachine: Clock, Machine, FakeMachineControl {
     fn now() -> Time { state.with_mutex<MachineState, Time>(|mut s: MachineState| { s.time }) }
     fn micros() -> u64 { state.with_mutex<MachineState, u64>(|mut s: MachineState| { s.micros }) }
     fn is_dsi() -> bool { state.with_mutex<MachineState, bool>(|mut s: MachineState| { s.dsi }) }
-    fn battery() -> u32 { 15u32 }
+    fn battery() -> BatteryLevel { 15 }
     fn stack_used() -> u32 { 0u32 }
     fn fast(on: bool) { let _ = on }
     fn user() -> str { "Player" }

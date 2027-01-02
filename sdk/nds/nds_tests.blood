@@ -358,6 +358,15 @@ test "the fake microphone and clock" {
     }
 }
 
+test "the battery goes from empty to full" {
+    for n in 0u32..16u32 { assert BatteryLevel.check(n) is .Some(level) && level == n && "$level" == "$n" }
+    for n in [16u32, 256u32 + 15u32, 4294967295u32] { assert BatteryLevel.check(n) is .None }
+    provide { FakeDevice } {
+        let before: Option<BatteryLevel> = .Some(15)
+        assert Machine.battery() == 15u32 && before == .Some(Machine.battery()) && "${Machine.battery()}" == "15"
+    }
+}
+
 test "both fakes work together" {
     provide { Fake([Input { held: 1u32 }]) } {
         provide { FakeDevice } {
