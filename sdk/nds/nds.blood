@@ -333,10 +333,13 @@ pub struct Play {
     /// 0 to 255.
     pub volume: u32 = 255u32
     /// 0 is left and 255 right.
-    pub pan: u32 = 128u32
+    pub pan: Pan = 128u32
     /// 1024 is as recorded, 2048 an octave up.
     pub rate: u32 = 1024u32
 }
+
+/// Where an effect plays, from 0 (left) to 255 (right). Use `Pan.check(n)` for a variable.
+pub type Pan = u32 where self <= 255
 
 /// Recorded effects and music.
 pub service Audio {
