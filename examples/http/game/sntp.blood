@@ -70,7 +70,8 @@ priv fn sntp_response(data: [u8], nonce: u64, start: u64, arrival: u64)
     // value is under one second; check the upper bound again before casting.
     let utc = sent + (elapsed - processing) / 2u64
     if utc >= END_UTC * 1_000_000_000u64 { fail .OutOfRange }
-    .Some(nds.UtcSample { utc: std.time.Timestamp { ns: utc.to_i64() }, at_ns: arrival })
+    let at = std.time.Instant { ns: arrival }
+    .Some(nds.UtcSample { utc: std.time.Timestamp { ns: utc.to_i64() }, at })
 }
 
 priv fn sntp_exchange(server: std.sys.Ipv4Addr, nonce: u64) -> nds.UtcSample
