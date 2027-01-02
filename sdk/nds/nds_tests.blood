@@ -511,6 +511,18 @@ test "a Wi-Fi link keeps the units of each radio and tells unknown from zero" {
     })
 }
 
+test "a Wi-Fi channel is one from 1 to 14, or unknown" {
+    for n in 0u32..257u32 {
+        let out: [u32; 7] = [n, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32]
+        for radio in [1u32, 2u32] {
+            let .Some(link) = wifi_link(radio, out) else { assert false; return }
+            if n >= 1u32 && n <= 14u32 { assert link.channel is .Some(c) && c == n && "$c" == "$n" && link.channel == WifiChannel.check(n) }
+            else { assert link.channel is .None }
+        }
+    }
+    assert WifiChannel.check(4294967295u32) is .None
+}
+
 test "the fake Wi-Fi link follows the connection and what the test sets" {
     provide { FakeDevice } {
         assert Wifi.link() is .None

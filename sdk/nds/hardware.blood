@@ -434,7 +434,8 @@ priv fn wifi_ipv4(pair: u64) -> Option<WifiIpv4> {
     .Some(WifiIpv4 { address, mask })
 }
 
-// What nds_net_link in net.c writes. Zero is an unknown channel or signal.
+// What nds_net_link in net.c writes. Zero is an unknown signal. The channel comes from a beacon, so it is
+// unknown when it is not one, such as zero.
 // Known signals come as value + 65536, since those of a DSi are negative.
 priv fn wifi_link(radio: u32, out: [u32]) -> Option<WifiLink> {
     if radio == 0u32 { return .None }
@@ -443,7 +444,7 @@ priv fn wifi_link(radio: u32, out: [u32]) -> Option<WifiLink> {
         else if dsi { .Some(.Dbm(out[1].to_i32() - 65536i32)) }
         else { .Some(.Raw(out[1] - 65536u32)) }
     .Some(WifiLink {
-        channel: if out[0] == 0u32 { .None } else { .Some(out[0]) },
+        channel: WifiChannel.check(out[0]),
         signal,
         rx_packets: out[2], rx_dropped: out[3], tx_packets: out[4], tx_dropped: out[5],
         disconnects: if dsi { .Some(out[6]) } else { .None },
