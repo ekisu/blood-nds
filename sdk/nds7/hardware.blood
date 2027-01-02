@@ -28,7 +28,7 @@ priv layer HardwareSystem: System needs { Shim } {
 
 priv layer HardwareInput: Input needs { Shim } {
     fn init() { Shim.input_init() }
-    fn keys() -> u32 { Shim.keys() }
+    fn keys() -> KeyMask { keypad_bits(Shim.keys()) }
 }
 priv layer HardwareWifi: Wifi needs { Shim } { fn init() { Shim.wifi_init() } }
 priv layer HardwareSound: Sound needs { Shim } { fn init() { Shim.sound_init() } }

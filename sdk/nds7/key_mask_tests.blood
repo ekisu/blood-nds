@@ -1,0 +1,10 @@
+namespace nds7
+
+test "the fake ignores bits outside the ARM7 keypad" {
+    provide { Fake } {
+        FakeControl.set_keys(0xffffffffu32)
+        assert Input.keys() == 0x3ffu32
+        FakeControl.set_keys(0x400u32)
+        assert Input.keys() == 0u32
+    }
+}

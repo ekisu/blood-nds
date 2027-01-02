@@ -11,7 +11,8 @@ pub fn main() -> u8 {
         for i in 0..60u64 {
             if !nds7.System.running() { return 0u8 }
             nds7.System.frame()
-            keys[i] = nds7.Input.keys()
+            let sample: u32 = nds7.Input.keys()
+            keys[i] = sample
         }
         for sample in keys {
             if sample > 1023u32 { return 1u8 }

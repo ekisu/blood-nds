@@ -8,6 +8,7 @@ pub enum Driver { System, Input, Wifi, Sound, Music, Camera }
 pub service FakeControl {
     fn installed(driver: Driver) -> bool;
     fn is_ready() -> bool;
+    /// Keep the ten keypad bits and ignore the rest.
     fn set_keys(mask: u32);
     fn set_ticks(value: u32);
     fn frames() -> u32;
@@ -19,14 +20,14 @@ pub service FakeControl {
 
 priv service Devices {
     fn install(driver: Driver);
-    fn keypad() -> u32;
+    fn keypad() -> KeyMask;
 }
 
 priv struct State {
     drivers: Vec<Driver>,
     ready: bool = false,
     running: bool = true,
-    keys: u32 = 0u32,
+    keys: KeyMask = 0u32,
     ticks: u32 = 0u32,
     frames: u32 = 0u32,
     busy: bool = false,
@@ -52,7 +53,7 @@ priv layer FakeSystem: System, Timer, Devices, FakeControl {
     fn frame() { state.with_mutex<State, ()>(|mut s: State| { s.frames += 1u32 }) }
     fn ticks() -> u32 { state.with_mutex<State, u32>(|mut s: State| { s.ticks }) }
     fn install(driver: Driver) { state.with_mutex<State, ()>(|mut s: State| { install_driver(mut s, driver) }) }
-    fn keypad() -> u32 { state.with_mutex<State, u32>(|mut s: State| { s.keys }) }
+    fn keypad() -> KeyMask { state.with_mutex<State, KeyMask>(|mut s: State| { s.keys }) }
 
     fn start(hz: u32) -> bool {
         state.with_mutex<State, bool>(|mut s: State| {
@@ -72,7 +73,7 @@ priv layer FakeSystem: System, Timer, Devices, FakeControl {
 
     fn installed(driver: Driver) -> bool { state.with_mutex<State, bool>(|mut s: State| { s.drivers.contains(driver) }) }
     fn is_ready() -> bool { state.with_mutex<State, bool>(|mut s: State| { s.ready }) }
-    fn set_keys(mask: u32) { state.with_mutex<State, ()>(|mut s: State| { s.keys = mask & 1023u32 }) }
+    fn set_keys(mask: u32) { state.with_mutex<State, ()>(|mut s: State| { s.keys = keypad_bits(mask) }) }
     fn set_ticks(value: u32) { state.with_mutex<State, ()>(|mut s: State| { s.ticks = value }) }
     fn frames() -> u32 { state.with_mutex<State, u32>(|mut s: State| { s.frames }) }
     fn request_stop() { state.with_mutex<State, ()>(|mut s: State| { s.running = false }) }
@@ -84,7 +85,7 @@ priv layer FakeSystem: System, Timer, Devices, FakeControl {
 
 priv layer FakeInput: Input needs { Devices } {
     fn init() { Devices.install(.Input) }
-    fn keys() -> u32 { Devices.keypad() }
+    fn keys() -> KeyMask { Devices.keypad() }
 }
 priv layer FakeWifi: Wifi needs { Devices } { fn init() { Devices.install(.Wifi) } }
 priv layer FakeSound: Sound needs { Devices } { fn init() { Devices.install(.Sound) } }
