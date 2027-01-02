@@ -237,7 +237,7 @@ pub layer HardwareSpace: Space needs { Shim } {
 }
 
 pub layer HardwareSound: Sound, Audio needs { Shim } {
-    fn tone(hz: u32, ms: u32) { Shim.tone(hz, ms) }
+    fn tone(hz: ToneHz, ms: u32) { Shim.tone(hz, ms) }
     fn play(clip: Clip, how: Play) -> u32 { Shim.sound(clip.id, how.volume, how.pan, how.rate) }
     fn stop(handle: u32) { Shim.sound_stop(handle) }
     fn music(song: Song, repeat: bool) { Shim.music(song.id, bit(repeat, 1u32)) }

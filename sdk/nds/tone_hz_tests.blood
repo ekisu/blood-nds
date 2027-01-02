@@ -1,0 +1,11 @@
+namespace nds
+
+test "a tone takes zero through 8191 Hz" {
+    provide { Fake(Vec.new()) } {
+        for n in [0u32, 8191u32] {
+            if ToneHz.check(n) is .Some(hz) { Sound.tone(hz, 10u32) }
+        }
+        assert FakeControl.tones() == 2
+        for n in [8192u32, 4294967295u32] { assert ToneHz.check(n) is .None }
+    }
+}
