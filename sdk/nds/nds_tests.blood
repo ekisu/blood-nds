@@ -499,6 +499,13 @@ test "files travel between connections and the card" {
     }
 }
 
+test "accepting at port 0 takes a connection at any port" {
+    provide { FakeDevice } {
+        assert Wifi.connect(1u32) && FakeTransferControl.listen(1) && FakeTransferControl.listen(65535)
+        assert FakeTransferControl.knock(65535) && no_knock(1u32) && !no_knock(0u32) && no_knock(0u32)
+    }
+}
+
 test "a full fake card keeps what fits" {
     provide { FakeDevice } {
         assert Files.write("/a", b"12345")

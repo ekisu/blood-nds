@@ -642,6 +642,8 @@ pub service Wifi {
     fn link() -> Option<WifiLink>;
 }
 
+pub type TcpPort = u32 where self >= 1 && self <= 65535
+
 /// A plain TCP stream owned by [[nds.Transfer]]. Close it or detach it on
 /// the same console.
 pub linear struct TransferConnection { priv id: u32 }
@@ -665,7 +667,7 @@ pub service Transfer {
     fn detach_socket(move connection: TransferConnection) -> Result<std.os.Fd, TransferConnection>;
     /// Resolve an IPv4 host and connect in the background. The timeout starts
     /// after DNS lookup. Wait for `Done` before starting a file or detaching.
-    fn open_soon(host: str, port: u32, seconds: u32) -> Option<TransferConnection>;
+    fn open_soon(host: str, port: TcpPort, seconds: u32) -> Option<TransferConnection>;
     /// Send a file from byte `start` on. Leave the file alone while the job is moving.
     fn send_file(connection: TransferConnection, path: str, start: u32) -> bool;
     /// Write incoming bytes until the peer closes. Closing the connection stops
