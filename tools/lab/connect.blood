@@ -67,8 +67,8 @@ priv fn discover() -> Vec<str> needs { std.sys.Net, std.sys.Poll, std.sys.Clock,
     let q = std.sys.Poll.open() ?? return []
     defer close_queue(mut q)
     let waiting: Vec<std.os.Fd> = Vec.new_linear()
-    let addresses: Vec<u32> = []
-    let live: Vec<u32> = []
+    let addresses: Vec<std.sys.Ipv4Addr> = []
+    let live: Vec<std.sys.Ipv4Addr> = []
     for n in 1..255 {
         let ip = std.sys.Ipv4Addr.from_bits(network | n.to_u32())
         let start = std.sys.Net.connect_start(.V4 { ip, port: PORT }) ?? continue
@@ -81,7 +81,7 @@ priv fn discover() -> Vec<str> needs { std.sys.Net, std.sys.Poll, std.sys.Clock,
             std.sys.Net.close_quiet(move socket)
             continue
         }
-        addresses.push(ip.bits())
+        addresses.push(ip)
         waiting.push_linear(move socket)
     }
     let start = std.time.Timer.start()
@@ -103,8 +103,8 @@ priv fn discover() -> Vec<str> needs { std.sys.Net, std.sys.Poll, std.sys.Clock,
     }
     for socket in move waiting { std.sys.Net.close_quiet(move socket) }
     let found: Vec<str> = []
-    for bits in live {
-        let host = std.sys.Ipv4Addr.from_bits(bits).text()
+    for ip in live {
+        let host = ip.text()
         match move dial(host) {
             .Some(lab) => { Connection.close(move lab); found.push(host.clone()) },
             .None => (),
