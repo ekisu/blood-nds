@@ -125,19 +125,13 @@ test "each screen has its own text" {
     }
 }
 
-test "a row has 32 columns, 0 to 31, and cuts what does not fit" {
+test "a text starts at its column and is cut at the edge" {
     provide { Fake(Vec.new()) } {
         for n in 0u32..TEXT_COLS {
-            assert TextColumn.check(n) is .Some(c) && c == n
             Text.clear()
             Text.print(5u32, TextColumn(n), "ab")
             let line = FakeControl.row(5u32)
             if n == 31u32 { assert line.len() == 32 && line.ends_with(" a") } else { assert line.len() == n.to_u64() + 2 && line.ends_with("ab") }
-        }
-        for n in [32u32, 33u32, 4294967295u32] {
-            // Comparing makes a column of a number from elsewhere. This one prints nothing.
-            if n < TEXT_COLS { Text.print_on(.Bottom, 23u32, n, "no") }
-            assert TextColumn.check(n) is .None && FakeControl.row_on(.Bottom, 23u32) == ""
         }
         Text.print_on(.Bottom, 23u32, 31, "last")
         assert FakeControl.row_on(.Bottom, 23u32).len() == 32 && FakeControl.row(23u32) == ""

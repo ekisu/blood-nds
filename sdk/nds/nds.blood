@@ -215,11 +215,11 @@ pub service Palette {
     /// The first of two equal colors in `from` counts, and what is over in the longer list does not.
     fn replace(screen: Screen, from: [u16], to: [u16]);
 }
-/// Where a text starts in its row, from 0 at the left to 31. Made like [[nds.GhostLevel]].
+/// Where a text starts, counted from the left of the screen.
 pub type TextColumn = u32 where self < TEXT_COLS
 /// ASCII text, 32 columns by 24 rows on each screen, in front of the rest.
 pub service Text {
-    /// Print on the top screen from column `col` on; what does not fit in the row is cut.
+    /// Print on the top screen; what does not fit in the row is cut.
     fn print(row: u32, col: TextColumn, text: str);
     /// Print on `screen`. The bottom screen has no text while [[nds.Space]] is in use.
     fn print_on(screen: Screen, row: u32, col: TextColumn, text: str);
