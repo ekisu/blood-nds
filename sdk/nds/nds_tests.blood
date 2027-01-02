@@ -545,6 +545,13 @@ test "a Wi-Fi link keeps the units of each radio and tells unknown from zero" {
     })
 }
 
+test "a beacon's number that is not a Wi-Fi channel is unknown" {
+    for (n, known) in [(0u32, false), (1u32, true), (14u32, true), (15u32, false), (200u32, false)] {
+        let .Some(link) = wifi_link(1u32, [n, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32]) else { assert false; return }
+        if known { assert link.channel is .Some(c) && c == n } else { assert link.channel is .None }
+    }
+}
+
 test "the fake Wi-Fi link follows the connection and what the test sets" {
     provide { FakeDevice } {
         assert Wifi.link() is .None
