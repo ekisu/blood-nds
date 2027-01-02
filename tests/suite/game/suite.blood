@@ -433,7 +433,7 @@ priv fn stack() needs { nds.Machine, nds.Log, Tally } {
 @inline(never)
 priv fn storage() needs { nds.Game, nds.Device, Tally } {
     let t = nds.Clock.now()
-    nds.Log.line("time ${t.year}-${t.month}-${t.day} ${t.hour}:${t.minute} weekday ${t.weekday}")
+    nds.Log.line("time ${t.year}-${t.month}-${t.day} ${t.hour}:${t.minute} weekday ${std.time.weekday_short(t.weekday)}")
     check("date", t.year >= 2000u32 && t.month >= 1u32 && t.month <= 12u32 && t.day >= 1u32 && t.day <= 31u32)
     nds.Log.line("dsi ${nds.Machine.is_dsi()} battery ${nds.Machine.battery()}")
     check("file in the ROM", (nds.Files.read("nitro:/words/hello.txt") ?? Vec.new()) == b"from the ROM\n".to_vec())

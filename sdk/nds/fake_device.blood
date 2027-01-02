@@ -161,7 +161,7 @@ priv struct FilesState { files: Map<str, Vec<u8>>, folders: Vec<str>, dates: Map
 priv const OPEN_FILES: u64 = 8
 priv fn open_path(s: FilesState, file: Opened) -> str { s.open[file.id.to_u64() - 1].clone() }
 
-priv fn fake_date(n: u32) -> Time { Time { year: 2004u32, month: 11u32, day: 21u32, hour: (12u32 + n / 3600u32) % 24u32, minute: n / 60u32 % 60u32, second: n % 60u32, weekday: 0u32 } }
+priv fn fake_date(n: u32) -> Time { Time { year: 2004u32, month: 11u32, day: 21u32, hour: (12u32 + n / 3600u32) % 24u32, minute: n / 60u32 % 60u32, second: n % 60u32, weekday: .Sun } }
 // Add to a file what the card has room for. Whether that was all.
 priv fn fake_add(mut s: FilesState, path: str, data: [u8]) -> bool {
     let all: Vec<u8> = s.files.get_cloned(path) ?? Vec.new()
@@ -395,7 +395,7 @@ priv struct MachineState { time: Time, micros: u64, dsi: bool }
 
 pub layer FakeMachine: Clock, Machine, FakeMachineControl {
     let state: std.sync.Shared<std.sync.Mutex<MachineState>> = std.sync.Shared.new_mutex<MachineState>(MachineState {
-        time: Time { year: 2004u32, month: 11u32, day: 21u32, hour: 12u32, minute: 0u32, second: 0u32, weekday: 0u32 }, micros: 0, dsi: false
+        time: fake_date(0u32), micros: 0, dsi: false
     })
     fn now() -> Time { state.with_mutex<MachineState, Time>(|mut s: MachineState| { s.time }) }
     fn micros() -> u64 { state.with_mutex<MachineState, u64>(|mut s: MachineState| { s.micros }) }

@@ -281,9 +281,9 @@ test "fake files come and go" {
         assert Files.size("/a/b.txt") == .Some(6) && Files.read_part("/a/b.txt", 2u32, 9u32) == b"etwo".to_vec()
         // Every change is a second after the one before
         let first = Files.about("/a/b.txt")
-        assert Files.list("/a") == [Entry { name: "b.txt", folder: false, size: 6u32, changed: .Some(Time { year: 2004u32, month: 11u32, day: 21u32, hour: 12u32, minute: 0u32, second: 2u32, weekday: 0u32 }) }]
+        assert Files.list("/a") == [Entry { name: "b.txt", folder: false, size: 6u32, changed: .Some(Time { year: 2004u32, month: 11u32, day: 21u32, hour: 12u32, minute: 0u32, second: 2u32, weekday: .Sun }) }]
         assert Files.write("/a/b.txt", b"onetwo") && Files.about("/a/b.txt") != first
-        let day = Time { year: 2026u32, month: 12u32, day: 24u32, hour: 9u32, minute: 30u32, second: 8u32, weekday: 4u32 }
+        let day = Time { year: 2026u32, month: 12u32, day: 24u32, hour: 9u32, minute: 30u32, second: 8u32, weekday: .Thu }
         assert Files.set_changed("/a/b.txt", day) && Files.about("/a/b.txt") == .Some(Entry { name: "b.txt", folder: false, size: 6u32, changed: .Some(day) })
         assert Files.about("/a") == .Some(Entry { name: "a", folder: true }) && Files.about("/none") is .None
         assert Files.make_folder("/c") && Files.rename("/a/b.txt", "/c/d.txt") && !Files.rename("/a/b.txt", "/e") && !Files.remove("/c")
