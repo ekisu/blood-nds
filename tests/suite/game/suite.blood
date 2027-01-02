@@ -3,7 +3,7 @@
 /// emulator lacks: DSi mode, Wi-Fi, the microphone and the cameras.
 namespace suite
 
-priv fn rgb(r: u32, g: u32, b: u32) -> nds.Color { nds.Color { r, g, b } }
+priv fn rgb(r: u32, g: u32, b: u32) -> nds.Color { nds.Color { r: r % 32u32, g: g % 32u32, b: b % 32u32 } }
 
 /// Counts what failed.
 priv service Tally { fn miss(); fn missed() -> u32; }

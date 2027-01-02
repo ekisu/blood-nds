@@ -39,7 +39,7 @@ pub layer EmulatedPlayer: nds.Console.EmulatedControl needs { Shim, EmulatedPowe
     }
     fn pixel(screen: Screen, x: u32, y: u32) -> Color {
         let c = Shim.emu_pixel(screen.id(), x, y)
-        Color { r: c & 31u32, g: (c >> 5u32) & 31u32, b: (c >> 10u32) & 31u32 }
+        Color { r: c % 32u32, g: (c >> 5u32) % 32u32, b: (c >> 10u32) % 32u32 }
     }
 }
 

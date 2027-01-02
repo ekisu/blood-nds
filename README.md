@@ -44,6 +44,12 @@ To move a game to a newer blood-nds, run `nix flake update blood-nds`. When upgr
 
 - Your own layer for `nds.Video`: write `fn fade(screen: nds.Screen, level: nds.FadeLevel)` instead of `level: i32`. What it does with `level` can stay, as it is still an `i32`.
 
+The channels of a `nds.Color` are now `nds.ColorChannel`, a `u32` from 0 to 31. Colors written with numbers in range stay as they are. Where a variable goes in, keep its low 5 bits, as before, with `%`: the compiler does not see what `& 31u32` leaves.
+
+```blood
+fn rgb(r: u32, g: u32, b: u32) -> nds.Color { nds.Color { r: r % 32u32, g: g % 32u32, b: b % 32u32 } }
+```
+
 A function asks for the parts of the console it uses, and `main` provides the real ones:
 
 ```blood
