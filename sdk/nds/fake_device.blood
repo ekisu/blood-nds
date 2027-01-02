@@ -147,7 +147,7 @@ pub layer FakeCanvas: Canvas, Space, FakeScreen {
         let _ = t
         state.with_mutex<CanvasState, ()>(|mut s: CanvasState| { s.things += 1 })
     }
-    fn triangles(corners: [f32], color: Color, alpha: u32) { let _ = (corners, color, alpha) }
+    fn triangles(corners: [f32], color: Color, alpha: PolygonAlpha) { let _ = (corners, color, alpha) }
     fn pixel(x: i32, y: i32) -> Option<Rgb15> { state.with_mutex<CanvasState, Option<Rgb15>>(|mut s: CanvasState| { canvas_pixel(s, .Bottom, x, y) }) }
     fn pixel_on(screen: Screen, x: i32, y: i32) -> Option<Rgb15> { state.with_mutex<CanvasState, Option<Rgb15>>(|mut s: CanvasState| { canvas_pixel(s, screen, x, y) }) }
     fn things() -> u64 { state.with_mutex<CanvasState, u64>(|mut s: CanvasState| { s.things }) }
@@ -416,7 +416,7 @@ pub service FakeStreamControl {
 /// Plays at once, so there is always room.
 pub layer FakeStream: Stream, FakeStreamControl {
     let state: std.sync.Shared<std.sync.Mutex<Vec<i16>>> = std.sync.Shared.new_mutex<Vec<i16>>(Vec.new())
-    fn begin(rate: u32) { let _ = rate }
+    fn begin(rate: StreamRate) { let _ = rate }
     fn room() -> u32 { 16384u32 }
     fn feed(samples: [i16]) -> u32 {
         state.with_mutex<Vec<i16>, ()>(|mut s: Vec<i16>| { for v in samples { s.push(v) } })
@@ -430,7 +430,7 @@ priv struct MicState { on: bool, heard: Vec<i16>, level: u32 }
 
 pub layer FakeMic: Mic, FakeMicControl {
     let state: std.sync.Shared<std.sync.Mutex<MicState>> = std.sync.Shared.new_mutex<MicState>(MicState { on: false, heard: Vec.new(), level: 0u32 })
-    fn start(rate: u32) -> bool {
+    fn start(rate: MicRate) -> bool {
         let _ = rate
         state.with_mutex<MicState, ()>(|mut s: MicState| { s.on = true })
         true
@@ -823,15 +823,15 @@ pub layer FakeSurface: Surface, FakeSurfaceControl {
         state.with_mutex<SurfaceState, ()>(|mut s: SurfaceState| { s.boxes.clear(); s.texts.clear(); s.seen_boxes.clear(); s.seen_texts.clear() })
     }
     fn clip(x: i32, y: i32, w: i32, h: i32) { let _ = (x, y, w, h) }
-    fn box(x: i32, y: i32, w: i32, h: i32, radius: i32, color: Color, alpha: u32) {
+    fn box(x: i32, y: i32, w: i32, h: i32, radius: i32, color: Color, alpha: SurfaceAlpha) {
         let _ = radius
         if alpha > 0u32 { state.with_mutex<SurfaceState, ()>(|mut s: SurfaceState| { s.boxes.push(FakeBox { x, y, w, h, color }) }) }
     }
-    fn text(x: i32, y: i32, color: Color, alpha: u32, text: str) {
+    fn text(x: i32, y: i32, color: Color, alpha: SurfaceAlpha, text: str) {
         let _ = (x, y, color)
         if alpha > 0u32 { state.with_mutex<SurfaceState, ()>(|mut s: SurfaceState| { s.texts.push(text.clone()) }) }
     }
-    fn words(font: Font, x: i32, y: i32, color: Color, alpha: u32, text: str) {
+    fn words(font: Font, x: i32, y: i32, color: Color, alpha: SurfaceAlpha, text: str) {
         let _ = (font.id, x, y, color)
         if alpha > 0u32 { state.with_mutex<SurfaceState, ()>(|mut s: SurfaceState| { s.texts.push(text.clone()) }) }
     }

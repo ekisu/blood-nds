@@ -1,0 +1,7 @@
+namespace nds
+
+test "solid pixels always have the high bit set" {
+    let black: SolidPixel = Color { r: 0u32, g: 0u32, b: 0u32 }.solid()
+    let white: SolidPixel = Color { r: 31u32, g: 31u32, b: 31u32 }.solid()
+    assert black == 32768u16 && white == 65535u16
+}
