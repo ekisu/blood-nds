@@ -79,6 +79,31 @@ test "replaced colors are per screen, start from the picture's own and can be ta
         assert FakeControl.color_on(.Bottom, green) == green
     }
 }
+/// A game's own console, from before [[nds.Video.ghost_alpha]].
+priv layer OldVideo: Video {
+    fn draw(slot: u32, image: Image, x: i32, y: i32) { let _ = (slot, image, x, y) }
+    fn sprite(slot: u32, s: Sprite) { let _ = (slot, s) }
+    fn hide(slot: u32) { let _ = slot }
+    fn hide_on(screen: Screen, slot: u32) { let _ = (screen, slot) }
+    fn backdrop(color: Color) { let _ = color }
+    fn backdrop_on(screen: Screen, color: Color) { let _ = (screen, color) }
+    fn backdrop_rows(screen: Screen, colors: [u16]) { let _ = (screen, colors) }
+    fn fade(screen: Screen, level: i32) { let _ = (screen, level) }
+}
+
+test "ghosts start half and half, and each screen has its own level up to 16" {
+    provide { Fake(Vec.new()) } {
+        assert FakeControl.ghost_on(.Bottom) == 8u32 && FakeControl.ghost_on(.Top) == 8u32
+        for (level, shows) in [(0u32, 0u32), (1u32, 1u32), (16u32, 16u32), (17u32, 16u32), (4294967295u32, 16u32)] {
+            Video.ghost_alpha(.Bottom, level)
+            assert FakeControl.ghost_on(.Bottom) == shows && FakeControl.ghost_on(.Top) == 8u32
+        }
+        Video.ghost_alpha(.Top, 3u32)
+        assert FakeControl.ghost_on(.Bottom) == 16u32 && FakeControl.ghost_on(.Top) == 3u32
+    }
+    provide { Fake(Vec.new()) } { assert FakeControl.ghost_on(.Bottom) == 8u32 && FakeControl.ghost_on(.Top) == 8u32 }
+    provide { OldVideo } { Video.ghost_alpha(.Top, 3u32) }
+}
 test "each screen has its own text" {
     provide { Fake(Vec.new()) } {
         Text.print(2u32, 0u32, "up")

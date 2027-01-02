@@ -65,7 +65,7 @@ test "right moves the hero" {
 | Service | What it does |
 | --- | --- |
 | `nds.Frame` | Wait for the next frame, read keys and stylus |
-| `nds.Video` | 128 sprites per screen: turn, scale, flip, half see-through; background color, one for all or each row, and fades |
+| `nds.Video` | 128 sprites per screen: turn, scale, flip, see-through at a level of your choice; background color, one for all or each row, and fades |
 | `nds.Layer` | Three scrolling tile layers per screen, of any size, with tiles you can change. They bend row by row, and the back one can turn and scale |
 | `nds.Palette` | Show other colors in place of those of the sprites and layers, without drawing them again |
 | `nds.Text` | 32x24 text on each screen |
@@ -121,6 +121,21 @@ nds.Palette.replace(.Bottom, [], [])          // the pictures' own colors again
 ```
 
 A list counts for every layer and every sprite of up to 15 colors on that screen. To change one picture alone, give it a shade that no other has. Sprites with more colors, the backdrop, text, the canvas and 3D keep theirs.
+
+### How much of a ghost shows
+
+A sprite with `ghost: true` is see-through, half and half with what is behind it. `nds.Video.ghost_alpha` changes that for a screen, from 0, nothing, to 16, solid. A halo that comes in little by little:
+
+```blood
+nds.Video.sprite(1u32, nds.Sprite { image: assets.HALO, x: 96i32, y: 64i32, ghost: true })
+for level in 0u32..17u32 {
+    let _ = nds.Frame.next()
+    nds.Video.ghost_alpha(.Bottom, level)     // the halo gets level / 16, and what is behind it the rest
+}
+```
+
+The level is one for all the ghosts of a screen, and changes at once: set it right after `nds.Frame.next`. Ghosts with more than 15 colors stay half and half. Sprites do not mix with each other, only with layers, the canvas, 3D and the backdrop.
+
 ### Pictures loaded while the game runs
 
 A game with more art than fits in memory, or made of files from elsewhere, keeps pictures in lists of 16-bit pixels: a `nds.Color.solid` for each point, and 0 for a hole. With tiles of 16x16, one after another in a file:

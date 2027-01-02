@@ -134,7 +134,7 @@ pub struct Sprite {
     pub angle: i32 = 0i32
     /// 256 is the real size, 128 half and 512 double. Bigger than double is cut.
     pub scale: u32 = 256u32
-    /// Half see-through.
+    /// See-through: half, or as much as [[nds.Video.ghost_alpha]] says.
     pub ghost: bool = false
     /// How many of the front tile layers cover the sprite, 0 to 2.
     pub behind: u32 = 0u32
@@ -160,6 +160,18 @@ pub service Video {
     fn backdrop_rows(screen: Screen, colors: [u16]);
     /// Darken `screen` down to -16 (black) or brighten it up to 16 (white); 0 is normal.
     fn fade(screen: Screen, level: i32);
+    /// How much of the [[nds.Sprite.ghost]] sprites of `screen` shows, in sixteenths: 0 is nothing, 16
+    /// is solid, and more counts as 16. What is behind them gets the rest, 16 - `level`. It starts at 8,
+    /// half and half.
+    ///
+    /// Each screen has one level for all its ghosts, those shown later too, and it stays until the next
+    /// call. Like a fade, it changes at once, while sprites change at the next [[nds.Frame.next]]: call it
+    /// right after that one returns, not in the middle of the picture. Sprites with more than 15 colors
+    /// do not follow it: as ghosts they are always half and half. Sprites never mix with each other, so
+    /// where a ghost is in front of another sprite, what shows through is the layer or color behind both.
+    ///
+    /// A provider of [[nds.Video]] without this call ignores the level.
+    fn ghost_alpha(screen: Screen, level: u32) { let _ = (screen, level) }
 }
 
 /// Three scrolling tile layers per screen; layer 0 is in front. A screen holds 1,023 distinct 8x8

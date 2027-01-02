@@ -119,6 +119,116 @@ test "a sprite of more than 15 colors and the canvas keep their colors" {
         assert corner(.Bottom) == before
     }
 }
+
+/// `over` and `under` in sixteenths. The screen mixes with a bit more than the 31 steps of a color.
+fn mixed(seen: nds.Color, over: nds.Color, under: nds.Color, level: u32) -> bool {
+    let ok = true
+    for (c, a, b) in [(seen.r, over.r, under.r), (seen.g, over.g, under.g), (seen.b, over.b, under.b)] {
+        let sum = a * level + b * (16u32 - level)
+        if c * 16u32 > sum + 16u32 || c * 16u32 + 16u32 < sum { ok = false }
+    }
+    ok
+}
+/// Whether each point of `seen` is `solid` over `under` at this level; holes have `under` in both.
+fn all_mixed(seen: Vec<nds.Color>, solid: Vec<nds.Color>, under: nds.Color, level: u32) -> bool {
+    for i in 0..seen.len() { if !mixed(seen[i], solid[i], under, level) { return false } }
+    seen.len() == solid.len()
+}
+
+test "ghosts show at the level of their screen, and nothing else does" {
+    provide { nds.Console.Emulated } {
+        let back = rgb(2u32, 28u32, 6u32)
+        for screen in [nds.Screen.Top, nds.Screen.Bottom] {
+            nds.Video.backdrop_on(screen, back)
+            nds.Video.sprite(0u32, nds.Sprite { image: assets.ARROW, x: 0i32, y: 0i32, screen })
+        }
+        settle()
+        let solid = corner(.Bottom)
+        assert common_color(solid, back) != back && solid.contains(back) && corner(.Top) == solid
+        for screen in [nds.Screen.Top, nds.Screen.Bottom] { nds.Video.sprite(0u32, nds.Sprite { image: assets.ARROW, x: 0i32, y: 0i32, screen, ghost: true }) }
+        settle()
+        // Without a call it is half and half, as 8 is.
+        let half = corner(.Bottom)
+        assert half != solid && all_mixed(half, solid, back, 8u32) && corner(.Top) == half
+        for (screen, other) in [(nds.Screen.Bottom, nds.Screen.Top), (nds.Screen.Top, nds.Screen.Bottom)] {
+            for level in 0u32..17u32 {
+                nds.Video.ghost_alpha(screen, level)
+                settle()
+                let seen = corner(screen)
+                assert all_mixed(seen, solid, back, level) && corner(other) == half
+                if level == 0u32 { for c in seen { assert c == back } }
+                if level == 16u32 { assert seen == solid }
+            }
+            nds.Video.ghost_alpha(screen, 17u32)
+            settle()
+            assert corner(screen) == solid
+            // It stays, also for a sprite that comes later, and is no matter for one that is not a ghost.
+            nds.Video.ghost_alpha(screen, 3u32)
+            nds.Video.hide_on(screen, 0u32)
+            settle()
+            nds.Video.sprite(1u32, nds.Sprite { image: assets.ARROW, x: 0i32, y: 0i32, screen, ghost: true })
+            settle()
+            assert all_mixed(corner(screen), solid, back, 3u32)
+            nds.Video.sprite(1u32, nds.Sprite { image: assets.ARROW, x: 0i32, y: 0i32, screen })
+            settle()
+            assert corner(screen) == solid && corner(other) == half
+            nds.Video.hide_on(screen, 1u32)
+            nds.Video.sprite(0u32, nds.Sprite { image: assets.ARROW, x: 0i32, y: 0i32, screen, ghost: true })
+            nds.Video.ghost_alpha(screen, 8u32)
+            settle()
+            assert corner(screen) == half
+        }
+    }
+}
+
+test "a ghost of many colors stays half and half, and a ghost does not mix with a sprite" {
+    provide { nds.Console.Emulated } {
+        let back = rgb(2u32, 28u32, 6u32)
+        nds.Video.backdrop(back)
+        nds.Video.sprite(0u32, nds.Sprite { image: assets.PHOTO, x: 0i32, y: 0i32 })
+        settle()
+        let solid = corner(.Bottom)
+        nds.Video.sprite(0u32, nds.Sprite { image: assets.PHOTO, x: 0i32, y: 0i32, ghost: true })
+        settle()
+        let half = corner(.Bottom)
+        assert half != solid && all_mixed(half, solid, back, 8u32)
+        for level in [0u32, 16u32] {
+            nds.Video.ghost_alpha(.Bottom, level)
+            settle()
+            assert corner(.Bottom) == half
+        }
+        // At 0 the arrow in front shows the backdrop, and not the picture that it covers.
+        nds.Video.sprite(0u32, nds.Sprite { image: assets.ARROW, x: 0i32, y: 0i32 })
+        nds.Video.hide(1u32)
+        settle()
+        let arrow = corner(.Bottom)
+        nds.Video.sprite(0u32, nds.Sprite { image: assets.ARROW, x: 0i32, y: 0i32, ghost: true })
+        nds.Video.sprite(1u32, nds.Sprite { image: assets.PHOTO, x: 0i32, y: 0i32 })
+        nds.Video.ghost_alpha(.Bottom, 0u32)
+        settle()
+        let seen = corner(.Bottom)
+        for i in 0..seen.len() { assert seen[i] == if arrow[i] == back { solid[i] } else { back } }
+    }
+}
+
+test "the level follows the bottom screen's sprites when nds.Surface moves them" {
+    provide { nds.Console.Emulated } {
+        let back = rgb(2u32, 28u32, 6u32)
+        nds.Video.backdrop(back)
+        nds.Video.ghost_alpha(.Top, 0u32)
+        nds.Surface.open_low()
+        nds.Video.sprite(0u32, nds.Sprite { image: assets.ARROW, x: 0i32, y: 0i32 })
+        settle()
+        let solid = corner(.Top) // where the player sees it now
+        assert solid.contains(back) && common_color(solid, back) != back
+        nds.Video.sprite(0u32, nds.Sprite { image: assets.ARROW, x: 0i32, y: 0i32, ghost: true })
+        for level in [8u32, 4u32, 16u32] {
+            if level != 8u32 { nds.Video.ghost_alpha(.Bottom, level) }
+            settle()
+            assert all_mixed(corner(.Top), solid, back, level)
+        }
+    }
+}
 test "pasted pictures show on the canvas, holes and edges too" {
     provide { nds.Console.Emulated } {
         let (back, red) = (rgb(0u32, 0u32, 20u32), rgb(31u32, 0u32, 0u32))

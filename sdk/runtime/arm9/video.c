@@ -61,7 +61,7 @@ void video_init(void) {
         consoleInit(&consoles[s], 0, BgType_Text4bpp, BgSize_T_256x256, 6, 3, s == BOTTOM, true);
         dmaCopy(nds_sprite_palettes, s == BOTTOM ? SPRITE_PALETTE : SPRITE_PALETTE_SUB, nds_sprite_palette_count * 32);
     }
-    // What a ghost sprite mixes with: everything behind it, half and half.
+    // What a ghost sprite mixes with: everything behind it, half and half until nds_ghost_alpha.
     REG_BLDCNT = REG_BLDCNT_SUB = 0x3F00;
     REG_BLDALPHA = REG_BLDALPHA_SUB = 8 | 8 << 8;
 }
@@ -218,6 +218,13 @@ void nds_sprite(u32 screen, u32 slot, u32 image, s32 x, s32 y, u32 flags, s32 de
 }
 
 void nds_fade(u32 screen, s32 level) { setBrightness(screen == BOTTOM ? 1 : 2, level < -16 ? -16 : level > 16 ? 16 : level); }
+
+// How much of the ghosts shows, of 16. The sprites of 15-bit colors have theirs in nds_sprite instead.
+void nds_ghost_alpha(u32 screen, u32 level) {
+    if (screen > 1) return;
+    if (level > 16) level = 16;
+    *(screen == BOTTOM ? &REG_BLDALPHA : &REG_BLDALPHA_SUB) = level | (16 - level) << 8;
+}
 
 // ---- text ----
 

@@ -17,6 +17,7 @@ pub extern service Shim {
     fn backdrop(screen: u32, rgb15: u32) = "nds_backdrop";
     fn backdrop_rows(screen: u32, colors: [u16]) = "nds_backdrop_rows";
     fn fade(screen: u32, level: i32) = "nds_fade";
+    fn ghost_alpha(screen: u32, level: u32) = "nds_ghost_alpha";
     fn print(screen: u32, row: u32, col: u32, text: [u8]) = "nds_print";
     fn clear(screen: u32) = "nds_clear";
     fn layer_show(screen: u32, layer: u32, picture: u32) = "nds_layer_show";
@@ -167,6 +168,7 @@ pub layer HardwareVideo: Frame, Video, Text, Log needs { Shim } {
     fn backdrop_on(screen: Screen, color: Color) { Shim.backdrop(screen.id(), color.bits()) }
     fn backdrop_rows(screen: Screen, colors: [u16]) { Shim.backdrop_rows(screen.id(), colors) }
     fn fade(screen: Screen, level: i32) { Shim.fade(screen.id(), level) }
+    fn ghost_alpha(screen: Screen, level: u32) { Shim.ghost_alpha(screen.id(), level) }
     fn print(row: u32, col: u32, text: str) { Shim.print(1u32, row, col, std.bytes.of_str(text)) }
     fn print_on(screen: Screen, row: u32, col: u32, text: str) { Shim.print(screen.id(), row, col, std.bytes.of_str(text)) }
     fn clear() { Shim.clear(1u32) }
