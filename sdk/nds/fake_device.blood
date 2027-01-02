@@ -425,7 +425,7 @@ pub layer FakeStream: Stream, FakeStreamControl {
     fn queued() -> Vec<i16> { state.with_mutex<Vec<i16>, Vec<i16>>(|mut s: Vec<i16>| { s.clone() }) }
 }
 
-priv struct MicState { on: bool, heard: Vec<i16>, level: u32 }
+priv struct MicState { on: bool, heard: Vec<i16>, level: MicLevel }
 
 pub layer FakeMic: Mic, FakeMicControl {
     let state: std.sync.Shared<std.sync.Mutex<MicState>> = std.sync.Shared.new_mutex<MicState>(MicState { on: false, heard: Vec.new(), level: 0u32 })
@@ -435,7 +435,7 @@ pub layer FakeMic: Mic, FakeMicControl {
         true
     }
     fn stop() { state.with_mutex<MicState, ()>(|mut s: MicState| { s.on = false }) }
-    fn level() -> u32 { state.with_mutex<MicState, u32>(|mut s: MicState| { s.level }) }
+    fn level() -> MicLevel { state.with_mutex<MicState, MicLevel>(|mut s: MicState| { s.level }) }
     fn samples() -> Vec<i16> {
         state.with_mutex<MicState, Vec<i16>>(|mut s: MicState| {
             let all = s.heard.clone()
@@ -446,11 +446,11 @@ pub layer FakeMic: Mic, FakeMicControl {
     fn hear(samples: [i16]) {
         state.with_mutex<MicState, ()>(|mut s: MicState| {
             if s.on {
-                s.level = 0u32
+                s.level = mic_level(0u32)
                 for v in samples {
                     s.heard.push(v)
                     let loud = if v < 0i16 { (0i32 - v.to_i32()).to_u32() } else { v.to_u32() }
-                    if loud > s.level { s.level = loud }
+                    if loud > s.level { s.level = mic_level(loud) }
                 }
             }
         })

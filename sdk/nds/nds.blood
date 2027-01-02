@@ -391,11 +391,14 @@ pub service Mic {
     /// Listen at `rate` samples a second.
     fn start(rate: MicRate) -> bool;
     fn stop();
-    /// How loud it is now, 0 to 32768. A blow is loud.
-    fn level() -> u32;
+    /// Blowing into the microphone gives a high reading.
+    fn level() -> MicLevel;
     /// The samples heard since the last call; the last 16,384 are kept.
     fn samples() -> Vec<i16>;
 }
+
+pub type MicLevel = u32 where self <= 32768
+priv fn mic_level(n: u32) -> MicLevel { if n > 32768u32 { 32768 } else { n } }
 
 // ---- storage ----
 

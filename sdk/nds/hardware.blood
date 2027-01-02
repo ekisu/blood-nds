@@ -256,7 +256,7 @@ pub layer HardwareStream: Stream needs { Shim } {
 pub layer HardwareMic: Mic needs { Shim } {
     fn start(rate: MicRate) -> bool { Shim.mic_start(rate) != 0u32 }
     fn stop() { Shim.mic_stop() }
-    fn level() -> u32 { Shim.mic_level() }
+    fn level() -> MicLevel { mic_level(Shim.mic_level()) }
     fn samples() -> Vec<i16> {
         let room: Vec<i16> = Vec.filled<i16>(16384, 0i16)
         let n = Shim.mic_read(mut room).to_u64()
