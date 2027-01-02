@@ -264,6 +264,9 @@ pub service Pixels {
     fn paste(from: [u16], cut: Cut, mut to: [u16], wide: i32, x: i32, y: i32);
 }
 
+/// How many pixels [[nds.Surface.show]] drew again: 98,304 is all of both screens. Made like
+/// [[nds.GhostLevel]].
+pub type RedrawnPixels = u32 where self <= 98304
 /// Boxes and smooth text over a whole screen. Each frame, list what should be there and call
 /// [[nds.Surface.show]]: only what differs from the last frame is drawn again. A frame holds up to
 /// 512 boxes and texts, with 8,192 letters. It takes the place of [[nds.Canvas]].
@@ -287,7 +290,7 @@ pub service Surface {
     fn words(font: Font, x: i32, y: i32, color: Color, alpha: u32, text: str);
     /// Show what was added since the last call, from the next [[nds.Frame.next]] on. Answers how
     /// many pixels it drew again.
-    fn show() -> u32;
+    fn show() -> RedrawnPixels;
 }
 /// A place or a direction in 3D: x right, y up, z towards the player.
 @derive(Copy)

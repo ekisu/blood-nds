@@ -389,6 +389,15 @@ test "the fake surface keeps the last picture shown" {
     }
 }
 
+test "a surface redraws from none to all the pixels of both screens" {
+    for n in [0u32, 49152u32, 98304u32] { assert RedrawnPixels.check(n) is .Some(p) && p == n }
+    for n in [98305u32, 4294967295u32] { assert RedrawnPixels.check(n) is .None }
+    provide { FakeDevice } {
+        let n: RedrawnPixels = Surface.show()
+        assert n == 0u32
+    }
+}
+
 test "a font measures text" {
     let f = Font { id: 0u32, tall: 9i32, base: 8i32, wide: [5u8; 95] }
     assert f.width("abc") == 15i32 && f.width("") == 0i32
