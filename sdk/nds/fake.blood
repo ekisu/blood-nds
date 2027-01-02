@@ -18,9 +18,9 @@ pub service FakeControl {
     /// Frames shown so far.
     fn frames() -> u64;
     /// What is in `slot` of the bottom screen, or nothing when it is hidden.
-    fn at(slot: u32) -> Option<Drawn>;
+    fn at(slot: SpriteSlot) -> Option<Drawn>;
     /// The same with everything a sprite can do, on either screen.
-    fn sprite_on(screen: Screen, slot: u32) -> Option<Sprite>;
+    fn sprite_on(screen: Screen, slot: SpriteSlot) -> Option<Sprite>;
     /// Sprites on the bottom screen.
     fn sprite_count() -> u64;
     /// The picture in `layer`, and where it has scrolled.
@@ -98,11 +98,11 @@ priv fn fake_row(s: FakeState, screen: Screen, row: u32) -> str {
     std.text.from_utf8_lossy(s.text[start..end])
 }
 
-priv fn fake_sprite(mut s: FakeState, screen: Screen, slot: u32, value: Option<Sprite>) {
-    if slot < SPRITES { s.slots[(screen.id() * SPRITES + slot).to_u64()] = value }
+priv fn fake_sprite(mut s: FakeState, screen: Screen, slot: SpriteSlot, value: Option<Sprite>) {
+    s.slots[(screen.id() * SPRITES + slot).to_u64()] = value
 }
-priv fn fake_slot(s: FakeState, screen: Screen, slot: u32) -> Option<Sprite> {
-    if slot < SPRITES { s.slots[(screen.id() * SPRITES + slot).to_u64()] } else { .None }
+priv fn fake_slot(s: FakeState, screen: Screen, slot: SpriteSlot) -> Option<Sprite> {
+    s.slots[(screen.id() * SPRITES + slot).to_u64()]
 }
 priv fn layer_at(screen: Screen, layer: u32) -> u64 { (screen.id() * LAYERS + layer).to_u64() }
 
@@ -125,14 +125,14 @@ pub layer Fake(move script: Vec<Input>): Frame, Video, Layer, Palette, Text, Sou
             if i < s.script.len() { s.script[i] } else { Input {} }
         })
     }
-    fn draw(slot: u32, image: Image, x: i32, y: i32) {
+    fn draw(slot: SpriteSlot, image: Image, x: i32, y: i32) {
         state.with_mutex<FakeState, ()>(|mut s: FakeState| { fake_sprite(mut s, .Bottom, slot, .Some(Sprite { image, x, y })) })
     }
-    fn sprite(slot: u32, s: Sprite) {
+    fn sprite(slot: SpriteSlot, s: Sprite) {
         state.with_mutex<FakeState, ()>(|mut st: FakeState| { fake_sprite(mut st, s.screen, slot, .Some(s)) })
     }
-    fn hide(slot: u32) { state.with_mutex<FakeState, ()>(|mut s: FakeState| { fake_sprite(mut s, .Bottom, slot, .None) }) }
-    fn hide_on(screen: Screen, slot: u32) { state.with_mutex<FakeState, ()>(|mut s: FakeState| { fake_sprite(mut s, screen, slot, .None) }) }
+    fn hide(slot: SpriteSlot) { state.with_mutex<FakeState, ()>(|mut s: FakeState| { fake_sprite(mut s, .Bottom, slot, .None) }) }
+    fn hide_on(screen: Screen, slot: SpriteSlot) { state.with_mutex<FakeState, ()>(|mut s: FakeState| { fake_sprite(mut s, screen, slot, .None) }) }
     fn backdrop(color: Color) { let _ = color }
     fn backdrop_on(screen: Screen, color: Color) { let _ = (screen, color) }
     fn backdrop_rows(screen: Screen, colors: [u16]) { let _ = (screen, colors) }
@@ -223,10 +223,10 @@ pub layer Fake(move script: Vec<Input>): Frame, Video, Layer, Palette, Text, Sou
     fn shot() {}
 
     fn frames() -> u64 { state.with_mutex<FakeState, u64>(|mut s: FakeState| { s.frames }) }
-    fn sprite_on(screen: Screen, slot: u32) -> Option<Sprite> {
+    fn sprite_on(screen: Screen, slot: SpriteSlot) -> Option<Sprite> {
         state.with_mutex<FakeState, Option<Sprite>>(|mut s: FakeState| { fake_slot(s, screen, slot) })
     }
-    fn at(slot: u32) -> Option<Drawn> {
+    fn at(slot: SpriteSlot) -> Option<Drawn> {
         state.with_mutex<FakeState, Option<Drawn>>(|mut s: FakeState| {
             match fake_slot(s, .Bottom, slot) { .Some(d) => .Some(Drawn { image: d.image, x: d.x, y: d.y }), .None => .None }
         })
@@ -234,7 +234,7 @@ pub layer Fake(move script: Vec<Input>): Frame, Video, Layer, Palette, Text, Sou
     fn sprite_count() -> u64 {
         state.with_mutex<FakeState, u64>(|mut s: FakeState| {
             let n = 0u64
-            for slot in 0u32..SPRITES { if fake_slot(s, .Bottom, slot) is .Some(_) { n += 1 } }
+            for slot in 0u32..SPRITES { if fake_slot(s, .Bottom, SpriteSlot(slot)) is .Some(_) { n += 1 } }
             n
         })
     }

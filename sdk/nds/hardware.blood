@@ -157,13 +157,13 @@ pub layer HardwareVideo: Frame, Video, Text, Log needs { Shim } {
         } else { .None }
         Input { held, pressed: Shim.pressed(), touch }
     }
-    fn draw(slot: u32, image: Image, x: i32, y: i32) { Shim.sprite(0u32, slot, image.id, x, y, 0u32, 0i32, 256u32) }
-    fn sprite(slot: u32, s: Sprite) {
+    fn draw(slot: SpriteSlot, image: Image, x: i32, y: i32) { Shim.sprite(0u32, slot, image.id, x, y, 0u32, 0i32, 256u32) }
+    fn sprite(slot: SpriteSlot, s: Sprite) {
         let flags = bit(s.flip_x, 1u32) | bit(s.flip_y, 2u32) | bit(s.ghost, 4u32) | (s.behind & 3u32) << 4u32
         Shim.sprite(s.screen.id(), slot, s.image.id, s.x, s.y, flags, s.angle, s.scale)
     }
-    fn hide(slot: u32) { Shim.hide(0u32, slot) }
-    fn hide_on(screen: Screen, slot: u32) { Shim.hide(screen.id(), slot) }
+    fn hide(slot: SpriteSlot) { Shim.hide(0u32, slot) }
+    fn hide_on(screen: Screen, slot: SpriteSlot) { Shim.hide(screen.id(), slot) }
     fn backdrop(color: Color) { Shim.backdrop(0u32, color.bits()) }
     fn backdrop_on(screen: Screen, color: Color) { Shim.backdrop(screen.id(), color.bits()) }
     fn backdrop_rows(screen: Screen, colors: [u16]) { Shim.backdrop_rows(screen.id(), colors) }

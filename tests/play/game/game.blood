@@ -80,7 +80,7 @@ priv fn pictures() needs { nds.Game, nds.Canvas, nds.Surface } {
             3u32 => canvas(),
             4u32 => {
                 nds.Canvas.close_on(.Top)
-                for i in 0u32..7u32 { nds.Video.hide_on(.Top, i) }
+                for i in 0u32..7u32 { nds.Video.hide_on(.Top, nds.SpriteSlot(i)) }
                 nds.Surface.open()
                 boxes(384i32)
             }

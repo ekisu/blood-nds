@@ -25,9 +25,10 @@ priv fn draw(g: Game) needs { nds.Video } {
     for row in 0u32..ROWS {
         for col in 0u32..COLS {
             let i = row * COLS + col
+            let slot = nds.SpriteSlot(BRICK_SLOT + i)
             if g.bricks[i.to_u64()] {
-                nds.Video.draw(BRICK_SLOT + i, COLORS[row.to_u64()], col.to_i32() * BRICK_W, BRICK_TOP + row.to_i32() * BRICK_H)
-            } else { nds.Video.hide(BRICK_SLOT + i) }
+                nds.Video.draw(slot, COLORS[row.to_u64()], col.to_i32() * BRICK_W, BRICK_TOP + row.to_i32() * BRICK_H)
+            } else { nds.Video.hide(slot) }
         }
     }
 }

@@ -398,6 +398,14 @@ done
 rm game/broken_tests.blood
 must_fail "wrong_tests.blood:3" "$tool" test -k "wrong color"
 must_fail "assertion failed in game" "$tool" test --rom
+echo "== a sprite slot that the screen does not have, or that may not be there"
+for call in 'hide(128)' 'hide(n)'; do
+  printf 'namespace game\n\npriv fn clear(n: u32) needs { nds.Video } { let _ = n; nds.Video.%s }\ntest "a slot" { provide { nds.Fake([]) } { clear(1u32) } }\n' "$call" > game/slot_tests.blood
+  case $call in *128*) why="contract_violation_static" ;; *) why="cannot prove" ;; esac
+  must_fail "$why" "$tool" test -k "a slot"
+  grep -q "slot_tests.blood:3" "$tmp/said" || { cat "$tmp/said" >&2; exit 1; }
+done
+rm game/slot_tests.blood
 # tools/llvm/rewrite.blood cuts the wait for a Mutex, and with it Blood's thread pool.
 cat > game/lock_tests.blood <<'END'
 namespace game
@@ -469,10 +477,10 @@ old_game() { # THE TYPE OF THE LEVEL
 namespace game
 
 layer Own: nds.Video {
-    fn draw(slot: u32, image: nds.Image, x: i32, y: i32) { let _ = (slot, image, x, y) }
-    fn sprite(slot: u32, s: nds.Sprite) { let _ = (slot, s) }
-    fn hide(slot: u32) { let _ = slot }
-    fn hide_on(screen: nds.Screen, slot: u32) { let _ = (screen, slot) }
+    fn draw(slot: nds.SpriteSlot, image: nds.Image, x: i32, y: i32) { let _ = (slot, image, x, y) }
+    fn sprite(slot: nds.SpriteSlot, s: nds.Sprite) { let _ = (slot, s) }
+    fn hide(slot: nds.SpriteSlot) { let _ = slot }
+    fn hide_on(screen: nds.Screen, slot: nds.SpriteSlot) { let _ = (screen, slot) }
     fn backdrop(color: nds.Color) { let _ = color }
     fn backdrop_on(screen: nds.Screen, color: nds.Color) { let _ = (screen, color) }
     fn backdrop_rows(screen: nds.Screen, colors: [u16]) { let _ = (screen, colors) }
