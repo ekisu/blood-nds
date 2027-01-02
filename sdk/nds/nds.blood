@@ -548,7 +548,7 @@ pub enum WifiSignal {
     Raw(u32)
 }
 
-/// A channel of 2.4 GHz Wi-Fi, from 1 to 14.
+/// A 2.4 GHz channel.
 pub type WifiChannel = u32 where self >= 1 && self <= 14
 impl std.Eq for WifiChannel { fn eq(a: WifiChannel, b: WifiChannel) -> bool { a.to_u64() == b.to_u64() } }
 impl std.Show for WifiChannel { fn show(channel: WifiChannel, mut s: str) { std.text.push_u64(mut s, channel.to_u64()) } }
