@@ -155,7 +155,7 @@ fn near(n: i32) -> i32 { if n < 0i32 { 0i32 - ((128i32 - n) >> 8i32) } else { (n
 const ONE: u32 = 0x3F800000
 fn cover(a: f32, b: f32) -> u32 { if a.to_bits() == ONE && b.to_bits() == ONE { 32u32 } else { (a * b * 32.0 + 0.5).to_u32() } }
 
-/// Linear light to the 0 to 31 steps of the screen.
+/// Linear light to the steps of the screen.
 fn five(v: f32) -> nds.ColorChannel {
     let want = (ui.clamp01(v) * 961.0).to_u32()
     let n = 0u32
