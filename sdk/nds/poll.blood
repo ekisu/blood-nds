@@ -107,8 +107,7 @@ priv layer ConsoleFramePoll: FramePoll needs { PollShim } {
     }
 }
 
-/// A line of the screen as it is drawn, 0 to 262. The picture ends at 191 and VBlank starts at 192. Made
-/// like [[nds.GhostLevel]].
+/// VBlank starts at 192.
 pub type Scanline = u32 where self <= 262
 /// Set a simulated screen's VBlank counter and scanline.
 pub service FakeFramePollControl { fn scan(frame: u32, line: Scanline); }

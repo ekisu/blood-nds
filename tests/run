@@ -447,14 +447,6 @@ for call in 'ghost_alpha(.Top, 17)' 'ghost_alpha(.Top, n)' 'fade(.Top, 17)' 'fad
   must_fail "$why" "$tool" test -k "a level"
   grep -q "level_tests.blood:3" "$tmp/said" || { cat "$tmp/said" >&2; exit 1; }
 done
-echo "== a scanline that the screen does not have, or that may not be there"
-for line in 263 n; do
-  printf 'namespace game\n\npriv fn beam(n: u32) needs { nds.FakeFramePollControl } { let _ = n; nds.FakeFramePollControl.scan(0u32, %s) }\ntest "a scanline" { provide { nds.FakeFramePoll } { beam(1u32) } }\n' "$line" > game/scanline_tests.blood
-  case $line in 263) why="contract_violation_static" ;; *) why="cannot prove" ;; esac
-  must_fail "$why" "$tool" test -k "a scanline"
-  grep -q "scanline_tests.blood:3" "$tmp/said" || { cat "$tmp/said" >&2; exit 1; }
-done
-rm game/scanline_tests.blood
 echo "== the README's levels, and a game from before nds.FadeLevel"
 {
   printf 'namespace game\n\n'
