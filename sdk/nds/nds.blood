@@ -67,11 +67,9 @@ pub struct Color { pub r: u32, pub g: u32, pub b: u32 }
 /// The color as the hardware stores it.
 pub fn Color.bits(c: Color) -> u32 { (c.r & 31u32) | (c.g & 31u32) << 5u32 | (c.b & 31u32) << 10u32 }
 
-/// A pixel that shows when pasted, with bit 15 set.
 pub type SolidPixel = u16 where self >= 32768
 
-/// The color as a pixel that shows in [[nds.Canvas.paste]] and [[nds.Pixels.paste]]: its bits and the
-/// 16th, 32768. A pixel without that one is a hole.
+/// [[nds.Canvas.paste]] and [[nds.Pixels.paste]] draw pixels with bit 15 set and skip the rest.
 pub fn Color.solid(c: Color) -> SolidPixel { SolidPixel((c.bits() | 32768u32).to_u16()) }
 
 /// A box of a list of pixels, such as one picture of a sheet. The list has rows of `wide` pixels, from
