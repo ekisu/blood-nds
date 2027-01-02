@@ -146,7 +146,7 @@ test "SNTP virtual UDP crosses 2036 and Clock.FromUtc supplies HTTPS verificatio
         std.sim.ClockCtrl.set_mono(123u64)
         let sample = provide { NonceForTest, TimePeer(.Valid) } { sample_sntp(ip)? }
         closed()
-        assert sample.at_ns == 750_000_123u64
+        assert sample.at.ns == 750_000_123u64
         assert sample.utc.ns == 2_085_978_496_375_000_000i64
         std.sim.ClockCtrl.set_wall_base(0i64)
         std.sim.ClockCtrl.advance(9000u64)

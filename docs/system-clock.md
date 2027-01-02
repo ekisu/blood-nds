@@ -85,7 +85,8 @@ for source trust, latency and uncertainty. Inside `provide { nds.Console,
 nds.TimeSource }`, given a timestamp `utc` for the current instant:
 
 ```blood
-let sample = nds.UtcSample { utc, at_ns: nds.Monotonic.now() }
+let at = std.time.Instant { ns: nds.Monotonic.now() }
+let sample = nds.UtcSample { utc, at }
 provide { nds.Clock.FromUtc(sample) } {
     let timer = std.time.Timer.start()
     let now = std.sys.Clock.wall()
@@ -94,12 +95,14 @@ provide { nds.Clock.FromUtc(sample) } {
 ```
 
 The sample can be captured before entering the inner block. `wall()` adds
-the elapsed nanoseconds since capture, saturating on overflow. It never
-reads the RTC. Use the same counter and boot for both readings. A future
-counter value contributes zero until reached. A reset, a stopped counter
-or drift calls for a fresh sample. To resynchronize, enter a new scope
-with a new sample. `zone_offset(t)` reports `IoError` for every instant:
-UTC alone cannot identify a local zone.
+the time elapsed since `sample.at` to `sample.utc`. If the counter has yet
+to reach `sample.at`, `wall()` returns `sample.utc`. The elapsed time and
+the sum each saturate at `std.i64.MAX` nanoseconds.
+
+`wall()` never reads the RTC. Use the same counter and boot for both
+readings. A reset, a stopped counter or drift calls for a fresh sample.
+To resynchronize, enter a new scope with a new sample. `zone_offset(t)`
+reports `IoError` for every instant: UTC alone cannot identify a local zone.
 
 ### A fixed zone
 
