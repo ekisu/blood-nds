@@ -220,7 +220,8 @@ pub layer HardwareSurface: Surface needs { Shim } {
     fn box(x: i32, y: i32, w: i32, h: i32, radius: i32, color: Color, alpha: SurfaceAlpha) { Shim.ui_box(x, y, w, h, radius, color.bits(), alpha) }
     fn text(x: i32, y: i32, color: Color, alpha: SurfaceAlpha, text: str) { Shim.ui_text(x, y, color.bits(), alpha, std.bytes.of_str(text)) }
     fn words(font: Font, x: i32, y: i32, color: Color, alpha: SurfaceAlpha, text: str) { Shim.ui_words(font.id, x, y, color.bits(), alpha, std.bytes.of_str(text)) }
-    fn show() -> u32 { Shim.ui_show() }
+    // The parts it draws again are cut to their screen and never overlap: see change in ui.c.
+    fn show() -> RedrawnPixels { RedrawnPixels(Shim.ui_show()) }
 }
 
 pub layer HardwareSpace: Space needs { Shim } {

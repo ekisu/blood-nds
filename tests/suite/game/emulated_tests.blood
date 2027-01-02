@@ -247,6 +247,38 @@ test "a fade goes from black to white on its own screen" {
     }
 }
 
+test "a surface counts each pixel it draws again once, up to both screens" {
+    provide { nds.Console.Emulated } {
+        let (red, blue) = (rgb(31u32, 0u32, 0u32), rgb(0u32, 0u32, 31u32))
+        assert nds.Surface.show() == 0u32 // it is not open
+        nds.Surface.open()
+        nds.Surface.box(10i32, 20i32, 8i32, 4i32, 0i32, red, 32u32)
+        assert nds.Surface.show() == 32u32
+        // Boxes over each other and past the edges.
+        for _ in 0u32..3u32 {
+            nds.Surface.box(-50i32, -50i32, 900i32, 900i32, 0i32, blue, 32u32)
+            nds.Surface.box(100i32, 100i32, 900i32, 900i32, 9i32, red, 16u32)
+        }
+        assert nds.Surface.show() == 98304u32
+        for _ in 0u32..3u32 {
+            nds.Surface.box(-50i32, -50i32, 900i32, 900i32, 0i32, blue, 32u32)
+            nds.Surface.box(100i32, 100i32, 900i32, 900i32, 9i32, red, 16u32)
+        }
+        assert nds.Surface.show() == 0u32 // the same picture
+        // Many small ones apart from each other: more than the console keeps apart, so it joins them.
+        for i in 0u32..512u32 { nds.Surface.box((i % 32u32 * 8u32).to_i32(), (i / 32u32 * 24u32).to_i32(), 4i32, 4i32, 0i32, red, 32u32) }
+        assert nds.Surface.show() == 98304u32
+        for i in 0u32..512u32 { nds.Surface.box((i % 32u32 * 8u32).to_i32(), (i / 32u32 * 24u32).to_i32(), 4i32, 4i32, 0i32, if i % 7u32 == 0u32 { blue } else { red }, 32u32) }
+        let some = nds.Surface.show()
+        assert some >= 74u32 * 16u32 && some <= 98304u32
+        nds.Surface.close()
+        nds.Surface.open_low()
+        nds.Surface.box(-50i32, -50i32, 900i32, 900i32, 0i32, blue, 32u32)
+        assert nds.Surface.show() == 49152u32
+        nds.Surface.close()
+    }
+}
+
 test "pasted pictures show on the canvas, holes and edges too" {
     provide { nds.Console.Emulated } {
         let (back, red) = (rgb(0u32, 0u32, 20u32), rgb(31u32, 0u32, 0u32))

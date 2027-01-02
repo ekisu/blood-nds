@@ -297,6 +297,8 @@ pub service Pixels {
 /// 32 is solid.
 pub type SurfaceAlpha = u32 where self <= 32
 
+/// At most all those of both screens.
+pub type RedrawnPixels = u32 where self <= 98304
 /// Boxes and smooth text over a whole screen. Each frame, list what should be there and call
 /// [[nds.Surface.show]]: only what differs from the last frame is drawn again. A frame holds up to
 /// 512 boxes and texts, with 8,192 letters. It takes the place of [[nds.Canvas]].
@@ -320,7 +322,7 @@ pub service Surface {
     fn words(font: Font, x: i32, y: i32, color: Color, alpha: SurfaceAlpha, text: str);
     /// Show what was added since the last call, from the next [[nds.Frame.next]] on. Answers how
     /// many pixels it drew again.
-    fn show() -> u32;
+    fn show() -> RedrawnPixels;
 }
 /// A place or a direction in 3D: x right, y up, z towards the player.
 @derive(Copy)

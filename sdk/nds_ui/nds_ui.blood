@@ -345,7 +345,7 @@ pub fn Screen.show<A, Msg: std.Clone + std.Storable>(
     input: nds.Input,
     draw: |A, mut ui.View<Msg>| -> () from { draw },
     on: |mut A, move Msg, move ui.Cmds<Msg>| -> ui.Cmds<Msg> from { s, on },
-) -> u32 needs { nds.Surface } {
+) -> nds.RedrawnPixels needs { nds.Surface } {
     if !s.advance(mut app, input, draw, on) { return 0u32 }
     put(s.shell, s.tall)
     nds.Surface.show()

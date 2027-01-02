@@ -71,3 +71,13 @@ test "touching +1m and Start turns the screen of a DS green" {
         assert c.g > c.r && c.g > c.b
     }
 }
+
+test "a frame tells how much of the screens of a DS it drew again" {
+    provide { nds.Console.Emulated } {
+        let s = State {}
+        let screen = nds_ui.open<Msg>(nds_ui.Look { area: LOOK })
+        assert screen.show(mut s, nds.Frame.next(), draw, on) == 98304u32
+        // Nothing changed.
+        assert screen.show(mut s, nds.Frame.next(), draw, on) == 0u32
+    }
+}

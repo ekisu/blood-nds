@@ -840,8 +840,8 @@ pub layer FakeSurface: Surface, FakeSurfaceControl {
         let _ = (font.id, x, y, color)
         if alpha > 0u32 { state.with_mutex<SurfaceState, ()>(|mut s: SurfaceState| { s.texts.push(text.clone()) }) }
     }
-    fn show() -> u32 {
-        state.with_mutex<SurfaceState, u32>(|mut s: SurfaceState| {
+    fn show() -> RedrawnPixels {
+        state.with_mutex<SurfaceState, RedrawnPixels>(|mut s: SurfaceState| {
             s.seen_boxes = s.boxes.clone()
             s.seen_texts = s.texts.clone()
             s.boxes.clear()
