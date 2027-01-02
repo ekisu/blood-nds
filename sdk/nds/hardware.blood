@@ -217,9 +217,9 @@ pub layer HardwareSurface: Surface needs { Shim } {
     fn open_low() { Shim.ui_open(1u32) }
     fn close() { Shim.ui_close() }
     fn clip(x: i32, y: i32, w: i32, h: i32) { Shim.ui_clip(x, y, w, h) }
-    fn box(x: i32, y: i32, w: i32, h: i32, radius: i32, color: Color, alpha: u32) { Shim.ui_box(x, y, w, h, radius, color.bits(), alpha) }
-    fn text(x: i32, y: i32, color: Color, alpha: u32, text: str) { Shim.ui_text(x, y, color.bits(), alpha, std.bytes.of_str(text)) }
-    fn words(font: Font, x: i32, y: i32, color: Color, alpha: u32, text: str) { Shim.ui_words(font.id, x, y, color.bits(), alpha, std.bytes.of_str(text)) }
+    fn box(x: i32, y: i32, w: i32, h: i32, radius: i32, color: Color, alpha: SurfaceAlpha) { Shim.ui_box(x, y, w, h, radius, color.bits(), alpha) }
+    fn text(x: i32, y: i32, color: Color, alpha: SurfaceAlpha, text: str) { Shim.ui_text(x, y, color.bits(), alpha, std.bytes.of_str(text)) }
+    fn words(font: Font, x: i32, y: i32, color: Color, alpha: SurfaceAlpha, text: str) { Shim.ui_words(font.id, x, y, color.bits(), alpha, std.bytes.of_str(text)) }
     fn show() -> u32 { Shim.ui_show() }
 }
 

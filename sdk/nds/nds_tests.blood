@@ -389,6 +389,23 @@ test "the fake surface keeps the last picture shown" {
     }
 }
 
+/// A number from elsewhere, where more than solid is solid.
+priv fn shown(n: u32) -> SurfaceAlpha { if n > 32u32 { 32 } else { n } }
+
+test "how much of a box shows goes from nothing to solid" {
+    for n in 0u32..33u32 { assert SurfaceAlpha.check(n) is .Some(a) && a == n && shown(n) == n }
+    for n in [33u32, 255u32, 4294967295u32] { assert SurfaceAlpha.check(n) is .None && shown(n) == 32u32 }
+    provide { FakeDevice } {
+        let red = Color { r: 31u32, g: 0u32, b: 0u32 }
+        for n in [0u32, 1u32, 32u32, 33u32] {
+            Surface.box(0i32, 0i32, 20i32, 20i32, 0i32, red, shown(n))
+            Surface.text(0i32, 0i32, red, shown(n), "hi")
+            let _ = Surface.show()
+            assert FakeSurfaceControl.color_at(5i32, 5i32).is_some() == (n > 0u32) && FakeSurfaceControl.texts().len() == if n > 0u32 { 1u64 } else { 0u64 }
+        }
+    }
+}
+
 test "a font measures text" {
     let f = Font { id: 0u32, tall: 9i32, base: 8i32, wide: [5u8; 95] }
     assert f.width("abc") == 15i32 && f.width("") == 0i32
