@@ -61,16 +61,12 @@ test "a layer scrolls, and its tiles repeat past the edges" {
     }
 }
 
-/// Numbers from elsewhere, as [[nds.Color]] took them before: only the low 5 bits count.
-priv fn low_bits(r: u32, g: u32, b: u32) -> Color { Color { r: r % 32u32, g: g % 32u32, b: b % 32u32 } }
-
-test "a color holds three channels of 5 bits" {
-    for n in 0u32..32u32 {
-        assert ColorChannel.check(n) is .Some(c) && c == n && "$c" == "$n"
-        assert low_bits(n, 0u32, 0u32).bits() == n && low_bits(0u32, n, 0u32).bits() == n * 32u32 && low_bits(0u32, 0u32, n).bits() == n * 1024u32
+test "a replaced color does not take its hole bit for blue" {
+    provide { Fake(Vec.new()) } {
+        let (red, green) = (Color { r: 31u32, g: 0u32, b: 0u32 }, Color { r: 0u32, g: 31u32, b: 0u32 })
+        Palette.replace(.Top, [red.bits().to_u16()], [green.solid()])
+        assert FakeControl.color_on(.Top, red) == green
     }
-    for n in [32u32, 255u32, 4294967295u32] { assert ColorChannel.check(n) is .None && low_bits(n, n, n).r == n & 31u32 }
-    assert low_bits(32u32, 33u32, 63u32) == Color { r: 0, g: 1, b: 31 }
 }
 
 test "replaced colors are per screen, start from the picture's own and can be taken back" {

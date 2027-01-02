@@ -60,8 +60,7 @@ pub fn Input.holds(i: Input, k: Key) -> bool { i.held & k.bit() != 0u32 }
 /// Whether `k` went down this frame.
 pub fn Input.presses(i: Input, k: Key) -> bool { i.pressed & k.bit() != 0u32 }
 
-/// How much red, green or blue a [[nds.Color]] has, from 0 to 31. Made like [[nds.GhostLevel]]; `n % 32u32`
-/// also makes one, out of the low 5 bits of `n`.
+/// The compiler takes `n % 32u32` as one, but not `n & 31u32`.
 pub type ColorChannel = u32 where self <= 31
 impl std.Show for ColorChannel { fn show(c: ColorChannel, mut s: str) { std.text.push_u64(mut s, c.to_u64()) } }
 

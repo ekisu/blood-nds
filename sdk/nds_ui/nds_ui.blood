@@ -160,7 +160,7 @@ fn five(v: f32) -> nds.ColorChannel {
     let want = (ui.clamp01(v) * 961.0).to_u32()
     let n = 0u32
     while n < 31u32 && n * n + n < want { n += 1u32 }
-    n % 32u32 // n itself: the compiler does not see that the loop ends at 31
+    n % 32u32 // for the compiler, which does not see where the loop ends
 }
 /// The console's nearest color, for drawing beside the interface.
 pub fn color(c: ui.Color) -> nds.Color { nds.Color { r: five(c.r), g: five(c.g), b: five(c.b) } }
