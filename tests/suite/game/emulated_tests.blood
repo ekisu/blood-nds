@@ -11,6 +11,114 @@ test "a pixel has the color that was drawn" {
     }
 }
 
+/// Every fourth pixel of a 64x64 corner: each one is a call to the console.
+fn corner(screen: nds.Screen) -> Vec<nds.Color> needs { nds.Console.EmulatedControl } {
+    let seen: Vec<nds.Color> = Vec.new()
+    for i in 0u32..256u32 { seen.push(nds.Console.EmulatedControl.pixel(screen, i % 16u32 * 4u32, i / 16u32 * 4u32)) }
+    seen
+}
+fn settle() needs { nds.Frame } { for _ in 0u32..2u32 { let _ = nds.Frame.next() } }
+/// The color most of the corner has, other than `not`.
+fn common_color(seen: Vec<nds.Color>, not: nds.Color) -> nds.Color {
+    let (best, most) = (not, 0u64)
+    for c in seen {
+        if c == not { continue }
+        let n = 0u64
+        for d in seen { if c == d { n += 1 } }
+        if n > most { best = c; most = n }
+    }
+    best
+}
+/// Whether `after` is `before` with `a` and `b` in each other's place, and had `a` somewhere.
+fn traded(before: Vec<nds.Color>, after: Vec<nds.Color>, a: nds.Color, b: nds.Color) -> bool {
+    for i in 0..before.len() {
+        let want = if before[i] == a { b } else if before[i] == b { a } else { before[i] }
+        if after[i] != want { return false }
+    }
+    before.contains(a)
+}
+
+test "replaced colors change a sprite, and not its holes, the backdrop, text or the other screen" {
+    provide { nds.Console.Emulated } {
+        let back = rgb(3u32, 1u32, 9u32)
+        for screen in [nds.Screen.Top, nds.Screen.Bottom] {
+            nds.Video.backdrop_on(screen, back)
+            nds.Video.sprite(0u32, nds.Sprite { image: assets.ARROW, x: 0i32, y: 0i32, screen })
+        }
+        settle()
+        let (top, bottom) = (corner(.Top), corner(.Bottom))
+        let (ink, new) = (common_color(bottom, back), rgb(5u32, 30u32, 17u32))
+        assert ink != back && top == bottom
+        // What is behind the holes has the color that changes, and so has a letter.
+        // The second change of the same color is for nothing, and the bit of nds.Color.solid too.
+        nds.Palette.replace(.Bottom, [ink.solid(), back.bits().to_u16(), 32767u16, ink.bits().to_u16(), back.bits().to_u16()], [new.solid(), 0u16, 0u16, 0u16])
+        nds.Text.print_on(.Bottom, 20u32, 0u32, "#")
+        settle()
+        let after = corner(.Bottom)
+        for i in 0..after.len() { assert after[i] == if bottom[i] == ink { new } else { bottom[i] } }
+        assert after.contains(back) && corner(.Top) == top
+        let letter: Vec<nds.Color> = Vec.new()
+        for i in 0u32..64u32 { letter.push(nds.Console.EmulatedControl.pixel(.Bottom, i % 8u32, 160u32 + i / 8u32)) }
+        assert letter.contains(rgb(31u32, 31u32, 31u32)) && letter.contains(back)
+        nds.Palette.replace(.Bottom, [], [])
+        settle()
+        assert corner(.Bottom) == bottom
+    }
+}
+
+test "replaced colors change the layers in view and those shown later, tiles or many colors" {
+    provide { nds.Console.Emulated } {
+        let back = rgb(3u32, 1u32, 9u32)
+        let new = rgb(5u32, 30u32, 17u32)
+        for (screen, layer, picture) in [(nds.Screen.Bottom, 0u32, assets.BACKGROUND_WORLD), (nds.Screen.Top, 1u32, assets.BACKGROUND_WORLD),
+            (nds.Screen.Bottom, 2u32, assets.BACKGROUND_SUNSET), (nds.Screen.Top, 2u32, assets.BACKGROUND_SUNSET)] {
+            nds.Video.backdrop_on(screen, back)
+            nds.Layer.show(screen, layer, picture)
+            nds.Layer.scroll(screen, layer, 0i32, 100i32)
+            settle()
+            let before = corner(screen)
+            let ink = common_color(before, back)
+            assert !before.contains(new)
+            nds.Palette.replace(screen, [ink.bits().to_u16(), new.bits().to_u16()], [new.bits().to_u16(), ink.bits().to_u16()])
+            settle()
+            assert traded(before, corner(screen), ink, new)
+            // A second list starts from the picture's colors again, so this is not a color it has.
+            nds.Palette.replace(screen, [new.bits().to_u16()], [0u16])
+            settle()
+            assert corner(screen) == before
+            nds.Layer.remove(screen, layer)
+            // A long list, where all but the first color stay as they are.
+            let (from, to): (Vec<u16>, Vec<u16>) = ([ink.bits().to_u16()], [new.bits().to_u16()])
+            for c in 0u32..32768u32 { if c % 33u32 == 0u32 { from.push(c.to_u16()); to.push(c.to_u16()) } }
+            nds.Palette.replace(screen, from, to)
+            settle()
+            nds.Layer.show(screen, layer, picture)
+            nds.Layer.scroll(screen, layer, 0i32, 100i32)
+            settle()
+            assert traded(before, corner(screen), ink, new)
+            nds.Layer.remove(screen, layer)
+            nds.Palette.replace(screen, [], [])
+        }
+    }
+}
+
+test "a sprite of more than 15 colors and the canvas keep their colors" {
+    provide { nds.Console.Emulated } {
+        let (back, red) = (rgb(3u32, 1u32, 9u32), rgb(31u32, 0u32, 0u32))
+        nds.Video.backdrop(back)
+        nds.Canvas.open()
+        nds.Canvas.fill(40i32, 0i32, 24i32, 64i32, red)
+        nds.Video.draw(0u32, assets.PHOTO, 0i32, 0i32)
+        settle()
+        let before = corner(.Bottom)
+        let (from, to): (Vec<u16>, Vec<u16>) = (Vec.new(), Vec.new())
+        for c in before { if !from.contains(c.bits().to_u16()) { from.push(c.bits().to_u16()); to.push(992u16) } }
+        assert from.len() > 4 && before.contains(red)
+        nds.Palette.replace(.Bottom, from, to)
+        settle()
+        assert corner(.Bottom) == before
+    }
+}
 test "pasted pictures show on the canvas, holes and edges too" {
     provide { nds.Console.Emulated } {
         let (back, red) = (rgb(0u32, 0u32, 20u32), rgb(31u32, 0u32, 0u32))

@@ -67,6 +67,7 @@ test "right moves the hero" {
 | `nds.Frame` | Wait for the next frame, read keys and stylus |
 | `nds.Video` | 128 sprites per screen: turn, scale, flip, half see-through; background color, one for all or each row, and fades |
 | `nds.Layer` | Three scrolling tile layers per screen, of any size, with tiles you can change. They bend row by row, and the back one can turn and scale |
+| `nds.Palette` | Show other colors in place of those of the sprites and layers, without drawing them again |
 | `nds.Text` | 32x24 text on each screen |
 | `nds.Canvas` | Free pixels, boxes, lines and pasted pictures, on each screen |
 | `nds.Pixels` | Put pictures together in memory, with holes and cut at the edges |
@@ -108,6 +109,18 @@ test "right moves the hero" {
 
 The build says what to change when a file does not fit these rules.
 
+### Other colors for the same pictures
+
+`nds.Palette.replace` shows other colors in place of those in the PNGs, for a hit, a team or a sunset. The pictures stay where they are:
+
+```blood
+let red = nds.Color { r: 31u32, g: 0u32, b: 0u32 }.bits().to_u16()
+let blue = nds.Color { r: 0u32, g: 0u32, b: 31u32 }.bits().to_u16()
+nds.Palette.replace(.Bottom, [red], [blue])   // what is red in the pictures shows blue
+nds.Palette.replace(.Bottom, [], [])          // the pictures' own colors again
+```
+
+A list counts for every layer and every sprite of up to 15 colors on that screen. To change one picture alone, give it a shade that no other has. Sprites with more colors, the backdrop, text, the canvas and 3D keep theirs.
 ### Pictures loaded while the game runs
 
 A game with more art than fits in memory, or made of files from elsewhere, keeps pictures in lists of 16-bit pixels: a `nds.Color.solid` for each point, and 0 for a hole. With tiles of 16x16, one after another in a file:

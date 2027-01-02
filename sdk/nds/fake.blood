@@ -25,6 +25,8 @@ pub service FakeControl {
     fn sprite_count() -> u64;
     /// The picture in `layer`, and where it has scrolled.
     fn layer(screen: Screen, layer: u32) -> Option<Shown>;
+    /// What a picture's `color` shows as on `screen`, after [[nds.Palette.replace]].
+    fn color_on(screen: Screen, color: Color) -> Color;
     /// The text of a row of the top screen, without trailing spaces.
     fn row(row: u32) -> str;
     fn row_on(screen: Screen, row: u32) -> str;
@@ -47,6 +49,7 @@ priv struct FakeState {
     text: Vec<u8>,
     layers: Vec<Option<Shown>>,
     tiles: Map<u64, u32>,
+    swaps: Vec<Vec<(u32, u32)>>,
     tones: u64,
     played: Vec<Clip>,
     song: Option<Song>,
@@ -62,7 +65,7 @@ priv fn fake_state(move script: Vec<Input>) -> std.sync.Shared<std.sync.Mutex<Fa
     let layers: Vec<Option<Shown>> = Vec.new()
     for _ in 0u32..2u32 * LAYERS { layers.push(.None) }
     std.sync.Shared.new_mutex<FakeState>(FakeState {
-        script, frames: 0, slots, text: blank_text(), layers, tiles: Map.new(),
+        script, frames: 0, slots, text: blank_text(), layers, tiles: Map.new(), swaps: [Vec.new(), Vec.new()],
         tones: 0, played: Vec.new(), song: .None, save: Vec.new(), log: Vec.new()
     })
 }
@@ -110,7 +113,7 @@ priv fn tile_key(s: FakeState, screen: Screen, layer: u32, x: i32, y: i32) -> Op
     }
 }
 
-pub layer Fake(move script: Vec<Input>): Frame, Video, Layer, Text, Sound, Audio, Save, Log, FakeControl, LogOutput {
+pub layer Fake(move script: Vec<Input>): Frame, Video, Layer, Palette, Text, Sound, Audio, Save, Log, FakeControl, LogOutput {
     let state: std.sync.Shared<std.sync.Mutex<FakeState>> = fake_state(move script)
     fn next() -> Input {
         state.with_mutex<FakeState, Input>(|mut s: FakeState| {
@@ -167,6 +170,13 @@ pub layer Fake(move script: Vec<Input>): Frame, Video, Layer, Text, Sound, Audio
         })
     }
 
+    fn replace(screen: Screen, from: [u16], to: [u16]) {
+        state.with_mutex<FakeState, ()>(|mut s: FakeState| {
+            let swaps: Vec<(u32, u32)> = Vec.new()
+            for i in 0..from.len() { if i < to.len() { swaps.push((from[i].to_u32() & 32767u32, to[i].to_u32() & 32767u32)) } }
+            s.swaps[screen.id().to_u64()] = swaps
+        })
+    }
     fn print(row: u32, col: u32, text: str) {
         state.with_mutex<FakeState, ()>(|mut s: FakeState| { fake_print(mut s, .Top, row, col, text) })
     }
@@ -227,7 +237,14 @@ pub layer Fake(move script: Vec<Input>): Frame, Video, Layer, Text, Sound, Audio
             if layer < LAYERS { s.layers[layer_at(screen, layer)] } else { .None }
         })
     }
-    fn row(row: u32) -> str { state.with_mutex<FakeState, str>(|mut s: FakeState| { fake_row(s, .Top, row) }) }
+    fn color_on(screen: Screen, color: Color) -> Color {
+        state.with_mutex<FakeState, Color>(|mut s: FakeState| {
+            for (from, to) in s.swaps[screen.id().to_u64()] {
+                if from == color.bits() { return Color { r: to & 31u32, g: (to >> 5u32) & 31u32, b: to >> 10u32 } }
+            }
+            color
+        })
+    }    fn row(row: u32) -> str { state.with_mutex<FakeState, str>(|mut s: FakeState| { fake_row(s, .Top, row) }) }
     fn row_on(screen: Screen, row: u32) -> str { state.with_mutex<FakeState, str>(|mut s: FakeState| { fake_row(s, screen, row) }) }
     fn tones() -> u64 { state.with_mutex<FakeState, u64>(|mut s: FakeState| { s.tones }) }
     fn played() -> Vec<Clip> { state.with_mutex<FakeState, Vec<Clip>>(|mut s: FakeState| { s.played.clone() }) }

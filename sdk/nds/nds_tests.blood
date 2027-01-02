@@ -61,6 +61,24 @@ test "a layer scrolls, and its tiles repeat past the edges" {
     }
 }
 
+test "replaced colors are per screen, start from the picture's own and can be taken back" {
+    provide { Fake(Vec.new()) } {
+        let red = Color { r: 31u32, g: 0u32, b: 0u32 }
+        let blue = Color { r: 0u32, g: 0u32, b: 31u32 }
+        let green = Color { r: 0u32, g: 31u32, b: 0u32 }
+        let (r, g, b) = (red.bits().to_u16(), green.bits().to_u16(), blue.bits().to_u16())
+        assert FakeControl.color_on(.Bottom, red) == red
+        // The two change places, the second red does nothing, and neither does a color without a pair.
+        Palette.replace(.Bottom, [r, b, r, g], [b, r, g])
+        assert FakeControl.color_on(.Bottom, red) == blue && FakeControl.color_on(.Bottom, blue) == red
+        assert FakeControl.color_on(.Bottom, green) == green && FakeControl.color_on(.Top, red) == red
+        // The bit of Color.solid means nothing here.
+        Palette.replace(.Bottom, [green.solid()], [red.solid()])
+        assert FakeControl.color_on(.Bottom, green) == red && FakeControl.color_on(.Bottom, red) == red && FakeControl.color_on(.Bottom, blue) == blue
+        Palette.replace(.Bottom, [], [])
+        assert FakeControl.color_on(.Bottom, green) == green
+    }
+}
 test "each screen has its own text" {
     provide { Fake(Vec.new()) } {
         Text.print(2u32, 0u32, "up")
