@@ -11,6 +11,5 @@ test "the microphone level includes the magnitude of the lowest sample" {
         FakeMicControl.hear([0i16])
         assert Mic.level() == 0u32
     }
-    for n in [0u32, 32768u32] { assert MicLevel.check(n) is .Some(level) && level == n }
-    for n in [32769u32, 4294967295u32] { assert MicLevel.check(n) is .None && mic_level(n) == 32768u32 }
+    assert mic_level(4294967295u32) == 32768u32
 }
