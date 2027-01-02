@@ -623,6 +623,15 @@ test "a beacon's number that is not a Wi-Fi channel is unknown" {
     }
 }
 
+test "a DS's signal outside its radio's range is unknown, and a DSi's is not cut by it" {
+    for (n, known) in [(0u32, false), (1u32, true), (255u32, true), (256u32, false)] {
+        let out: [u32; 7] = [6u32, 65536u32 + n, 0u32, 0u32, 0u32, 0u32, 0u32]
+        let .Some(ds) = wifi_link(1u32, out) else { assert false; return }
+        if known { assert ds.signal is .Some(.Raw(s)) && s == n } else { assert ds.signal is .None }
+        assert wifi_link(2u32, out) is .Some(dsi) && dsi.signal == .Some(.Dbm(n.to_i32()))
+    }
+}
+
 test "the fake Wi-Fi link follows the connection and what the test sets" {
     provide { FakeDevice } {
         assert Wifi.link() is .None

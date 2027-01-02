@@ -589,7 +589,7 @@ priv fn link() -> bool needs { nds.Wifi, nds.Machine } {
     let dsi = nds.Machine.is_dsi()
     let signal = match l.signal {
         .Some(.Dbm(n)) => dsi && n >= -128i32 && n < 0i32,
-        .Some(.Raw(n)) => !dsi && n > 0u32 && n < 256u32,
+        .Some(.Raw(_)) => !dsi,
         .None => false,
     }
     signal && l.channel.is_some() && l.rx_packets > 0u32 && l.tx_packets > 0u32 && l.disconnects.is_some() == dsi

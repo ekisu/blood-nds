@@ -602,14 +602,18 @@ pub struct WifiIpv4 {
     mask: std.sys.Ipv4Addr,
 }
 
+/// In the DS radio's own units. Higher is stronger.
+pub type RawSignal = u32 where self >= 1 && self <= 255
+impl std.Eq for RawSignal { fn eq(a: RawSignal, b: RawSignal) -> bool { a.to_u64() == b.to_u64() } }
+impl std.Show for RawSignal { fn show(signal: RawSignal, mut s: str) { std.text.push_u64(mut s, signal.to_u64()) } }
+
 /// Signal strength of the joined access point. The DS and DSi radios use different scales.
 @derive(Copy, Eq)
 pub enum WifiSignal {
     /// A DSi's radio, in dBm. About -40 is strong and -90 weak.
     Dbm(i32)
-    /// A DS's radio, from 1 to 255 in the hardware's own units. Higher is stronger.
-    /// There is no conversion to dBm.
-    Raw(u32)
+    /// A DS's radio. There is no conversion to dBm.
+    Raw(RawSignal)
 }
 
 /// A 2.4 GHz channel.
