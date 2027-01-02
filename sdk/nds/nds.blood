@@ -321,12 +321,11 @@ pub service Space {
 
 // ---- sound ----
 
-/// Frequency of a square wave, up to 8,191 Hz. Use `ToneHz.check(n)` for a variable.
 pub type ToneHz = u32 where self <= 8191
 
 /// Simple square-wave sound.
 pub service Sound {
-    /// Play `hz`, up to 8,191, in the place of the last tone.
+    /// Replace the last tone with this one.
     fn tone(hz: ToneHz, ms: u32);
 }
 
