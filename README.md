@@ -32,6 +32,18 @@ To move a game to a newer blood-nds, run `nix flake update blood-nds`. When upgr
 2. Run `blood-nds sync`, then `blood pkg update` in workspaces with Blood dependencies such as `ui` or `tls`. Review `package.lock` and run `blood pkg fetch --frozen`. Commit the new pins and locks.
 3. Run `blood-nds check`. If you are moving from 0.0.25 or earlier, check the following rules. Each external package must declare its namespace. List sibling packages you call in `deps` or `test_deps`, and use public accessors for another package's private fields. In a pattern, `{ NAME }` now always makes a local: write `{ NAME: NAME }` to match a constant.
 
+`nds.Video.fade` now takes a `nds.FadeLevel`, an `i32` from -16 to 16, and no longer cuts other numbers. Calls with a number in range, such as `fade(.Top, -5i32)`, stay as they are. The compiler points at the rest:
+
+- A variable: compare it, which cuts it as before.
+
+  ```blood
+  fn dim(level: i32) needs { nds.Video } {
+      nds.Video.fade(.Top, if level < -16i32 { -16 } else if level > 16i32 { 16 } else { level })
+  }
+  ```
+
+- Your own layer for `nds.Video`: write `fn fade(screen: nds.Screen, level: nds.FadeLevel)` instead of `level: i32`. What it does with `level` can stay, as it is still an `i32`.
+
 A function asks for the parts of the console it uses, and `main` provides the real ones:
 
 ```blood
@@ -65,7 +77,7 @@ test "right moves the hero" {
 | Service | What it does |
 | --- | --- |
 | `nds.Frame` | Wait for the next frame, read keys and stylus |
-| `nds.Video` | 128 sprites per screen: turn, scale, flip, half see-through; background color, one for all or each row, and fades |
+| `nds.Video` | 128 sprites per screen: turn, scale, flip, see-through at a level of your choice; background color, one for all or each row, and fades |
 | `nds.Layer` | Three scrolling tile layers per screen, of any size, with tiles you can change. They bend row by row, and the back one can turn and scale |
 | `nds.Palette` | Show other colors in place of those of the sprites and layers, without drawing them again |
 | `nds.Text` | 32x24 text on each screen |
@@ -121,6 +133,33 @@ nds.Palette.replace(.Bottom, [], [])          // the pictures' own colors again
 ```
 
 A list counts for every layer and every sprite of up to 15 colors on that screen. To change one picture alone, give it a shade that no other has. Sprites with more colors, the backdrop, text, the canvas and 3D keep theirs.
+
+### How much of a ghost shows
+
+A sprite with `ghost: true` is see-through, half and half with what is behind it. `nds.Video.ghost_alpha` changes that for a screen, from 0, nothing, to 16, solid. A halo that comes in little by little:
+
+```blood
+fn show_halo() needs { nds.Frame, nds.Video } {
+    nds.Video.sprite(1u32, nds.Sprite { image: assets.HALO, x: 96i32, y: 64i32, ghost: true })
+    for n in 0u32..17u32 {
+        let _ = nds.Frame.next()
+        nds.Video.ghost_alpha(.Bottom, nds.GhostLevel(n))     // the halo gets n / 16, and what is behind it the rest
+    }
+}
+```
+
+A level is a `nds.GhostLevel`, a `u32` that is never above 16, so `ghost_alpha(.Bottom, 17)` does not compile. Neither does a variable that could be more. `nds.GhostLevel(n)` is for one that you know fits, as in the loop above: if it does not, the game stops. Compare any other first:
+
+```blood
+fn glow(power: u32) needs { nds.Video } {
+    nds.Video.ghost_alpha(.Bottom, if power > 16u32 { 16 } else { power })
+}
+```
+
+`nds.GhostLevel.check(power)` is another way, and answers an `Option`. `nds.Video.fade` takes a `nds.FadeLevel`, an `i32` from -16 to 16, in the same way.
+
+The level is one for all the ghosts of a screen, and changes at once: set it right after `nds.Frame.next`. Ghosts with more than 15 colors stay half and half. Sprites do not mix with each other, only with layers, the canvas, 3D and the backdrop.
+
 ### Pictures loaded while the game runs
 
 A game with more art than fits in memory, or made of files from elsewhere, keeps pictures in lists of 16-bit pixels: a `nds.Color.solid` for each point, and 0 for a hole. With tiles of 16x16, one after another in a file:

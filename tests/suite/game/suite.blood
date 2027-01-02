@@ -52,7 +52,15 @@ priv fn flat() needs { nds.Game, Tally } {
     nds.Video.sprite(1u32, nds.Sprite { image: assets.PHOTO, x: 70i32, y: 60i32, screen: .Top })
     wait(3u32)
     nds.Log.shot()
-    wait(150u32)
+    // For the eye, after the picture: the ghosts come in and the top screen gets brighter.
+    for n in 0u32..17u32 {
+        nds.Video.ghost_alpha(.Bottom, nds.GhostLevel.check(n) ?? 16)
+        nds.Video.fade(.Top, nds.FadeLevel(n.to_i32()))
+        wait(4u32)
+    }
+    nds.Video.ghost_alpha(.Bottom, 8)
+    nds.Video.fade(.Top, 0)
+    wait(82u32)
     for i in 0u32..11u32 { nds.Video.hide(i) }
     nds.Video.hide_on(.Top, 0u32)
     nds.Video.hide_on(.Top, 1u32)
