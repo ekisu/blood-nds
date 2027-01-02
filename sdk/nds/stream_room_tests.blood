@@ -1,0 +1,11 @@
+namespace nds
+
+test "the fake plays samples without taking up queue space" {
+    provide { FakeStream } {
+        Stream.begin(16000u32)
+        let room: StreamRoom = Stream.room()
+        assert room == 16384u32
+        assert Stream.feed([1i16]) == 1u32 && Stream.room() == room
+        Stream.end()
+    }
+}
