@@ -25,7 +25,7 @@ pub service FakeControl {
     /// Sprites on the bottom screen.
     fn sprite_count() -> SpriteCount;
     /// The picture in `layer`, and where it has scrolled.
-    fn layer(screen: Screen, layer: u32) -> Option<Shown>;
+    fn layer(screen: Screen, layer: LayerIndex) -> Option<Shown>;
     /// What a picture's `color` shows as on `screen`, after [[nds.Palette.replace]].
     fn color_on(screen: Screen, color: Color) -> Color;
     /// The level of the ghosts on `screen`, after [[nds.Video.ghost_alpha]].
@@ -103,12 +103,11 @@ priv fn fake_sprite(mut s: FakeState, screen: Screen, slot: u32, value: Option<S
 priv fn fake_slot(s: FakeState, screen: Screen, slot: u32) -> Option<Sprite> {
     if slot < SPRITES { s.slots[(screen.id() * SPRITES + slot).to_u64()] } else { .None }
 }
-priv fn layer_at(screen: Screen, layer: u32) -> u64 { (screen.id() * LAYERS + layer).to_u64() }
+priv fn layer_at(screen: Screen, layer: LayerIndex) -> u64 { (screen.id() * LAYERS + layer).to_u64() }
 
 priv fn cell(at: i32, size: i32) -> u64 { (((at % size) + size) % size).to_u64() }
 /// A name for one tile of one layer; positions repeat past the picture's edges, as on the console.
-priv fn tile_key(s: FakeState, screen: Screen, layer: u32, x: i32, y: i32) -> Option<u64> {
-    if layer >= LAYERS { return .None }
+priv fn tile_key(s: FakeState, screen: Screen, layer: LayerIndex, x: i32, y: i32) -> Option<u64> {
     match s.layers[layer_at(screen, layer)] {
         .Some(p) => .Some((layer_at(screen, layer) << 40u64) | (cell(y, p.picture.h / 8i32) << 20u64) | cell(x, p.picture.w / 8i32)),
         .None => .None,
@@ -140,20 +139,18 @@ pub layer Fake(move script: Vec<Input>): Frame, Video, Layer, Palette, Text, Sou
         state.with_mutex<FakeState, ()>(|mut s: FakeState| { s.ghosts[screen.id().to_u64()] = level })
     }
 
-    fn show(screen: Screen, layer: u32, picture: Background) {
+    fn show(screen: Screen, layer: LayerIndex, picture: Background) {
         state.with_mutex<FakeState, ()>(|mut s: FakeState| {
-            if layer < LAYERS { s.layers[layer_at(screen, layer)] = .Some(Shown { picture, x: 0i32, y: 0i32 }) }
+            s.layers[layer_at(screen, layer)] = .Some(Shown { picture, x: 0i32, y: 0i32 })
         })
     }
-    fn remove(screen: Screen, layer: u32) {
-        state.with_mutex<FakeState, ()>(|mut s: FakeState| { if layer < LAYERS { s.layers[layer_at(screen, layer)] = .None } })
+    fn remove(screen: Screen, layer: LayerIndex) {
+        state.with_mutex<FakeState, ()>(|mut s: FakeState| { s.layers[layer_at(screen, layer)] = .None })
     }
-    fn scroll(screen: Screen, layer: u32, x: i32, y: i32) {
+    fn scroll(screen: Screen, layer: LayerIndex, x: i32, y: i32) {
         state.with_mutex<FakeState, ()>(|mut s: FakeState| {
-            if layer < LAYERS {
-                let at = layer_at(screen, layer)
-                match s.layers[at] { .Some(p) => { s.layers[at] = .Some(Shown { picture: p.picture, x, y, angle: p.angle, scale: p.scale }) }, .None => {} }
-            }
+            let at = layer_at(screen, layer)
+            match s.layers[at] { .Some(p) => { s.layers[at] = .Some(Shown { picture: p.picture, x, y, angle: p.angle, scale: p.scale }) }, .None => {} }
         })
     }
     fn turn(screen: Screen, degrees: i32, scale: u32) {
@@ -162,14 +159,14 @@ pub layer Fake(move script: Vec<Input>): Frame, Video, Layer, Palette, Text, Sou
             match s.layers[at] { .Some(p) => { s.layers[at] = .Some(Shown { picture: p.picture, x: p.x, y: p.y, angle: degrees, scale }) }, .None => {} }
         })
     }
-    fn bend(screen: Screen, layer: u32, shifts: [i32]) { let _ = (screen, layer, shifts) }
+    fn bend(screen: Screen, layer: LayerIndex, shifts: [i32]) { let _ = (screen, layer, shifts) }
     /// Only tiles the test set itself: a fake does not know the picture's.
-    fn tile(screen: Screen, layer: u32, x: i32, y: i32) -> u32 {
+    fn tile(screen: Screen, layer: LayerIndex, x: i32, y: i32) -> u32 {
         state.with_mutex<FakeState, u32>(|mut s: FakeState| {
             match tile_key(s, screen, layer, x, y) { .Some(k) => s.tiles.get(k) ?? 0u32, .None => 0u32 }
         })
     }
-    fn set_tile(screen: Screen, layer: u32, x: i32, y: i32, tile: u32) {
+    fn set_tile(screen: Screen, layer: LayerIndex, x: i32, y: i32, tile: u32) {
         state.with_mutex<FakeState, ()>(|mut s: FakeState| {
             match tile_key(s, screen, layer, x, y) { .Some(k) => { s.tiles.insert(k, tile) }, .None => {} }
         })
@@ -237,9 +234,9 @@ pub layer Fake(move script: Vec<Input>): Frame, Video, Layer, Palette, Text, Sou
             SpriteCount(n) // at most one for each slot
         })
     }
-    fn layer(screen: Screen, layer: u32) -> Option<Shown> {
+    fn layer(screen: Screen, layer: LayerIndex) -> Option<Shown> {
         state.with_mutex<FakeState, Option<Shown>>(|mut s: FakeState| {
-            if layer < LAYERS { s.layers[layer_at(screen, layer)] } else { .None }
+            s.layers[layer_at(screen, layer)]
         })
     }
     fn color_on(screen: Screen, color: Color) -> Color {

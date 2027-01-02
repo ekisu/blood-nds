@@ -178,13 +178,13 @@ pub layer HardwareVideo: Frame, Video, Text, Log needs { Shim } {
 }
 
 pub layer HardwareLayer: Layer needs { Shim } {
-    fn show(screen: Screen, layer: u32, picture: Background) { Shim.layer_show(screen.id(), layer, picture.id) }
-    fn remove(screen: Screen, layer: u32) { Shim.layer_hide(screen.id(), layer) }
-    fn scroll(screen: Screen, layer: u32, x: i32, y: i32) { Shim.layer_scroll(screen.id(), layer, x, y) }
+    fn show(screen: Screen, layer: LayerIndex, picture: Background) { Shim.layer_show(screen.id(), layer, picture.id) }
+    fn remove(screen: Screen, layer: LayerIndex) { Shim.layer_hide(screen.id(), layer) }
+    fn scroll(screen: Screen, layer: LayerIndex, x: i32, y: i32) { Shim.layer_scroll(screen.id(), layer, x, y) }
     fn turn(screen: Screen, degrees: i32, scale: u32) { Shim.layer_turn(screen.id(), degrees, scale) }
-    fn bend(screen: Screen, layer: u32, shifts: [i32]) { Shim.layer_bend(screen.id(), layer, shifts) }
-    fn tile(screen: Screen, layer: u32, x: i32, y: i32) -> u32 { Shim.tile(screen.id(), layer, x, y) }
-    fn set_tile(screen: Screen, layer: u32, x: i32, y: i32, tile: u32) { Shim.tile_set(screen.id(), layer, x, y, tile) }
+    fn bend(screen: Screen, layer: LayerIndex, shifts: [i32]) { Shim.layer_bend(screen.id(), layer, shifts) }
+    fn tile(screen: Screen, layer: LayerIndex, x: i32, y: i32) -> u32 { Shim.tile(screen.id(), layer, x, y) }
+    fn set_tile(screen: Screen, layer: LayerIndex, x: i32, y: i32, tile: u32) { Shim.tile_set(screen.id(), layer, x, y, tile) }
 }
 
 pub layer HardwarePalette: Palette needs { Shim } {

@@ -75,6 +75,24 @@ test "a layer scrolls, and its tiles repeat past the edges" {
     }
 }
 
+test "the three layers of each screen keep their own picture, place and tiles" {
+    provide { Fake(Vec.new()) } {
+        let hills = Background { id: 0u32, w: 512i32, h: 256i32 }
+        for n in 0u32..LAYERS {
+            Layer.show(.Top, LayerIndex(n), hills)
+            Layer.scroll(.Top, LayerIndex(n), n.to_i32(), -1i32)
+            Layer.set_tile(.Top, LayerIndex(n), 0i32, 0i32, n + 1u32)
+        }
+        for n in 0u32..LAYERS {
+            let layer = LayerIndex(n)
+            assert FakeControl.layer(.Top, layer) == .Some(Shown { picture: hills, x: n.to_i32(), y: -1i32 }) && Layer.tile(.Top, layer, 0i32, 0i32) == n + 1u32
+            assert FakeControl.layer(.Bottom, layer) is .None
+            Layer.remove(.Top, layer)
+            assert FakeControl.layer(.Top, layer) is .None
+        }
+    }
+}
+
 test "replaced colors are per screen, start from the picture's own and can be taken back" {
     provide { Fake(Vec.new()) } {
         let red = Color { r: 31u32, g: 0u32, b: 0u32 }

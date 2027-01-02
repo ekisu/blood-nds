@@ -188,14 +188,15 @@ pub service Video {
     fn ghost_alpha(screen: Screen, level: GhostLevel) { let _ = (screen, level) }
 }
 
+pub type LayerIndex = u32 where self < LAYERS
 /// Three scrolling tile layers per screen; layer 0 is in front. A screen holds 1,023 distinct 8x8
 /// tiles. A layer can be any size and repeats past its edges. A picture with too many colors for
 /// tiles goes on layer 2 only, with up to 224 colors in 256x256 pixels.
 pub service Layer {
-    fn show(screen: Screen, layer: u32, picture: Background);
-    fn remove(screen: Screen, layer: u32);
+    fn show(screen: Screen, layer: LayerIndex, picture: Background);
+    fn remove(screen: Screen, layer: LayerIndex);
     /// Put the picture's point `x`, `y` at the screen's top left corner.
-    fn scroll(screen: Screen, layer: u32, x: i32, y: i32);
+    fn scroll(screen: Screen, layer: LayerIndex, x: i32, y: i32);
     /// Turn layer 2 clockwise around the middle of the screen, in degrees, and scale it: 256 is the
     /// real size and 512 double. Its picture can have up to 256x256 pixels. On the bottom screen,
     /// this cannot be used together with [[nds.Space]].
@@ -203,11 +204,11 @@ pub service Layer {
     /// Move each of the screen's 192 rows of a layer sideways by its own number of pixels, -120 to
     /// 120, for water, heat or a road. An empty list, or another picture, makes it straight. It does
     /// nothing while the layer is turned or has many colors.
-    fn bend(screen: Screen, layer: u32, shifts: [i32]);
+    fn bend(screen: Screen, layer: LayerIndex, shifts: [i32]);
     /// The tile at column `x` and row `y`. 0 is empty; other values are for [[nds.Layer.set_tile]].
-    fn tile(screen: Screen, layer: u32, x: i32, y: i32) -> u32;
+    fn tile(screen: Screen, layer: LayerIndex, x: i32, y: i32) -> u32;
     /// Change one tile to 0 or to a value read from the same layer.
-    fn set_tile(screen: Screen, layer: u32, x: i32, y: i32, tile: u32);
+    fn set_tile(screen: Screen, layer: LayerIndex, x: i32, y: i32, tile: u32);
 }
 
 /// Other colors for the pictures in `assets/`, for a flash, a team's colors or a sunset. Nothing is
