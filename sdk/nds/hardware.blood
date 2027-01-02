@@ -247,7 +247,7 @@ pub layer HardwareSound: Sound, Audio needs { Shim } {
 }
 
 pub layer HardwareStream: Stream needs { Shim } {
-    fn begin(rate: u32) { Shim.stream_start(rate) }
+    fn begin(rate: StreamRate) { Shim.stream_start(rate) }
     fn room() -> u32 { Shim.stream_room() }
     fn feed(samples: [i16]) -> u32 { Shim.stream_write(samples) }
     fn end() { Shim.stream_stop() }

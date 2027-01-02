@@ -351,10 +351,13 @@ pub service Audio {
     fn music_playing() -> bool;
 }
 
+/// Playback rate in samples a second. Use `StreamRate.check(n)` for a variable.
+pub type StreamRate = u32 where self >= 1024 && self <= 32768
+
 /// Sound the program makes itself, one sample at a time.
 pub service Stream {
     /// Play what [[nds.Stream.feed]] gets at `rate` samples a second, 1,024 to 32,768.
-    fn begin(rate: u32);
+    fn begin(rate: StreamRate);
     /// How many samples fit now; 16,384 when nothing waits.
     fn room() -> u32;
     /// Queue samples and return how many fit. An empty queue is silent.

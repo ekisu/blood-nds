@@ -1,0 +1,14 @@
+namespace nds
+
+test "a stream plays at 1024 through 32768 samples a second" {
+    provide { FakeStream } {
+        for n in [1024u32, 32768u32] {
+            if StreamRate.check(n) is .Some(rate) {
+                assert rate == n
+                Stream.begin(rate)
+                Stream.end()
+            } else { assert false }
+        }
+        for n in [0u32, 1023u32, 32769u32, 4294967295u32] { assert StreamRate.check(n) is .None }
+    }
+}
