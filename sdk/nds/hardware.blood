@@ -159,7 +159,7 @@ pub layer HardwareVideo: Frame, Video, Text, Log needs { Shim } {
     }
     fn draw(slot: u32, image: Image, x: i32, y: i32) { Shim.sprite(0u32, slot, image.id, x, y, 0u32, 0i32, 256u32) }
     fn sprite(slot: u32, s: Sprite) {
-        let flags = bit(s.flip_x, 1u32) | bit(s.flip_y, 2u32) | bit(s.ghost, 4u32) | (s.behind & 3u32) << 4u32
+        let flags = bit(s.flip_x, 1u32) | bit(s.flip_y, 2u32) | bit(s.ghost, 4u32) | s.behind << 4u32
         Shim.sprite(s.screen.id(), slot, s.image.id, s.x, s.y, flags, s.angle, s.scale)
     }
     fn hide(slot: u32) { Shim.hide(0u32, slot) }
