@@ -480,7 +480,6 @@ pub service Clock {
     fn micros() -> u64;
 }
 
-/// How full the battery is: 15 is full and 0 empty.
 pub type BatteryLevel = u32 where self <= 15
 impl std.Eq for BatteryLevel { fn eq(a: BatteryLevel, b: BatteryLevel) -> bool { a.to_u64() == b.to_u64() } }
 impl std.Show for BatteryLevel { fn show(level: BatteryLevel, mut s: str) { std.text.push_u64(mut s, level.to_u64()) } }
