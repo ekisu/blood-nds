@@ -1,0 +1,17 @@
+namespace nds7
+
+test "the ARM7 keypad has ten bits" {
+    provide { Fake } {
+        for n in [0u32, 1023u32] {
+            assert KeyMask.check(n) is .Some(mask) && mask == n
+            FakeControl.set_keys(n)
+            let keys: KeyMask = Input.keys()
+            assert keys == n
+        }
+        for n in [1024u32, 1025u32, 4294967295u32] {
+            assert KeyMask.check(n) is .None
+            FakeControl.set_keys(n)
+            assert Input.keys() == (n & 1023u32)
+        }
+    }
+}
