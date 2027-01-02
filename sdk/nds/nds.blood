@@ -362,10 +362,13 @@ pub service Stream {
     fn end();
 }
 
+/// Recording rate in samples a second. Use `MicRate.check(n)` for a variable.
+pub type MicRate = u32 where self >= 1000 && self <= 16000
+
 /// Sound from the microphone.
 pub service Mic {
     /// Listen at `rate` samples a second, 1,000 to 16,000.
-    fn start(rate: u32) -> bool;
+    fn start(rate: MicRate) -> bool;
     fn stop();
     /// How loud it is now, 0 to 32768. A blow is loud.
     fn level() -> u32;
