@@ -37,7 +37,7 @@ priv fn rules_of_files() needs { nds.Files } {
     assert nds.Files.remove("/rules.txt") && !nds.Files.remove("/rules.txt")
     assert nds.Files.read("/rules.txt") is .None
 
-    let day = nds.Time { year: 2026u32, month: 12u32, day: 24u32, hour: 21u32, minute: 45u32, second: 58u32, weekday: 4u32 }
+    let day = nds.Time { year: 2026u32, month: 12u32, day: 24u32, hour: 21u32, minute: 45u32, second: 58u32, weekday: .Thu }
     assert nds.Files.make_folder("/rules") && nds.Files.write("/rules/a.txt", b"hello") && !nds.Files.remove("/rules")
     assert nds.Files.set_changed("/rules/a.txt", day)
     let file = nds.Entry { name: "a.txt", folder: false, size: 5u32, changed: .Some(day) }

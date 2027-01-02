@@ -1,5 +1,21 @@
 namespace nds
 
+test "FAT dates recover the weekday across leap day" {
+    let week: [(u32, u32, std.time.Weekday); 7] = [
+        (2, 26, .Mon), (2, 27, .Tue), (2, 28, .Wed), (2, 29, .Thu),
+        (3, 1, .Fri), (3, 2, .Sat), (3, 3, .Sun),
+    ]
+    for (month, day, weekday) in week {
+        let date = Time { year: 2024, month, day, hour: 12, minute: 0, second: 0, weekday }
+        assert time_of_fat(fat_of_time(date)) == .Some(date)
+    }
+}
+
+test "only an absent FAT date leaves the file time unknown" {
+    assert time_of_fat(1u32) is .None
+    assert time_of_fat(15u32 << 21u32) is .Some(Time { month: 15u32, day: 0u32, .. })
+}
+
 test "sleep slices follow one deadline across early and late wakes" {
     let start = 4294967290u64
     let end = start.saturating_add(clock_wait_us(std.time.Duration { ns: 300000001i64 }))

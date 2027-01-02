@@ -134,7 +134,7 @@ test "HTTPS shows the configured date and waits for explicit UTC confirmation" {
     let a = nds.Key.A.bit()
     provide { nds.Fake([nds.Input { held: a }, nds.Input { pressed: a }]), nds.FakeMachine } {
         nds.FakeMachineControl.set_time(nds.Time {
-            year: 2026, month: 8, day: 9, hour: 3, minute: 4, second: 5, weekday: 0,
+            year: 2026, month: 8, day: 9, hour: 3, minute: 4, second: 5, weekday: .Sun,
         })
         assert confirm_utc()
         assert nds.FakeControl.frames() == 2

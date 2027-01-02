@@ -17,6 +17,18 @@ even for `std.time.Timer`. The [stopwatch](../examples/stopwatch/game/main.blood
 uses only the counter. Press A to measure a 125 ms pause, B to restart and
 Start to leave.
 
+## Weekdays
+
+`nds.Clock.now().weekday` and the weekday of a file's `changed` time use
+`std.time.Weekday`. Compare with `.Sun` or `.Sat`, for example, and use
+`std.time.weekday_short(t.weekday)` for a label such as `Thu`.
+
+The console counts from Sunday (0) to Saturday (6). Blood orders weekdays
+from `.Mon` to `.Sun`. When updating a game, replace `weekday: 0` with
+`weekday: .Sun` and `weekday: 4` with `weekday: .Thu`. If the clock read
+fails, the numeric fields are zero and the weekday is `.Sun`. FAT stores
+only the date and time, so `nds.Files.set_changed` ignores the weekday.
+
 ## Elapsed time and deadlines
 
 ```blood
