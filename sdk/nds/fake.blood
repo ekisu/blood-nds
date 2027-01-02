@@ -13,6 +13,7 @@ pub struct Drawn { pub image: Image, pub x: i32, pub y: i32 }
 @derive(Copy, Eq)
 pub struct Shown { pub picture: Background, pub x: i32, pub y: i32, pub angle: i32 = 0i32, pub scale: u32 = 256u32 }
 
+pub type SpriteCount = u64 where self <= 128
 /// What a test can ask the fake console.
 pub service FakeControl {
     /// Frames shown so far.
@@ -22,7 +23,7 @@ pub service FakeControl {
     /// The same with everything a sprite can do, on either screen.
     fn sprite_on(screen: Screen, slot: u32) -> Option<Sprite>;
     /// Sprites on the bottom screen.
-    fn sprite_count() -> u64;
+    fn sprite_count() -> SpriteCount;
     /// The picture in `layer`, and where it has scrolled.
     fn layer(screen: Screen, layer: u32) -> Option<Shown>;
     /// What a picture's `color` shows as on `screen`, after [[nds.Palette.replace]].
@@ -231,11 +232,11 @@ pub layer Fake(move script: Vec<Input>): Frame, Video, Layer, Palette, Text, Sou
             match fake_slot(s, .Bottom, slot) { .Some(d) => .Some(Drawn { image: d.image, x: d.x, y: d.y }), .None => .None }
         })
     }
-    fn sprite_count() -> u64 {
-        state.with_mutex<FakeState, u64>(|mut s: FakeState| {
+    fn sprite_count() -> SpriteCount {
+        state.with_mutex<FakeState, SpriteCount>(|mut s: FakeState| {
             let n = 0u64
             for slot in 0u32..SPRITES { if fake_slot(s, .Bottom, slot) is .Some(_) { n += 1 } }
-            n
+            SpriteCount(n) // at most one for each slot
         })
     }
     fn layer(screen: Screen, layer: u32) -> Option<Shown> {
