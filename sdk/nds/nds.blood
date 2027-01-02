@@ -356,11 +356,14 @@ pub service Stream {
     /// Play what [[nds.Stream.feed]] gets at `rate` samples a second, 1,024 to 32,768.
     fn begin(rate: u32);
     /// How many samples fit now; 16,384 when nothing waits.
-    fn room() -> u32;
+    fn room() -> StreamRoom;
     /// Queue samples and return how many fit. An empty queue is silent.
     fn feed(samples: [i16]) -> u32;
     fn end();
 }
+
+/// Samples that fit in the stream queue now, from 0 to 16,384.
+pub type StreamRoom = u32 where self <= 16384
 
 /// Sound from the microphone.
 pub service Mic {

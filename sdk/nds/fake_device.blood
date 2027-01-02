@@ -416,7 +416,7 @@ pub service FakeStreamControl {
 pub layer FakeStream: Stream, FakeStreamControl {
     let state: std.sync.Shared<std.sync.Mutex<Vec<i16>>> = std.sync.Shared.new_mutex<Vec<i16>>(Vec.new())
     fn begin(rate: u32) { let _ = rate }
-    fn room() -> u32 { 16384u32 }
+    fn room() -> StreamRoom { 16384u32 }
     fn feed(samples: [i16]) -> u32 {
         state.with_mutex<Vec<i16>, ()>(|mut s: Vec<i16>| { for v in samples { s.push(v) } })
         samples.len().to_u32()

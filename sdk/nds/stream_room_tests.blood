@@ -1,0 +1,13 @@
+namespace nds
+
+test "stream room runs from no space to an empty queue" {
+    provide { FakeStream } {
+        Stream.begin(16000u32)
+        let room: StreamRoom = Stream.room()
+        assert room == 16384u32
+        assert Stream.feed([1i16]) == 1u32 && Stream.room() == room
+        Stream.end()
+    }
+    for n in [0u32, 16384u32] { assert StreamRoom.check(n) is .Some(room) && room == n }
+    for n in [16385u32, 4294967295u32] { assert StreamRoom.check(n) is .None }
+}
