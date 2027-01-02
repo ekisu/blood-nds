@@ -156,11 +156,11 @@ const ONE: u32 = 0x3F800000
 fn cover(a: f32, b: f32) -> u32 { if a.to_bits() == ONE && b.to_bits() == ONE { 32u32 } else { (a * b * 32.0 + 0.5).to_u32() } }
 
 /// Linear light to the 0 to 31 steps of the screen.
-fn five(v: f32) -> u32 {
+fn five(v: f32) -> nds.ColorChannel {
     let want = (ui.clamp01(v) * 961.0).to_u32()
     let n = 0u32
     while n < 31u32 && n * n + n < want { n += 1u32 }
-    n
+    n % 32u32 // n itself: the compiler does not see that the loop ends at 31
 }
 /// The console's nearest color, for drawing beside the interface.
 pub fn color(c: ui.Color) -> nds.Color { nds.Color { r: five(c.r), g: five(c.g), b: five(c.b) } }

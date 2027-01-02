@@ -60,9 +60,14 @@ pub fn Input.holds(i: Input, k: Key) -> bool { i.held & k.bit() != 0u32 }
 /// Whether `k` went down this frame.
 pub fn Input.presses(i: Input, k: Key) -> bool { i.pressed & k.bit() != 0u32 }
 
-/// A 15-bit color; each channel goes from 0 to 31.
+/// How much red, green or blue a [[nds.Color]] has, from 0 to 31. Made like [[nds.GhostLevel]]; `n % 32u32`
+/// also makes one, out of the low 5 bits of `n`.
+pub type ColorChannel = u32 where self <= 31
+impl std.Show for ColorChannel { fn show(c: ColorChannel, mut s: str) { std.text.push_u64(mut s, c.to_u64()) } }
+
+/// A 15-bit color.
 @derive(Copy, Eq)
-pub struct Color { pub r: u32, pub g: u32, pub b: u32 }
+pub struct Color { pub r: ColorChannel, pub g: ColorChannel, pub b: ColorChannel }
 
 /// The color as the hardware stores it.
 pub fn Color.bits(c: Color) -> u32 { (c.r & 31u32) | (c.g & 31u32) << 5u32 | (c.b & 31u32) << 10u32 }

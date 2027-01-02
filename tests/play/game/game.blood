@@ -1,7 +1,7 @@
 /// For `tests/play`: says what the player holds, and shows what the engine without a capture can do.
 namespace game
 
-priv fn rgb(r: u32, g: u32, b: u32) -> nds.Color { nds.Color { r, g, b } }
+priv fn rgb(r: u32, g: u32, b: u32) -> nds.Color { nds.Color { r: r % 32u32, g: g % 32u32, b: b % 32u32 } }
 
 /// The next frame, and a line in the log when the controls changed.
 priv fn turn(mut last: str) -> nds.Input needs { nds.Frame, nds.Log } {
