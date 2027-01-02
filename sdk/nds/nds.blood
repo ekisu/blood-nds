@@ -64,7 +64,6 @@ pub fn Input.presses(i: Input, k: Key) -> bool { i.pressed & k.bit() != 0u32 }
 @derive(Copy, Eq)
 pub struct Color { pub r: u32, pub g: u32, pub b: u32 }
 
-/// A packed color without the high bit of a pixel.
 pub type Rgb15 = u32 where self <= 32767
 
 impl std.Eq for Rgb15 {
@@ -75,7 +74,7 @@ impl std.Eq for Rgb15 {
     }
 }
 
-/// The color as the hardware stores it.
+/// The hardware stores red in the low five bits, then green and blue.
 pub fn Color.bits(c: Color) -> Rgb15 {
     Rgb15((c.r & 31u32) | (c.g & 31u32) << 5u32 | (c.b & 31u32) << 10u32)
 }
