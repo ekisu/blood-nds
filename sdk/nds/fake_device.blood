@@ -4,8 +4,8 @@ namespace nds
 /// What a test can ask or arrange around the fake device.
 pub service FakeScreen {
     /// The canvas pixel that shows at `x`, `y` as [[nds.Color.bits]]; nothing outside the screen or while the canvas is closed.
-    fn pixel(x: i32, y: i32) -> Option<u32>;
-    fn pixel_on(screen: Screen, x: i32, y: i32) -> Option<u32>;
+    fn pixel(x: i32, y: i32) -> Option<Rgb15>;
+    fn pixel_on(screen: Screen, x: i32, y: i32) -> Option<Rgb15>;
     /// Models drawn so far.
     fn things() -> u64;
 }
@@ -95,10 +95,11 @@ priv fn canvas_pixels(mut s: CanvasState, screen: Screen, x: i32, y: i32, w: i32
         i += 1i32
     }
 }
-priv fn canvas_pixel(s: CanvasState, screen: Screen, x: i32, y: i32) -> Option<u32> {
+priv fn canvas_pixel(s: CanvasState, screen: Screen, x: i32, y: i32) -> Option<Rgb15> {
     let at = screen.id().to_u64()
     if !s.cells[at].is_empty() && x >= 0i32 && x < SCREEN_W && y >= 0i32 && y < SCREEN_H {
-        .Some(s.cells[at][((y + s.corners[at].y) % SCREEN_H * SCREEN_W + (x + s.corners[at].x) % SCREEN_W).to_u64()].to_u32() & 32767u32)
+        let i = (y + s.corners[at].y) % SCREEN_H * SCREEN_W + (x + s.corners[at].x) % SCREEN_W
+        .Some(Rgb15(s.cells[at][i.to_u64()].to_u32() & 32767u32))
     } else { .None }
 }
 
@@ -148,8 +149,8 @@ pub layer FakeCanvas: Canvas, Space, FakeScreen {
         state.with_mutex<CanvasState, ()>(|mut s: CanvasState| { s.things += 1 })
     }
     fn triangles(corners: [f32], color: Color, alpha: PolygonAlpha) { let _ = (corners, color, alpha) }
-    fn pixel(x: i32, y: i32) -> Option<u32> { state.with_mutex<CanvasState, Option<u32>>(|mut s: CanvasState| { canvas_pixel(s, .Bottom, x, y) }) }
-    fn pixel_on(screen: Screen, x: i32, y: i32) -> Option<u32> { state.with_mutex<CanvasState, Option<u32>>(|mut s: CanvasState| { canvas_pixel(s, screen, x, y) }) }
+    fn pixel(x: i32, y: i32) -> Option<Rgb15> { state.with_mutex<CanvasState, Option<Rgb15>>(|mut s: CanvasState| { canvas_pixel(s, .Bottom, x, y) }) }
+    fn pixel_on(screen: Screen, x: i32, y: i32) -> Option<Rgb15> { state.with_mutex<CanvasState, Option<Rgb15>>(|mut s: CanvasState| { canvas_pixel(s, screen, x, y) }) }
     fn things() -> u64 { state.with_mutex<CanvasState, u64>(|mut s: CanvasState| { s.things }) }
 }
 

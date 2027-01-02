@@ -74,8 +74,20 @@ impl std.Show for ColorChannel { fn show(c: ColorChannel, mut s: str) { std.text
 @derive(Copy, Eq)
 pub struct Color { pub r: ColorChannel, pub g: ColorChannel, pub b: ColorChannel }
 
-/// The color as the hardware stores it.
-pub fn Color.bits(c: Color) -> u32 { (c.r & 31u32) | (c.g & 31u32) << 5u32 | (c.b & 31u32) << 10u32 }
+pub type Rgb15 = u32 where self <= 32767
+
+impl std.Eq for Rgb15 {
+    fn eq(a: Rgb15, b: Rgb15) -> bool {
+        let x: u32 = a
+        let y: u32 = b
+        x == y
+    }
+}
+
+/// The hardware stores red in the low five bits, then green and blue.
+pub fn Color.bits(c: Color) -> Rgb15 {
+    Rgb15((c.r & 31u32) | (c.g & 31u32) << 5u32 | (c.b & 31u32) << 10u32)
+}
 
 pub type SolidPixel = u16 where self >= 32768
 
