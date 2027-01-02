@@ -116,6 +116,22 @@ test "levels hold their range and nothing else" {
     for n in [-2147483648i32, -17i32] { assert FadeLevel.check(n) is .None && nearest_fade(n) == -16i32 }
     for n in [17i32, 2147483647i32] { assert FadeLevel.check(n) is .None && nearest_fade(n) == 16i32 }
 }
+test "each screen has 24 rows of text, 0 to 23" {
+    provide { Fake(Vec.new()) } {
+        for n in 0u32..26u32 {
+            // Comparing makes a row of a number from elsewhere.
+            if n < TEXT_ROWS {
+                Text.print(n, 0u32, "up $n")
+                assert FakeControl.row(n) == "up $n" && FakeControl.row_on(.Bottom, n) == ""
+            }
+            assert TextRow.check(n).is_some() == (n < TEXT_ROWS)
+        }
+        assert TextRow.check(4294967295u32) is .None
+        Text.print_on(.Bottom, 23, 0u32, "down")
+        assert FakeControl.row_on(.Bottom, 23) == "down" && FakeControl.row(23) == "up 23"
+    }
+}
+
 test "each screen has its own text" {
     provide { Fake(Vec.new()) } {
         Text.print(2u32, 0u32, "up")

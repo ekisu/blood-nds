@@ -215,12 +215,14 @@ pub service Palette {
     /// The first of two equal colors in `from` counts, and what is over in the longer list does not.
     fn replace(screen: Screen, from: [u16], to: [u16]);
 }
+/// A row of a screen's text, from 0 at the top to 23. Made like [[nds.GhostLevel]].
+pub type TextRow = u32 where self < TEXT_ROWS
 /// ASCII text, 32 columns by 24 rows on each screen, in front of the rest.
 pub service Text {
     /// Print on the top screen; what does not fit in the row is cut.
-    fn print(row: u32, col: u32, text: str);
+    fn print(row: TextRow, col: u32, text: str);
     /// Print on `screen`. The bottom screen has no text while [[nds.Space]] is in use.
-    fn print_on(screen: Screen, row: u32, col: u32, text: str);
+    fn print_on(screen: Screen, row: TextRow, col: u32, text: str);
     /// Clear the top screen's text.
     fn clear();
     fn clear_on(screen: Screen);
