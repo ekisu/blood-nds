@@ -180,7 +180,7 @@ test "each screen has its own fake canvas" {
         Canvas.paste_on(.Top, [red.solid(), 0u16], Cut { wide: 2i32, w: 2i32, h: 1i32 }, 20i32, 20i32)
         assert FakeScreen.pixel(1i32, 1i32) == .None && FakeScreen.pixel_on(.Bottom, 1i32, 1i32) == .None
         for (x, y, color) in [(2i32, 2i32, 31u32), (3i32, 2i32, 0u32), (5i32, 7i32, 31u32), (8i32, 0i32, 3u32), (20i32, 20i32, 31u32), (21i32, 20i32, 0u32)] {
-            assert FakeScreen.pixel_on(.Top, x, y) == .Some(color)
+            assert FakeScreen.pixel_on(.Top, x, y) is .Some(bits) && bits == color
         }
         Canvas.open()
         assert FakeScreen.pixel(2i32, 2i32) == .Some(0u32)

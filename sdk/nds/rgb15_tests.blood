@@ -1,0 +1,17 @@
+namespace nds
+
+test "packed colors and fake canvas pixels have fifteen bits" {
+    let black: Rgb15 = Color { r: 0u32, g: 0u32, b: 0u32 }.bits()
+    let white: Rgb15 = Color { r: 31u32, g: 31u32, b: 31u32 }.bits()
+    assert black == 0u32 && white == 32767u32
+    for n in [0u32, 32767u32] { assert Rgb15.check(n) is .Some(bits) && bits == n }
+    for n in [32768u32, 4294967295u32] { assert Rgb15.check(n) is .None }
+    provide { FakeCanvas } {
+        assert FakeScreen.pixel(0i32, 0i32) == .None
+        Canvas.open()
+        Canvas.pixels(0i32, 0i32, 2i32, [32768u16, 65535u16])
+        assert FakeScreen.pixel(0i32, 0i32) == .Some(black) && FakeScreen.pixel(0i32, 0i32) != .Some(white)
+        assert FakeScreen.pixel_on(.Bottom, 1i32, 0i32) == .Some(white)
+        assert FakeScreen.pixel(-1i32, 0i32) == .None
+    }
+}
