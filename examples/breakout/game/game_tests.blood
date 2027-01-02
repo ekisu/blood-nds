@@ -31,7 +31,7 @@ test "random play keeps the game sound" (seed: u64) {
     for _ in 0..20000 {
         r = (r * 1103515245u64 + 12345u64) % 2147483648u64
         let bits = (r / 65536u64).to_u32()
-        let input = nds.Input { held: bits & 48u32, pressed: bits & 1u32 }
+        let input = nds.Input { held: nds.KeyMask.from_bits(bits & 48u32), pressed: nds.KeyMask.from_bits(bits & 1u32) }
         let _ = step(mut g, input)
         let (x, _) = g.ball()
         assert x >= 0i32 && x <= nds.SCREEN_W - BALL

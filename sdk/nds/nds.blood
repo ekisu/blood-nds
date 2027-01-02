@@ -31,8 +31,14 @@ pub fn Screen.id(s: Screen) -> u32 { match s { .Bottom => 0u32, .Top => 1u32 } }
 @derive(Copy, Eq)
 pub enum Key { A, B, Select, Start, Right, Left, Up, Down, R, L, X, Y }
 
+/// Any combination of the twelve buttons. Use `KeyMask.check(n)` for a variable.
+pub type KeyMask = u32 where self <= 4095
+
+/// Keep just the button bits, for example after combining keys with `|`.
+pub fn KeyMask.from_bits(raw: u32) -> KeyMask { KeyMask(raw & 4095u32) }
+
 /// The bit `k` holds in [[nds.Input]].
-pub fn Key.bit(k: Key) -> u32 {
+pub fn Key.bit(k: Key) -> KeyMask {
     match k {
         .A => 1u32, .B => 2u32, .Select => 4u32, .Start => 8u32,
         .Right => 16u32, .Left => 32u32, .Up => 64u32, .Down => 128u32,
@@ -48,9 +54,9 @@ pub struct Point { pub x: i32, pub y: i32 }
 @derive(Copy)
 pub struct Input {
     /// Keys that are down, as [[nds.Key.bit]] masks.
-    pub held: u32 = 0u32
+    pub held: KeyMask = 0u32
     /// Keys that went down this frame.
-    pub pressed: u32 = 0u32
+    pub pressed: KeyMask = 0u32
     /// Where the stylus is, if it touches the screen.
     pub touch: Option<Point> = Option.None
 }
