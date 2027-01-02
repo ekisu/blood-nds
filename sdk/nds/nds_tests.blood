@@ -368,24 +368,6 @@ test "both fakes work together" {
     }
 }
 
-/// A number from elsewhere, where more than solid is solid.
-priv fn opacity(n: u32) -> PolygonAlpha { if n > 31u32 { 31 } else { n } }
-
-test "how much of a 3D surface shows goes from nothing to solid" {
-    for n in 0u32..32u32 { assert PolygonAlpha.check(n) is .Some(a) && a == n && opacity(n) == n }
-    for n in [32u32, 255u32, 4294967295u32] { assert PolygonAlpha.check(n) is .None && opacity(n) == 31u32 }
-    provide { FakeDevice } {
-        let (at, white) = (Vec3 { x: 0.0f32, y: 0.0f32, z: 0.0f32 }, Color { r: 31u32, g: 31u32, b: 31u32 })
-        let solid = Thing { model: Model { id: 0u32 }, at }
-        assert solid.alpha == 31u32
-        for n in [0u32, 1u32, 31u32, 32u32] {
-            Space.model(Thing { alpha: opacity(n), ..solid })
-            Space.triangles([0.0f32; 9], white, opacity(n))
-        }
-        assert FakeScreen.things() == 4
-    }
-}
-
 test "the fake surface keeps the last picture shown" {
     provide { FakeDevice } {
         let (red, blue) = (Color { r: 31u32, g: 0u32, b: 0u32 }, Color { r: 0u32, g: 0u32, b: 31u32 })

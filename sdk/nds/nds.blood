@@ -293,8 +293,7 @@ pub service Surface {
 @derive(Copy)
 pub struct Vec3 { pub x: f32, pub y: f32, pub z: f32 }
 
-/// How much of a 3D surface shows: 31 is solid and 1 nearly invisible. 0 leaves a model out, and draws just
-/// the edges of [[nds.Space.triangles]]. Made like [[nds.GhostLevel]].
+/// 31 is solid. 0 leaves a model out, and draws just the edges of [[nds.Space.triangles]].
 pub type PolygonAlpha = u32 where self <= 31
 
 /// A model as drawn in one frame.
