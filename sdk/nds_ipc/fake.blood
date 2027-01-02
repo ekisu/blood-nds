@@ -20,7 +20,7 @@ priv service FakeRings {
 }
 
 priv struct Queue {
-    records: Vec<Vec<u8>> = [],
+    records: std.VecDeque<Vec<u8>> = std.VecDeque.new<Vec<u8>>(),
     used: u64 = 0,
     // The record being written, between begin and commit.
     writing: bool = false,
@@ -56,25 +56,28 @@ priv fn publish(mut q: Queue) -> bool {
     q.writing = false
     if ok {
         q.used += span(q.size)
-        q.records.push(q.draft.clone())
+        q.records.push_back(std.mem.take(mut q.draft))
     }
     ok
 }
 priv fn next(mut q: Queue) -> Option<u64> {
-    q.reading = q.records.len() != 0
     q.at = 0
-    if q.reading { .Some(q.records[0].len()) } else { .None }
+    let .Some(record) = q.records.front() else { q.reading = false; return .None }
+    q.reading = true
+    .Some(record.len())
 }
 priv fn read(mut q: Queue, bytes: u64) -> Option<Vec<u8>> {
-    if !q.reading || bytes > q.records[0].len() - q.at { return .None }
-    let data = q.records[0].view_of()[q.at..q.at + bytes].to_vec()
+    if !q.reading { return .None }
+    let .Some(record) = q.records.front() else { return .None }
+    if bytes > record.len() - q.at { return .None }
+    let data = record.view_of()[q.at..q.at + bytes].to_vec()
     q.at += bytes
     .Some(data)
 }
 priv fn drop_first(mut q: Queue) {
     if !q.reading { return }
     q.reading = false
-    let .Ok(record) = try q.records.remove(0) else { return }
+    let .Some(record) = q.records.pop_front() else { return }
     q.used -= span(record.len())
 }
 

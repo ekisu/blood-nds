@@ -66,6 +66,25 @@ test "a partial release need not make a larger send fit" {
 
 fn raw(data: [u8]) -> bool needs { Arm9 } { Arm9.begin(data.len) && Arm9.put_u8(data) && Arm9.commit() }
 
+test "publishing during a partial read keeps the cursor on the first record" {
+    provide { Fake } {
+        let byte = [0u8; 1]
+        assert raw([1u8, 2u8, 3u8]) && raw([4u8, 5u8])
+        assert Arm7.open()? == .Some(3)
+        assert Arm7.get_u8(mut byte) && byte[0] == 1u8
+        assert raw([6u8])
+        assert Arm7.get_u8(mut byte) && byte[0] == 2u8
+        Arm7.release()
+        assert Arm7.open()? == .Some(2)
+        assert Arm7.get_u8(mut byte) && byte[0] == 4u8
+        Arm7.release()
+        assert Arm7.open()? == .Some(1)
+        assert Arm7.get_u8(mut byte) && byte[0] == 6u8
+        Arm7.release()
+        assert Arm7.open()? is .None
+    }
+}
+
 test "malformed data is an error and discards just that record" {
     provide { Fake } {
         let seven = link<u64, ()>().arm7()
