@@ -342,11 +342,12 @@ pub service Sound {
     fn tone(hz: u32, ms: u32);
 }
 
+pub type Volume = u32 where self <= 255
+
 /// How to play a sound effect.
 @derive(Copy, Eq)
 pub struct Play {
-    /// 0 to 255.
-    pub volume: u32 = 255u32
+    pub volume: Volume = 255u32
     /// 0 is left and 255 right.
     pub pan: u32 = 128u32
     /// 1024 is as recorded, 2048 an octave up.
@@ -361,8 +362,7 @@ pub service Audio {
     /// Start `song` in the place of the current one.
     fn music(song: Song, repeat: bool);
     fn music_stop();
-    /// 0 to 255.
-    fn music_volume(volume: u32);
+    fn music_volume(volume: Volume);
     fn music_playing() -> bool;
 }
 
