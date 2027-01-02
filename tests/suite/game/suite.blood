@@ -61,7 +61,7 @@ priv fn flat() needs { nds.Game, Tally } {
     nds.Video.ghost_alpha(.Bottom, 8)
     nds.Video.fade(.Top, 0)
     wait(82u32)
-    for i in 0u32..11u32 { nds.Video.hide(i) }
+    for i in 0u32..11u32 { nds.Video.hide(nds.SpriteSlot(i)) }
     nds.Video.hide_on(.Top, 0u32)
     nds.Video.hide_on(.Top, 1u32)
     nds.Layer.remove(.Bottom, 1u32)
@@ -129,14 +129,15 @@ priv fn album() needs { nds.Game, nds.Clock, Tally } {
     // Twelve at a time and small ones between them, from both ends of the list.
     for turn in 0u32..6u32 {
         for i in 0u32..12u32 {
-            nds.Video.draw(i, page(i + turn * 7u32), (i % 4u32).to_i32() * 64i32, (i / 4u32).to_i32() * 64i32)
-            if i % 5u32 == turn % 5u32 { nds.Video.draw(i, assets.PHOTO, (i % 4u32).to_i32() * 64i32, (i / 4u32).to_i32() * 64i32) }
+            let slot = nds.SpriteSlot(i)
+            nds.Video.draw(slot, page(i + turn * 7u32), (i % 4u32).to_i32() * 64i32, (i / 4u32).to_i32() * 64i32)
+            if i % 5u32 == turn % 5u32 { nds.Video.draw(slot, assets.PHOTO, (i % 4u32).to_i32() * 64i32, (i / 4u32).to_i32() * 64i32) }
         }
         wait(2u32)
     }
     nds.Log.shot()
     wait(60u32)
-    for i in 0u32..12u32 { nds.Video.hide(i) }
+    for i in 0u32..12u32 { nds.Video.hide(nds.SpriteSlot(i)) }
     check("more pictures than fit", true)
 }
 

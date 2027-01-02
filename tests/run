@@ -469,10 +469,10 @@ old_game() { # THE TYPE OF THE LEVEL
 namespace game
 
 layer Own: nds.Video {
-    fn draw(slot: u32, image: nds.Image, x: i32, y: i32) { let _ = (slot, image, x, y) }
-    fn sprite(slot: u32, s: nds.Sprite) { let _ = (slot, s) }
-    fn hide(slot: u32) { let _ = slot }
-    fn hide_on(screen: nds.Screen, slot: u32) { let _ = (screen, slot) }
+    fn draw(slot: nds.SpriteSlot, image: nds.Image, x: i32, y: i32) { let _ = (slot, image, x, y) }
+    fn sprite(slot: nds.SpriteSlot, s: nds.Sprite) { let _ = (slot, s) }
+    fn hide(slot: nds.SpriteSlot) { let _ = slot }
+    fn hide_on(screen: nds.Screen, slot: nds.SpriteSlot) { let _ = (screen, slot) }
     fn backdrop(color: nds.Color) { let _ = color }
     fn backdrop_on(screen: nds.Screen, color: nds.Color) { let _ = (screen, color) }
     fn backdrop_rows(screen: nds.Screen, colors: [u16]) { let _ = (screen, colors) }

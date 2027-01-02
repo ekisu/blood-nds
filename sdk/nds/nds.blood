@@ -161,17 +161,18 @@ pub struct Sprite {
 pub type GhostLevel = u32 where self <= 16
 /// How dark or bright a screen is: -16 is black, 0 normal and 16 white. Made like [[nds.GhostLevel]].
 pub type FadeLevel = i32 where self >= -16 && self <= 16
+pub type SpriteSlot = u32 where self < SPRITES
 /// Sprites and the color behind everything. A sprite stays until it is moved or hidden. Up to 32
 /// sprites per screen can be turned or scaled at once.
 pub service Video {
     /// Put `image` in `slot` of the bottom screen. Lower slots are in front.
-    fn draw(slot: u32, image: Image, x: i32, y: i32);
+    fn draw(slot: SpriteSlot, image: Image, x: i32, y: i32);
     /// Put a sprite in `slot` of its screen, turned, scaled or flipped.
-    fn sprite(slot: u32, s: Sprite);
+    fn sprite(slot: SpriteSlot, s: Sprite);
     /// Hide a sprite of the bottom screen.
-    fn hide(slot: u32);
+    fn hide(slot: SpriteSlot);
     /// Hide a sprite of `screen`.
-    fn hide_on(screen: Screen, slot: u32);
+    fn hide_on(screen: Screen, slot: SpriteSlot);
     /// The bottom screen's color behind everything.
     fn backdrop(color: Color);
     /// The color behind everything on `screen`.

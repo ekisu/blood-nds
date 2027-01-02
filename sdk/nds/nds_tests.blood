@@ -50,6 +50,20 @@ test "a save survives and an oversized one is refused" {
     }
 }
 
+test "all the sprite slots of a screen fill, and the last one is apart from the other screen's" {
+    provide { Fake(Vec.new()) } {
+        let ship = Image { id: 1u32, w: 16i32, h: 16i32 }
+        for n in 0u32..SPRITES { Video.draw(SpriteSlot(n), ship, 3i32, 4i32) }
+        assert FakeControl.sprite_count() == 128
+        Video.hide(127)
+        assert FakeControl.at(127) is .None && FakeControl.at(126) is .Some(_) && FakeControl.sprite_count() == 127
+        Video.sprite(127, Sprite { image: ship, x: 5i32, y: 6i32, screen: .Top })
+        assert FakeControl.sprite_on(.Top, 127) is .Some(_) && FakeControl.at(127) is .None
+        Video.hide_on(.Top, 127)
+        assert FakeControl.sprite_on(.Top, 127) is .None
+    }
+}
+
 test "a turned sprite on the top screen keeps its slot apart from the bottom one" {
     provide { Fake(Vec.new()) } {
         let ship = Image { id: 1u32, w: 16i32, h: 16i32 }
@@ -113,10 +127,10 @@ test "replaced colors are per screen, start from the picture's own and can be ta
 }
 /// A game's own console, from before [[nds.Video.ghost_alpha]].
 priv layer OldVideo: Video {
-    fn draw(slot: u32, image: Image, x: i32, y: i32) { let _ = (slot, image, x, y) }
-    fn sprite(slot: u32, s: Sprite) { let _ = (slot, s) }
-    fn hide(slot: u32) { let _ = slot }
-    fn hide_on(screen: Screen, slot: u32) { let _ = (screen, slot) }
+    fn draw(slot: SpriteSlot, image: Image, x: i32, y: i32) { let _ = (slot, image, x, y) }
+    fn sprite(slot: SpriteSlot, s: Sprite) { let _ = (slot, s) }
+    fn hide(slot: SpriteSlot) { let _ = slot }
+    fn hide_on(screen: Screen, slot: SpriteSlot) { let _ = (screen, slot) }
     fn backdrop(color: Color) { let _ = color }
     fn backdrop_on(screen: Screen, color: Color) { let _ = (screen, color) }
     fn backdrop_rows(screen: Screen, colors: [u16]) { let _ = (screen, colors) }
