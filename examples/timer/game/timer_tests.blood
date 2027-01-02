@@ -76,8 +76,7 @@ test "a frame tells how much of the screens of a DS it drew again" {
     provide { nds.Console.Emulated } {
         let s = State {}
         let screen = nds_ui.open<Msg>(nds_ui.Look { area: LOOK })
-        let first: nds.RedrawnPixels = screen.show(mut s, nds.Frame.next(), draw, on)
-        assert first == 98304u32
+        assert screen.show(mut s, nds.Frame.next(), draw, on) == 98304u32
         // Nothing changed.
         assert screen.show(mut s, nds.Frame.next(), draw, on) == 0u32
     }

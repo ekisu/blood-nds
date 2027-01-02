@@ -264,8 +264,7 @@ pub service Pixels {
     fn paste(from: [u16], cut: Cut, mut to: [u16], wide: i32, x: i32, y: i32);
 }
 
-/// How many pixels [[nds.Surface.show]] drew again: 98,304 is all of both screens. Made like
-/// [[nds.GhostLevel]].
+/// At most all those of both screens.
 pub type RedrawnPixels = u32 where self <= 98304
 /// Boxes and smooth text over a whole screen. Each frame, list what should be there and call
 /// [[nds.Surface.show]]: only what differs from the last frame is drawn again. A frame holds up to
