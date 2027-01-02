@@ -440,6 +440,14 @@ echo 'test "far too deep" { provide { nds.Fake([]) } { assert deep(100000u32) !=
 must_fail "crash: stack overflow" "$tool" test --rom -k "far too deep"
 must_fail "run this test with .blood-nds test" blood test -k "wrong color"
 rm game/wrong_tests.blood
+echo "== a text column that the screen does not have, or that may not be there"
+for column in 32 n; do
+  printf 'namespace game\n\npriv fn say(n: u32) needs { nds.Text } { let _ = n; nds.Text.print(0u32, %s, "hi") }\ntest "a column" { provide { nds.Fake([]) } { say(1u32) } }\n' "$column" > game/column_tests.blood
+  case $column in 32) why="contract_violation_static" ;; *) why="cannot prove" ;; esac
+  must_fail "$why" "$tool" test -k "a column"
+  grep -q "column_tests.blood:3" "$tmp/said" || { cat "$tmp/said" >&2; exit 1; }
+done
+rm game/column_tests.blood
 echo "== levels out of range, or that may be"
 for call in 'ghost_alpha(.Top, 17)' 'ghost_alpha(.Top, n)' 'fade(.Top, 17)' 'fade(.Top, -17)' 'fade(.Top, m)'; do
   printf 'namespace game\n\npriv fn level(n: u32, m: i32) needs { nds.Video } { let _ = (n, m); nds.Video.%s }\ntest "a level" { provide { nds.Fake([]) } { level(1u32, 1i32) } }\n' "$call" > game/level_tests.blood
