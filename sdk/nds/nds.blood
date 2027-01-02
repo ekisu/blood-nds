@@ -66,9 +66,11 @@ pub struct Color { pub r: u32, pub g: u32, pub b: u32 }
 
 /// The color as the hardware stores it.
 pub fn Color.bits(c: Color) -> u32 { (c.r & 31u32) | (c.g & 31u32) << 5u32 | (c.b & 31u32) << 10u32 }
-/// The color as a pixel that shows in [[nds.Canvas.paste]] and [[nds.Pixels.paste]]: its bits and the
-/// 16th, 32768. A pixel without that one is a hole.
-pub fn Color.solid(c: Color) -> u16 { (c.bits() | 32768u32).to_u16() }
+
+pub type SolidPixel = u16 where self >= 32768
+
+/// [[nds.Canvas.paste]] and [[nds.Pixels.paste]] draw pixels with bit 15 set and skip the rest.
+pub fn Color.solid(c: Color) -> SolidPixel { SolidPixel((c.bits() | 32768u32).to_u16()) }
 
 /// A box of a list of pixels, such as one picture of a sheet. The list has rows of `wide` pixels, from
 /// the top down.
@@ -120,6 +122,9 @@ pub service Frame {
     fn next() -> Input;
 }
 
+/// How many of the front tile layers cover a sprite: 0 is in front of all three layers, 1 behind layer 0
+/// and 2 behind layers 0 and 1.
+pub type SpriteDepth = u32 where self <= 2
 /// Everything a sprite can do. Only `image`, `x` and `y` are needed.
 @derive(Copy, Eq)
 pub struct Sprite {
@@ -136,8 +141,7 @@ pub struct Sprite {
     pub scale: u32 = 256u32
     /// See-through: half, or as much as [[nds.Video.ghost_alpha]] says.
     pub ghost: bool = false
-    /// How many of the front tile layers cover the sprite, 0 to 2.
-    pub behind: u32 = 0u32
+    pub behind: SpriteDepth = 0
 }
 
 /// How much of a ghost sprite shows, in sixteenths: 0 is nothing and 16 is solid. A number the compiler can
@@ -215,12 +219,14 @@ pub service Palette {
     /// The first of two equal colors in `from` counts, and what is over in the longer list does not.
     fn replace(screen: Screen, from: [u16], to: [u16]);
 }
+/// Counted from the top of the screen.
+pub type TextRow = u32 where self < TEXT_ROWS
 /// ASCII text, 32 columns by 24 rows on each screen, in front of the rest.
 pub service Text {
     /// Print on the top screen; what does not fit in the row is cut.
-    fn print(row: u32, col: u32, text: str);
+    fn print(row: TextRow, col: u32, text: str);
     /// Print on `screen`. The bottom screen has no text while [[nds.Space]] is in use.
-    fn print_on(screen: Screen, row: u32, col: u32, text: str);
+    fn print_on(screen: Screen, row: TextRow, col: u32, text: str);
     /// Clear the top screen's text.
     fn clear();
     fn clear_on(screen: Screen);
@@ -264,6 +270,9 @@ pub service Pixels {
     fn paste(from: [u16], cut: Cut, mut to: [u16], wide: i32, x: i32, y: i32);
 }
 
+/// 32 is solid.
+pub type SurfaceAlpha = u32 where self <= 32
+
 /// Boxes and smooth text over a whole screen. Each frame, list what should be there and call
 /// [[nds.Surface.show]]: only what differs from the last frame is drawn again. A frame holds up to
 /// 512 boxes and texts, with 8,192 letters. It takes the place of [[nds.Canvas]].
@@ -279,12 +288,12 @@ pub service Surface {
     fn close();
     /// Keep what follows inside this box.
     fn clip(x: i32, y: i32, w: i32, h: i32);
-    /// A filled box with round corners; `alpha` goes from 0 to 32.
-    fn box(x: i32, y: i32, w: i32, h: i32, radius: i32, color: Color, alpha: u32);
+    /// A filled box with round corners.
+    fn box(x: i32, y: i32, w: i32, h: i32, radius: i32, color: Color, alpha: SurfaceAlpha);
     /// ASCII text in the console's letters, 8x8 pixels each.
-    fn text(x: i32, y: i32, color: Color, alpha: u32, text: str);
+    fn text(x: i32, y: i32, color: Color, alpha: SurfaceAlpha, text: str);
     /// ASCII text in one of the game's fonts, from its top left corner.
-    fn words(font: Font, x: i32, y: i32, color: Color, alpha: u32, text: str);
+    fn words(font: Font, x: i32, y: i32, color: Color, alpha: SurfaceAlpha, text: str);
     /// Show what was added since the last call, from the next [[nds.Frame.next]] on. Answers how
     /// many pixels it drew again.
     fn show() -> u32;
@@ -292,6 +301,9 @@ pub service Surface {
 /// A place or a direction in 3D: x right, y up, z towards the player.
 @derive(Copy)
 pub struct Vec3 { pub x: f32, pub y: f32, pub z: f32 }
+
+/// 31 is solid. 0 leaves a model out, and draws just the edges of [[nds.Space.triangles]].
+pub type PolygonAlpha = u32 where self <= 31
 
 /// A model as drawn in one frame.
 @derive(Copy)
@@ -303,8 +315,7 @@ pub struct Thing {
     pub turn: Vec3 = Vec3 { x: 0.0f32, y: 0.0f32, z: 0.0f32 }
     pub scale: f32 = 1.0f32
     pub color: Color = Color { r: 31u32, g: 31u32, b: 31u32 }
-    /// 31 is solid, 1 nearly invisible.
-    pub alpha: u32 = 31u32
+    pub alpha: PolygonAlpha = 31
 }
 
 /// 3D on the bottom screen, behind its sprites and layers. Each new picture is drawn whole, after
@@ -316,7 +327,7 @@ pub service Space {
     fn light(n: u32, direction: Vec3, color: Color);
     fn model(t: Thing);
     /// Plain triangles, three numbers per corner, within 127 units of the center.
-    fn triangles(corners: [f32], color: Color, alpha: u32);
+    fn triangles(corners: [f32], color: Color, alpha: PolygonAlpha);
 }
 
 // ---- sound ----
@@ -351,10 +362,12 @@ pub service Audio {
     fn music_playing() -> bool;
 }
 
+pub type StreamRate = u32 where self >= 1024 && self <= 32768
+
 /// Sound the program makes itself, one sample at a time.
 pub service Stream {
-    /// Play what [[nds.Stream.feed]] gets at `rate` samples a second, 1,024 to 32,768.
-    fn begin(rate: u32);
+    /// Play what [[nds.Stream.feed]] gets at `rate` samples a second.
+    fn begin(rate: StreamRate);
     /// Samples that fit now. The console reports 16,384 when playing with an empty queue and zero when stopped.
     fn room() -> StreamRoom;
     /// Queue samples and return how many fit. An empty queue is silent.
@@ -364,10 +377,12 @@ pub service Stream {
 
 pub type StreamRoom = u32 where self <= 16384
 
+pub type MicRate = u32 where self >= 1000 && self <= 16000
+
 /// Sound from the microphone.
 pub service Mic {
-    /// Listen at `rate` samples a second, 1,000 to 16,000.
-    fn start(rate: u32) -> bool;
+    /// Listen at `rate` samples a second.
+    fn start(rate: MicRate) -> bool;
     fn stop();
     /// How loud it is now, 0 to 32768. A blow is loud.
     fn level() -> u32;
@@ -550,13 +565,18 @@ pub enum WifiSignal {
     Raw(u32)
 }
 
+/// A 2.4 GHz channel.
+pub type WifiChannel = u32 where self >= 1 && self <= 14
+impl std.Eq for WifiChannel { fn eq(a: WifiChannel, b: WifiChannel) -> bool { a.to_u64() == b.to_u64() } }
+impl std.Show for WifiChannel { fn show(channel: WifiChannel, mut s: str) { std.text.push_u64(mut s, channel.to_u64()) } }
+
 /// What the Wi-Fi driver knows about the current link. Counters start when Wi-Fi
 /// first starts, go on across reconnections and wrap at 2^32, so compare two
 /// readings with `wrapping_sub`. The values are read one after another, not at a single instant.
 @derive(Copy, Eq)
 pub struct WifiLink {
-    /// The 2.4 GHz channel (1 to 14) the access point had when the console joined it.
-    pub channel: Option<u32>,
+    /// The channel the access point had when the console joined it. None when the driver has none to say.
+    pub channel: Option<WifiChannel>,
     /// From the access point's latest beacon that the driver accepted. None before one is measured.
     /// It can be old: a DSi skips beacons that are close to the noise.
     pub signal: Option<WifiSignal>,
