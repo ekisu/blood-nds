@@ -822,15 +822,15 @@ pub layer FakeSurface: Surface, FakeSurfaceControl {
         state.with_mutex<SurfaceState, ()>(|mut s: SurfaceState| { s.boxes.clear(); s.texts.clear(); s.seen_boxes.clear(); s.seen_texts.clear() })
     }
     fn clip(x: i32, y: i32, w: i32, h: i32) { let _ = (x, y, w, h) }
-    fn box(x: i32, y: i32, w: i32, h: i32, radius: i32, color: Color, alpha: u32) {
+    fn box(x: i32, y: i32, w: i32, h: i32, radius: i32, color: Color, alpha: SurfaceAlpha) {
         let _ = radius
         if alpha > 0u32 { state.with_mutex<SurfaceState, ()>(|mut s: SurfaceState| { s.boxes.push(FakeBox { x, y, w, h, color }) }) }
     }
-    fn text(x: i32, y: i32, color: Color, alpha: u32, text: str) {
+    fn text(x: i32, y: i32, color: Color, alpha: SurfaceAlpha, text: str) {
         let _ = (x, y, color)
         if alpha > 0u32 { state.with_mutex<SurfaceState, ()>(|mut s: SurfaceState| { s.texts.push(text.clone()) }) }
     }
-    fn words(font: Font, x: i32, y: i32, color: Color, alpha: u32, text: str) {
+    fn words(font: Font, x: i32, y: i32, color: Color, alpha: SurfaceAlpha, text: str) {
         let _ = (font.id, x, y, color)
         if alpha > 0u32 { state.with_mutex<SurfaceState, ()>(|mut s: SurfaceState| { s.texts.push(text.clone()) }) }
     }

@@ -268,6 +268,9 @@ pub service Pixels {
     fn paste(from: [u16], cut: Cut, mut to: [u16], wide: i32, x: i32, y: i32);
 }
 
+/// 32 is solid.
+pub type SurfaceAlpha = u32 where self <= 32
+
 /// Boxes and smooth text over a whole screen. Each frame, list what should be there and call
 /// [[nds.Surface.show]]: only what differs from the last frame is drawn again. A frame holds up to
 /// 512 boxes and texts, with 8,192 letters. It takes the place of [[nds.Canvas]].
@@ -283,12 +286,12 @@ pub service Surface {
     fn close();
     /// Keep what follows inside this box.
     fn clip(x: i32, y: i32, w: i32, h: i32);
-    /// A filled box with round corners; `alpha` goes from 0 to 32.
-    fn box(x: i32, y: i32, w: i32, h: i32, radius: i32, color: Color, alpha: u32);
+    /// A filled box with round corners.
+    fn box(x: i32, y: i32, w: i32, h: i32, radius: i32, color: Color, alpha: SurfaceAlpha);
     /// ASCII text in the console's letters, 8x8 pixels each.
-    fn text(x: i32, y: i32, color: Color, alpha: u32, text: str);
+    fn text(x: i32, y: i32, color: Color, alpha: SurfaceAlpha, text: str);
     /// ASCII text in one of the game's fonts, from its top left corner.
-    fn words(font: Font, x: i32, y: i32, color: Color, alpha: u32, text: str);
+    fn words(font: Font, x: i32, y: i32, color: Color, alpha: SurfaceAlpha, text: str);
     /// Show what was added since the last call, from the next [[nds.Frame.next]] on. Answers how
     /// many pixels it drew again.
     fn show() -> u32;

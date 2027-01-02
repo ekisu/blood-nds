@@ -403,6 +403,17 @@ test "the fake surface keeps the last picture shown" {
     }
 }
 
+test "a box or text at alpha 0 is left out" {
+    provide { FakeDevice } {
+        let red = Color { r: 31u32, g: 0u32, b: 0u32 }
+        Surface.box(0i32, 0i32, 20i32, 20i32, 0i32, red, 0)
+        Surface.text(0i32, 0i32, red, 0, "hidden")
+        Surface.text(0i32, 0i32, red, 1, "faint")
+        let _ = Surface.show()
+        assert FakeSurfaceControl.color_at(5i32, 5i32) is .None && FakeSurfaceControl.texts() == ["faint"]
+    }
+}
+
 test "a font measures text" {
     let f = Font { id: 0u32, tall: 9i32, base: 8i32, wide: [5u8; 95] }
     assert f.width("abc") == 15i32 && f.width("") == 0i32
