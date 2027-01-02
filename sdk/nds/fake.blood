@@ -191,7 +191,7 @@ pub layer Fake(move script: Vec<Input>): Frame, Video, Layer, Palette, Text, Sou
     fn clear() { state.with_mutex<FakeState, ()>(|mut s: FakeState| { fake_clear(mut s, .Top) }) }
     fn clear_on(screen: Screen) { state.with_mutex<FakeState, ()>(|mut s: FakeState| { fake_clear(mut s, screen) }) }
 
-    fn tone(hz: u32, ms: u32) {
+    fn tone(hz: ToneHz, ms: u32) {
         let _ = (hz, ms)
         state.with_mutex<FakeState, ()>(|mut s: FakeState| { s.tones += 1 })
     }

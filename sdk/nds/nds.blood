@@ -336,10 +336,12 @@ pub service Space {
 
 // ---- sound ----
 
+pub type ToneHz = u32 where self <= 8191
+
 /// Simple square-wave sound.
 pub service Sound {
-    /// Play `hz`, up to 8,191, in the place of the last tone.
-    fn tone(hz: u32, ms: u32);
+    /// Replace the last tone with this one.
+    fn tone(hz: ToneHz, ms: u32);
 }
 
 pub type Volume = u32 where self <= 255
