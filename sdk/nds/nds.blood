@@ -147,7 +147,6 @@ pub struct Sprite {
 pub type GhostLevel = u32 where self <= 16
 /// How dark or bright a screen is: -16 is black, 0 normal and 16 white. Made like [[nds.GhostLevel]].
 pub type FadeLevel = i32 where self >= -16 && self <= 16
-/// One of a screen's 128 sprites, 0 to 127. Made like [[nds.GhostLevel]].
 pub type SpriteSlot = u32 where self < SPRITES
 /// Sprites and the color behind everything. A sprite stays until it is moved or hidden. Up to 32
 /// sprites per screen can be turned or scaled at once.

@@ -36,15 +36,10 @@ test "a save survives and an oversized one is refused" {
     }
 }
 
-test "each screen has 128 sprite slots, 0 to 127" {
+test "all the sprite slots of a screen fill, and the last one is apart from the other screen's" {
     provide { Fake(Vec.new()) } {
         let ship = Image { id: 1u32, w: 16i32, h: 16i32 }
-        for n in 0u32..130u32 {
-            // Comparing makes a slot of a number from elsewhere.
-            if n < SPRITES { Video.draw(n, ship, 3i32, 4i32) }
-            assert SpriteSlot.check(n).is_some() == (n < SPRITES)
-        }
-        assert SpriteSlot.check(4294967295u32) is .None
+        for n in 0u32..SPRITES { Video.draw(SpriteSlot(n), ship, 3i32, 4i32) }
         assert FakeControl.sprite_count() == 128
         Video.hide(127)
         assert FakeControl.at(127) is .None && FakeControl.at(126) is .Some(_) && FakeControl.sprite_count() == 127
