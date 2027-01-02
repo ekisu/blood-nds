@@ -34,10 +34,11 @@ pub service FakeTransferControl {
     fn arrive(connection: TransferConnection, data: [u8]);
     fn sent(connection: TransferConnection) -> Vec<u8>;
     /// Simulate the other end of a transfer on the fake console.
-    fn listen(port: u32) -> bool;
-    fn stop_listening(port: u32);
+    fn listen(port: TcpPort) -> bool;
+    fn stop_listening(port: TcpPort);
     /// Queue a connection if listening. Accept it once with `accept_from`.
-    fn knock(port: u32) -> bool;
+    fn knock(port: TcpPort) -> bool;
+    /// 0 accepts a connection at any port.
     fn accept_from(port: u32) -> Option<TransferConnection>;
     fn hang_up(connection: TransferConnection);
     /// Break the connection with a file halfway.
@@ -653,7 +654,7 @@ pub layer FakeTransfer: Transfer, FakeTransferControl needs { FakeCard, FakeLink
         state.with_mutex<NetState, ()>(|mut s: NetState| { s.problem = "no real socket on the fake console" })
         .Err(move connection)
     }
-    fn open_soon(host: str, port: u32, seconds: u32) -> Option<TransferConnection> {
+    fn open_soon(host: str, port: TcpPort, seconds: u32) -> Option<TransferConnection> {
         let _ = seconds
         let id = state.with_mutex<NetState, u32>(|mut s: NetState| {
             s.problem = "not connected to Wi-Fi"
@@ -766,11 +767,12 @@ pub layer FakeTransfer: Transfer, FakeTransferControl needs { FakeCard, FakeLink
             n
         })
     }
-    fn knock(port: u32) -> bool {
+    fn knock(port: TcpPort) -> bool {
+        let n: u32 = port
         state.with_mutex<NetState, bool>(|mut s: NetState| {
-            if !s.ports.contains(port) { return false }
-            let .Some(n) = fake_wire(mut s) else { return false }
-            s.wires[n.to_u64() - 1].port = port
+            if !s.ports.contains(n) { return false }
+            let .Some(id) = fake_wire(mut s) else { return false }
+            s.wires[id.to_u64() - 1].port = n
             true
         })
     }
@@ -779,15 +781,18 @@ pub layer FakeTransfer: Transfer, FakeTransferControl needs { FakeCard, FakeLink
         let .Some(id) = next else { return .None }
         .Some(TransferConnection { id })
     }
-    fn listen(port: u32) -> bool { state.with_mutex<NetState, bool>(|mut s: NetState| { if !s.ports.contains(port) { s.ports.push(port) }; s.online }) }
-    fn stop_listening(port: u32) {
+    fn listen(port: TcpPort) -> bool {
+        let n: u32 = port
+        state.with_mutex<NetState, bool>(|mut s: NetState| { if !s.ports.contains(n) { s.ports.push(n) }; s.online })
+    }
+    fn stop_listening(port: TcpPort) {
         // Who knocked and was not answered finds the door closed
         let others = state.with_mutex<NetState, Vec<u32>>(|mut s: NetState| {
             let kept: Vec<u32> = Vec.new()
             for p in s.ports { if p != port { kept.push(p) } }
             s.ports = kept
             let left: Vec<u32> = Vec.new()
-            for i in 0..s.wires.len() { if port != 0u32 && s.wires[i].port == port { s.wires[i].port = 0u32; s.wires[i].open = false; left.push(s.wires[i].pair) } }
+            for i in 0..s.wires.len() { if s.wires[i].port == port { s.wires[i].port = 0u32; s.wires[i].open = false; left.push(s.wires[i].pair) } }
             left
         })
         for other in others { end_wire(state, other, .Broken) }

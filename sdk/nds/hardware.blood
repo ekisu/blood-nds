@@ -484,7 +484,7 @@ pub layer HardwareTransfer: Transfer needs { Shim } {
         let TransferConnection { id: _ } = move connection
         .Ok(std.os.from_raw(raw))
     }
-    fn open_soon(host: str, port: u32, seconds: u32) -> Option<TransferConnection> {
+    fn open_soon(host: str, port: TcpPort, seconds: u32) -> Option<TransferConnection> {
         let id = Shim.net_open_soon(std.bytes.of_str(host), port, seconds)
         if id == 0u32 { .None } else { .Some(TransferConnection { id }) }
     }
