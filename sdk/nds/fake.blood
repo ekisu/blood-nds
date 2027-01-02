@@ -13,7 +13,6 @@ pub struct Drawn { pub image: Image, pub x: i32, pub y: i32 }
 @derive(Copy, Eq)
 pub struct Shown { pub picture: Background, pub x: i32, pub y: i32, pub angle: i32 = 0i32, pub scale: u32 = 256u32 }
 
-/// How many of a screen's 128 sprites show. Made like [[nds.GhostLevel]].
 pub type SpriteCount = u64 where self <= 128
 /// What a test can ask the fake console.
 pub service FakeControl {
