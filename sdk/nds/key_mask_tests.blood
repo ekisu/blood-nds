@@ -1,0 +1,11 @@
+namespace nds
+
+test "one frame can hold any of the twelve keys" {
+    let all = Input { held: 4095u32, pressed: 4095u32 }
+    for key in [Key.A, .B, .Select, .Start, .Right, .Left, .Up, .Down, .R, .L, .X, .Y] {
+        assert all.holds(key) && all.presses(key)
+    }
+    assert KeyMask.from_bits(4096u32) == 0u32 && KeyMask.from_bits(4294967295u32) == 4095u32
+    let both = Input { pressed: KeyMask.from_bits(Key.B.bit() | Key.A.bit()) }
+    assert both.presses(.B) && both.presses(.A)
+}

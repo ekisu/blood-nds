@@ -150,12 +150,12 @@ priv fn bit(on: bool, value: u32) -> u32 { if on { value } else { 0u32 } }
 
 pub layer HardwareVideo: Frame, Video, Text, Log needs { Shim } {
     fn next() -> Input {
-        let held = Shim.frame()
+        let held = KeyMask.from_bits(Shim.frame())
         let t = Shim.touch()
         let touch: Option<Point> = if t & TOUCHING != 0u32 {
             .Some(Point { x: (t & 255u32).to_i32(), y: ((t >> 8u32) & 255u32).to_i32() })
         } else { .None }
-        Input { held, pressed: Shim.pressed(), touch }
+        Input { held, pressed: KeyMask.from_bits(Shim.pressed()), touch }
     }
     fn draw(slot: u32, image: Image, x: i32, y: i32) { Shim.sprite(0u32, slot, image.id, x, y, 0u32, 0i32, 256u32) }
     fn sprite(slot: u32, s: Sprite) {

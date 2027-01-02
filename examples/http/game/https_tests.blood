@@ -144,7 +144,7 @@ test "HTTPS shows the configured date and waits for explicit UTC confirmation" {
 }
 
 test "B cancels UTC confirmation even when A is pressed at the same time" {
-    for keys in [nds.Key.B.bit(), nds.Key.B.bit() | nds.Key.A.bit()] {
+    for keys in [nds.Key.B.bit(), nds.KeyMask.from_bits(nds.Key.B.bit() | nds.Key.A.bit())] {
         provide { nds.Fake([nds.Input { pressed: keys }]), nds.FakeMachine } {
             assert !confirm_utc()
             assert nds.FakeControl.frames() == 1

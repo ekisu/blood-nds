@@ -7,8 +7,10 @@ priv fn rgb(r: u32, g: u32, b: u32) -> nds.Color { nds.Color { r: r % 32u32, g: 
 priv fn turn(mut last: str) -> nds.Input needs { nds.Frame, nds.Log } {
     let input = nds.Frame.next()
     let at = match input.touch { .Some(p) => "${p.x},${p.y}", .None => "none" }
-    let said = "held ${input.held} touch $at"
-    if input.pressed != 0u32 { nds.Log.line("pressed ${input.pressed}") }
+    let held: u32 = input.held
+    let pressed: u32 = input.pressed
+    let said = "held $held touch $at"
+    if pressed != 0u32 { nds.Log.line("pressed $pressed") }
     if said != last { nds.Log.line(said); last = said }
     input
 }
