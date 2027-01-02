@@ -404,6 +404,12 @@ pub fn last_name(path: str) -> str {
 /// compile.
 pub linear struct Opened { priv id: u32 }
 
+/// How many files and folders [[nds.Files.list_on]] answers at most: 1 or more. 0 is none of these: each
+/// call would answer with nothing and get no further, and the list would never be over. A number the
+/// compiler can see is 0 does not compile, and neither does one it cannot tell about: compare it first, or
+/// use `nds.PageSize.check(n)`, which answers an `Option`, or `nds.PageSize(n)`, which stops the game at 0.
+pub type PageSize = u32 where self >= 1
+
 /// Files on the SD card, by paths such as `/music/list.txt`, and the ones the game carries: what is
 /// in `assets/files` is read-only at `nitro:/`.
 pub service Files {
@@ -434,7 +440,7 @@ pub service Files {
     fn start_list(path: str) -> Option<u32>;
     /// The next files and folders, up to `most`. Fewer than that were the last ones, and the list is over.
     /// Nothing means that it is not open any more: only 23 are at once, and the oldest leaves for a new one.
-    fn list_on(list: u32, most: u32) -> Option<Vec<Entry>>;
+    fn list_on(list: u32, most: PageSize) -> Option<Vec<Entry>>;
     /// Give up a list before its end.
     fn stop_list(list: u32);
     /// The short name by which FAT also finds what is at `path`, such as `LONGNA~1.TXT`. Nothing when there

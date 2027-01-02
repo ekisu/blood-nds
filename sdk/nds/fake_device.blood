@@ -356,7 +356,7 @@ pub layer FakeFiles: Files, FakeFilesControl, FakeCard {
             .Some(s.last_list)
         })
     }
-    fn list_on(list: u32, most: u32) -> Option<Vec<Entry>> {
+    fn list_on(list: u32, most: PageSize) -> Option<Vec<Entry>> {
         state.with_mutex<FilesState, Option<Vec<Entry>>>(|mut s: FilesState| {
             let .Some(all) = s.lists.get_cloned(list) else { return .None }
             if all.len() < most.to_u64() { let _ = s.lists.remove(list); return .Some(all) }
