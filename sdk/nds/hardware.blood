@@ -441,7 +441,8 @@ priv fn wifi_link(radio: u32, out: [u32]) -> Option<WifiLink> {
     let dsi = radio == 2u32
     let signal: Option<WifiSignal> = if out[1] == 0u32 { .None }
         else if dsi { .Some(.Dbm(out[1].to_i32() - 65536i32)) }
-        else { .Some(.Raw(out[1] - 65536u32)) }
+        else if RawSignal.check(out[1].wrapping_sub(65536u32)) is .Some(n) { .Some(.Raw(n)) }
+        else { .None }
     .Some(WifiLink {
         channel: if out[0] == 0u32 { .None } else { .Some(out[0]) },
         signal,
