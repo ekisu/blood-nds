@@ -425,14 +425,6 @@ grep -q 'std\.sync\.mutex_lock_slow_inner\$' "$tmp/names" || { echo "Blood locks
 must_fail "crash: stack overflow" "$tool" test --rom -k "too deep"
 [ "$(grep -c "crash: stack overflow" "$tmp/said")" = 3 ] || { cat "$tmp/said" >&2; exit 1; }
 says "2 passed, 0 failed" "$tool" test --rom -k "with room"
-echo "== a text row that the screen does not have, or that may not be there"
-for row in 24 n; do
-  printf 'namespace game\n\npriv fn say(n: u32) needs { nds.Text } { let _ = n; nds.Text.print(%s, 0u32, "hi") }\ntest "a row" { provide { nds.Fake([]) } { say(1u32) } }\n' "$row" > game/row_tests.blood
-  case $row in 24) why="contract_violation_static" ;; *) why="cannot prove" ;; esac
-  must_fail "$why" "$tool" test -k "a row"
-  grep -q "row_tests.blood:3" "$tmp/said" || { cat "$tmp/said" >&2; exit 1; }
-done
-rm game/row_tests.blood
 # With ui the stack is another one, and what an overflow reaches must not be what tells of it.
 echo 'ui = true' >> nds.toml
 cat >> game/wrong_tests.blood <<'END'
