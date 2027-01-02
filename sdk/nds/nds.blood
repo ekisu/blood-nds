@@ -264,8 +264,7 @@ pub service Pixels {
     fn paste(from: [u16], cut: Cut, mut to: [u16], wide: i32, x: i32, y: i32);
 }
 
-/// How much of a box or text of [[nds.Surface]] shows, in parts of 32: 0 is nothing and 32 is solid. Made
-/// like [[nds.GhostLevel]].
+/// 32 is solid.
 pub type SurfaceAlpha = u32 where self <= 32
 
 /// Boxes and smooth text over a whole screen. Each frame, list what should be there and call
