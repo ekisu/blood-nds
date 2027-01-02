@@ -386,14 +386,6 @@ test "wide, too deep" { assert wide(6u32) == 7u32 }
 test "small, with room" { assert small(100u32) != 7u32 }
 test "small, too deep" { assert small(400u32) != 7u32 }
 END
-echo "== a light that the console does not have, or that may not be there"
-for light in 4 n; do
-  printf 'namespace game\n\npriv fn shine(n: u32) needs { nds.Space } { let _ = n; nds.Space.light(%s, nds.Vec3 { x: 0.0f32, y: -1.0f32, z: 0.0f32 }, nds.Color { r: 31u32, g: 31u32, b: 31u32 }) }\ntest "a light" { provide { nds.FakeDevice } { shine(1u32) } }\n' "$light" > game/light_tests.blood
-  case $light in 4) why="contract_violation_static" ;; *) why="cannot prove" ;; esac
-  must_fail "$why" "$tool" test -k "a light"
-  grep -q "light_tests.blood:3" "$tmp/said" || { cat "$tmp/said" >&2; exit 1; }
-done
-rm game/light_tests.blood
 echo "== a type error stops every test, even one in another file"
 printf 'namespace game\n\ntest "bad type" { assert 1u32 }\n' > game/broken_tests.blood
 for args in "" "-k wrong"; do

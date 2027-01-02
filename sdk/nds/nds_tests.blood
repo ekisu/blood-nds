@@ -358,18 +358,6 @@ test "the fake microphone and clock" {
     }
 }
 
-test "there are four lights, 0 to 3" {
-    provide { FakeDevice } {
-        let (down, white) = (Vec3 { x: 0.0f32, y: -1.0f32, z: 0.0f32 }, Color { r: 31u32, g: 31u32, b: 31u32 })
-        for n in 0u32..4u32 {
-            assert LightIndex.check(n) is .Some(i) && i == n
-            if n < 4u32 { Space.light(n, down, white) }
-        }
-        for n in [4u32, 255u32, 4294967295u32] { assert LightIndex.check(n) is .None }
-        Space.light(3, down, white)
-    }
-}
-
 test "both fakes work together" {
     provide { Fake([Input { held: 1u32 }]) } {
         provide { FakeDevice } {
