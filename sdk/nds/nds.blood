@@ -121,7 +121,7 @@ pub service Frame {
 }
 
 /// How many of the front tile layers cover a sprite: 0 is in front of all three layers, 1 behind layer 0
-/// and 2 behind layers 0 and 1. Made like [[nds.GhostLevel]].
+/// and 2 behind layers 0 and 1.
 pub type SpriteDepth = u32 where self <= 2
 /// Everything a sprite can do. Only `image`, `x` and `y` are needed.
 @derive(Copy, Eq)
@@ -139,7 +139,6 @@ pub struct Sprite {
     pub scale: u32 = 256u32
     /// See-through: half, or as much as [[nds.Video.ghost_alpha]] says.
     pub ghost: bool = false
-    /// How many of the front tile layers cover the sprite.
     pub behind: SpriteDepth = 0
 }
 

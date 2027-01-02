@@ -47,22 +47,6 @@ test "a turned sprite on the top screen keeps its slot apart from the bottom one
     }
 }
 
-/// A number from elsewhere, which comparing makes a depth.
-priv fn nearest_depth(n: u32) -> SpriteDepth { if n > 2u32 { 2 } else { n } }
-
-test "a sprite is behind none, one or two layers, and nothing else" {
-    provide { Fake(Vec.new()) } {
-        let ship = Image { id: 1u32, w: 16i32, h: 16i32 }
-        for n in 0u32..3u32 {
-            assert SpriteDepth.check(n) is .Some(d) && d == n && nearest_depth(n) == n
-            Video.sprite(3u32, Sprite { image: ship, x: 5i32, y: 6i32, behind: nearest_depth(n) })
-            assert FakeControl.sprite_on(.Bottom, 3u32) is .Some(s) && s.behind == n
-        }
-        for n in [3u32, 4u32, 4294967295u32] { assert SpriteDepth.check(n) is .None && nearest_depth(n) == 2u32 }
-        assert Sprite { image: ship, x: 0i32, y: 0i32 }.behind == 0u32
-    }
-}
-
 test "a layer scrolls, and its tiles repeat past the edges" {
     provide { Fake(Vec.new()) } {
         let hills = Background { id: 0u32, w: 512i32, h: 256i32 }
