@@ -142,7 +142,8 @@ pub struct Sprite {
 
 /// How much of a ghost sprite shows, in sixteenths: 0 is nothing and 16 is solid. A number the compiler can
 /// see is out of range does not compile, and neither does one it cannot tell about: compare it first, or use
-/// `nds.GhostLevel.check(n)`, which answers an `Option`, or `nds.GhostLevel(n)`, which stops the game.
+/// `nds.GhostLevel.check(n)`, which answers an `Option`, or `nds.GhostLevel(n)`, which stops the game when
+/// `n` does not fit.
 pub type GhostLevel = u32 where self <= 16
 /// How dark or bright a screen is: -16 is black, 0 normal and 16 white. Made like [[nds.GhostLevel]].
 pub type FadeLevel = i32 where self >= -16 && self <= 16
