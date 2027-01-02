@@ -31,7 +31,7 @@ pub fn Screen.id(s: Screen) -> u32 { match s { .Bottom => 0u32, .Top => 1u32 } }
 @derive(Copy, Eq)
 pub enum Key { A, B, Select, Start, Right, Left, Up, Down, R, L, X, Y }
 
-/// Any combination of the twelve buttons. Use `KeyMask.check(n)` for a variable.
+/// The twelve buttons, including X and Y. Touch is separate.
 pub type KeyMask = u32 where self <= 4095
 
 /// Keep just the button bits, for example after combining keys with `|`.
@@ -53,7 +53,7 @@ pub struct Point { pub x: i32, pub y: i32 }
 /// The controls during one frame.
 @derive(Copy)
 pub struct Input {
-    /// Keys that are down, as [[nds.Key.bit]] masks.
+    /// Includes keys held from earlier frames.
     pub held: KeyMask = 0u32
     /// Keys that went down this frame.
     pub pressed: KeyMask = 0u32
