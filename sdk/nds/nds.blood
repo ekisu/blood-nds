@@ -349,10 +349,12 @@ pub type Volume = u32 where self <= 255
 pub struct Play {
     pub volume: Volume = 255u32
     /// 0 is left and 255 right.
-    pub pan: u32 = 128u32
+    pub pan: Pan = 128u32
     /// 1024 is as recorded, 2048 an octave up.
     pub rate: u32 = 1024u32
 }
+
+pub type Pan = u32 where self <= 255
 
 /// Recorded effects and music.
 pub service Audio {
