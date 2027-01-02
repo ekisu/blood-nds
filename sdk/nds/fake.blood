@@ -76,8 +76,8 @@ priv fn fake_state(move script: Vec<Input>) -> std.sync.Shared<std.sync.Mutex<Fa
 
 priv fn row_start(screen: Screen, row: TextRow) -> u64 { ((screen.id() * TEXT_ROWS + row) * TEXT_COLS).to_u64() }
 
-priv fn fake_print(mut s: FakeState, screen: Screen, row: TextRow, col: u32, text: str) {
-    let at = col
+priv fn fake_print(mut s: FakeState, screen: Screen, row: TextRow, col: TextColumn, text: str) {
+    let at: u32 = col
     for b in std.bytes.of_str(text) {
         if at >= TEXT_COLS { break }
         s.text[row_start(screen, row) + at.to_u64()] = b
@@ -179,10 +179,10 @@ pub layer Fake(move script: Vec<Input>): Frame, Video, Layer, Palette, Text, Sou
             s.swaps[screen.id().to_u64()] = swaps
         })
     }
-    fn print(row: TextRow, col: u32, text: str) {
+    fn print(row: TextRow, col: TextColumn, text: str) {
         state.with_mutex<FakeState, ()>(|mut s: FakeState| { fake_print(mut s, .Top, row, col, text) })
     }
-    fn print_on(screen: Screen, row: TextRow, col: u32, text: str) {
+    fn print_on(screen: Screen, row: TextRow, col: TextColumn, text: str) {
         state.with_mutex<FakeState, ()>(|mut s: FakeState| { fake_print(mut s, screen, row, col, text) })
     }
     fn clear() { state.with_mutex<FakeState, ()>(|mut s: FakeState| { fake_clear(mut s, .Top) }) }

@@ -180,6 +180,19 @@ test "each screen has its own text" {
     }
 }
 
+test "a text starts at its column and is cut at the edge" {
+    provide { Fake(Vec.new()) } {
+        for n in 0u32..TEXT_COLS {
+            Text.clear()
+            Text.print(5u32, TextColumn(n), "ab")
+            let line = FakeControl.row(5u32)
+            if n == 31u32 { assert line.len() == 32 && line.ends_with(" a") } else { assert line.len() == n.to_u64() + 2 && line.ends_with("ab") }
+        }
+        Text.print_on(.Bottom, 23u32, 31, "last")
+        assert FakeControl.row_on(.Bottom, 23u32).len() == 32 && FakeControl.row(23u32) == ""
+    }
+}
+
 test "effects and music are remembered" {
     provide { Fake(Vec.new()) } {
         let _ = Audio.play(Clip { id: 2u32 }, Play { volume: 100u32 })

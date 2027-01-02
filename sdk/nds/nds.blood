@@ -245,12 +245,14 @@ pub service Palette {
 }
 /// Counted from the top of the screen.
 pub type TextRow = u32 where self < TEXT_ROWS
+/// Where a text starts, counted from the left of the screen.
+pub type TextColumn = u32 where self < TEXT_COLS
 /// ASCII text, 32 columns by 24 rows on each screen, in front of the rest.
 pub service Text {
     /// Print on the top screen; what does not fit in the row is cut.
-    fn print(row: TextRow, col: u32, text: str);
+    fn print(row: TextRow, col: TextColumn, text: str);
     /// Print on `screen`. The bottom screen has no text while [[nds.Space]] is in use.
-    fn print_on(screen: Screen, row: TextRow, col: u32, text: str);
+    fn print_on(screen: Screen, row: TextRow, col: TextColumn, text: str);
     /// Clear the top screen's text.
     fn clear();
     fn clear_on(screen: Screen);
