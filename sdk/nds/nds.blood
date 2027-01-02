@@ -457,9 +457,6 @@ pub fn last_name(path: str) -> str {
 /// compile.
 pub linear struct Opened { priv id: u32 }
 
-/// With 0, [[nds.Files.list_on]] would never get to the end of the folder.
-pub type PageSize = u32 where self >= 1
-
 /// Files on the SD card, by paths such as `/music/list.txt`, and the ones the game carries: what is
 /// in `assets/files` is read-only at `nitro:/`.
 pub service Files {
@@ -490,7 +487,7 @@ pub service Files {
     fn start_list(path: str) -> Option<u32>;
     /// The next files and folders, up to `most`. Fewer than that were the last ones, and the list is over.
     /// Nothing means that it is not open any more: only 23 are at once, and the oldest leaves for a new one.
-    fn list_on(list: u32, most: PageSize) -> Option<Vec<Entry>>;
+    fn list_on(list: u32, most: std.NonZeroU32) -> Option<Vec<Entry>>;
     /// Give up a list before its end.
     fn stop_list(list: u32);
     /// The short name by which FAT also finds what is at `path`, such as `LONGNA~1.TXT`. Nothing when there

@@ -320,7 +320,7 @@ pub layer HardwareFiles: Files needs { Shim } {
         found
     }
     fn start_list(path: str) -> Option<u32> { let n = Shim.list_start(std.bytes.of_str(path)); if n == 0u32 { .None } else { .Some(n) } }
-    fn list_on(list: u32, most: PageSize) -> Option<Vec<Entry>> {
+    fn list_on(list: u32, most: std.NonZeroU32) -> Option<Vec<Entry>> {
         let found: Vec<Entry> = Vec.new()
         let room: [u8; 264] = [0u8; 264]
         while found.len() < most.to_u64() {
