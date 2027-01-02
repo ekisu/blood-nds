@@ -293,6 +293,10 @@ pub service Surface {
 @derive(Copy)
 pub struct Vec3 { pub x: f32, pub y: f32, pub z: f32 }
 
+/// How much of a 3D surface shows: 31 is solid and 1 nearly invisible. 0 leaves a model out, and draws just
+/// the edges of [[nds.Space.triangles]]. Made like [[nds.GhostLevel]].
+pub type PolygonAlpha = u32 where self <= 31
+
 /// A model as drawn in one frame.
 @derive(Copy)
 pub struct Thing {
@@ -303,8 +307,7 @@ pub struct Thing {
     pub turn: Vec3 = Vec3 { x: 0.0f32, y: 0.0f32, z: 0.0f32 }
     pub scale: f32 = 1.0f32
     pub color: Color = Color { r: 31u32, g: 31u32, b: 31u32 }
-    /// 31 is solid, 1 nearly invisible.
-    pub alpha: u32 = 31u32
+    pub alpha: PolygonAlpha = 31
 }
 
 /// 3D on the bottom screen, behind its sprites and layers. Each new picture is drawn whole, after
@@ -316,7 +319,7 @@ pub service Space {
     fn light(n: u32, direction: Vec3, color: Color);
     fn model(t: Thing);
     /// Plain triangles, three numbers per corner, within 127 units of the center.
-    fn triangles(corners: [f32], color: Color, alpha: u32);
+    fn triangles(corners: [f32], color: Color, alpha: PolygonAlpha);
 }
 
 // ---- sound ----

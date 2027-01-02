@@ -146,7 +146,7 @@ pub layer FakeCanvas: Canvas, Space, FakeScreen {
         let _ = t
         state.with_mutex<CanvasState, ()>(|mut s: CanvasState| { s.things += 1 })
     }
-    fn triangles(corners: [f32], color: Color, alpha: u32) { let _ = (corners, color, alpha) }
+    fn triangles(corners: [f32], color: Color, alpha: PolygonAlpha) { let _ = (corners, color, alpha) }
     fn pixel(x: i32, y: i32) -> Option<u32> { state.with_mutex<CanvasState, Option<u32>>(|mut s: CanvasState| { canvas_pixel(s, .Bottom, x, y) }) }
     fn pixel_on(screen: Screen, x: i32, y: i32) -> Option<u32> { state.with_mutex<CanvasState, Option<u32>>(|mut s: CanvasState| { canvas_pixel(s, screen, x, y) }) }
     fn things() -> u64 { state.with_mutex<CanvasState, u64>(|mut s: CanvasState| { s.things }) }

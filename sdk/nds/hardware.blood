@@ -233,7 +233,7 @@ pub layer HardwareSpace: Space needs { Shim } {
         let at: [f32; 7] = [t.at.x, t.at.y, t.at.z, t.turn.x, t.turn.y, t.turn.z, t.scale]
         Shim.space_model(t.model.id, texture, at, t.color.bits(), t.alpha)
     }
-    fn triangles(corners: [f32], color: Color, alpha: u32) { Shim.space_triangles(corners, color.bits(), alpha) }
+    fn triangles(corners: [f32], color: Color, alpha: PolygonAlpha) { Shim.space_triangles(corners, color.bits(), alpha) }
 }
 
 pub layer HardwareSound: Sound, Audio needs { Shim } {
