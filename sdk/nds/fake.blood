@@ -209,7 +209,7 @@ pub layer Fake(move script: Vec<Input>): Frame, Video, Layer, Palette, Text, Sou
         state.with_mutex<FakeState, ()>(|mut s: FakeState| { s.song = .Some(song) })
     }
     fn music_stop() { state.with_mutex<FakeState, ()>(|mut s: FakeState| { s.song = .None }) }
-    fn music_volume(volume: u32) { let _ = volume }
+    fn music_volume(volume: Volume) { let _ = volume }
     fn music_playing() -> bool { state.with_mutex<FakeState, bool>(|mut s: FakeState| { s.song is .Some(_) }) }
 
     fn read() -> Vec<u8> { state.with_mutex<FakeState, Vec<u8>>(|mut s: FakeState| { s.save.clone() }) }

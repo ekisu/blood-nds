@@ -1,0 +1,17 @@
+namespace nds
+
+test "effects and music take the same volume" {
+    provide { Fake(Vec.new()) } {
+        let default_play = Play {}
+        assert default_play.volume == 255u32
+        for n in [0u32, 255u32] {
+            if Volume.check(n) is .Some(volume) {
+                let how = Play { volume: volume }
+                assert how.volume == n
+                Audio.music_volume(volume)
+                let _ = Audio.play(Clip { id: 0u32 }, how)
+            } else { assert false }
+        }
+        for n in [256u32, 4294967295u32] { assert Volume.check(n) is .None }
+    }
+}

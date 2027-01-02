@@ -242,7 +242,7 @@ pub layer HardwareSound: Sound, Audio needs { Shim } {
     fn stop(handle: u32) { Shim.sound_stop(handle) }
     fn music(song: Song, repeat: bool) { Shim.music(song.id, bit(repeat, 1u32)) }
     fn music_stop() { Shim.music_stop() }
-    fn music_volume(volume: u32) { Shim.music_volume(volume) }
+    fn music_volume(volume: Volume) { Shim.music_volume(volume) }
     fn music_playing() -> bool { Shim.music_playing() != 0u32 }
 }
 
