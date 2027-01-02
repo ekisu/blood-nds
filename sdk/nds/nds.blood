@@ -180,7 +180,6 @@ pub service Video {
     fn ghost_alpha(screen: Screen, level: GhostLevel) { let _ = (screen, level) }
 }
 
-/// One of a screen's three tile layers, 0 to 2. Made like [[nds.GhostLevel]].
 pub type LayerIndex = u32 where self < LAYERS
 /// Three scrolling tile layers per screen; layer 0 is in front. A screen holds 1,023 distinct 8x8
 /// tiles. A layer can be any size and repeats past its edges. A picture with too many colors for
