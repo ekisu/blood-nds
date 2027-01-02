@@ -254,7 +254,7 @@ pub layer HardwareStream: Stream needs { Shim } {
 }
 
 pub layer HardwareMic: Mic needs { Shim } {
-    fn start(rate: u32) -> bool { Shim.mic_start(rate) != 0u32 }
+    fn start(rate: MicRate) -> bool { Shim.mic_start(rate) != 0u32 }
     fn stop() { Shim.mic_stop() }
     fn level() -> u32 { Shim.mic_level() }
     fn samples() -> Vec<i16> {

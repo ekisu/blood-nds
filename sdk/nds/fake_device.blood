@@ -429,7 +429,7 @@ priv struct MicState { on: bool, heard: Vec<i16>, level: u32 }
 
 pub layer FakeMic: Mic, FakeMicControl {
     let state: std.sync.Shared<std.sync.Mutex<MicState>> = std.sync.Shared.new_mutex<MicState>(MicState { on: false, heard: Vec.new(), level: 0u32 })
-    fn start(rate: u32) -> bool {
+    fn start(rate: MicRate) -> bool {
         let _ = rate
         state.with_mutex<MicState, ()>(|mut s: MicState| { s.on = true })
         true
