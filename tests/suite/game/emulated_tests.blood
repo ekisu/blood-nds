@@ -72,6 +72,7 @@ test "replaced colors change the layers in view and those shown later, tiles or 
         let new = rgb(5u32, 30u32, 17u32)
         for (screen, layer, picture) in [(nds.Screen.Bottom, 0u32, assets.BACKGROUND_WORLD), (nds.Screen.Top, 1u32, assets.BACKGROUND_WORLD),
             (nds.Screen.Bottom, 2u32, assets.BACKGROUND_SUNSET), (nds.Screen.Top, 2u32, assets.BACKGROUND_SUNSET)] {
+            let layer = nds.LayerIndex(layer)
             nds.Video.backdrop_on(screen, back)
             nds.Layer.show(screen, layer, picture)
             nds.Layer.scroll(screen, layer, 0i32, 100i32)

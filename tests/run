@@ -396,6 +396,14 @@ for args in "" "-k wrong"; do
   if grep -Eq 'executed=[1-9]|wrong_tests.blood' "$tmp/said"; then cat "$tmp/said" >&2; exit 1; fi
 done
 rm game/broken_tests.blood
+echo "== a layer that the screen does not have, or that may not be there"
+for call in 'show(.Top, 3, nds.Background { id: 0u32, w: 8i32, h: 8i32 })' 'remove(.Top, n)'; do
+  printf 'namespace game\n\npriv fn change(n: u32) needs { nds.Layer } { let _ = n; nds.Layer.%s }\ntest "a layer" { provide { nds.Fake([]) } { change(1u32) } }\n' "$call" > game/layer_tests.blood
+  case $call in *3*) why="contract_violation_static" ;; *) why="cannot prove" ;; esac
+  must_fail "$why" "$tool" test -k "a layer"
+  grep -q "layer_tests.blood:3" "$tmp/said" || { cat "$tmp/said" >&2; exit 1; }
+done
+rm game/layer_tests.blood
 must_fail "wrong_tests.blood:3" "$tool" test -k "wrong color"
 must_fail "assertion failed in game" "$tool" test --rom
 # tools/llvm/rewrite.blood cuts the wait for a Mutex, and with it Blood's thread pool.
